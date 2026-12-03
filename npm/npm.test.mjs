@@ -6,12 +6,13 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { constants, tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -120,6 +121,40 @@ test('a missing archive writes nothing', unix, () => {
   assert.equal(existsSync(out), false);
 });
 
+// A copy of the stub archives with the last tarball target's archive replaced.
+function archivesWith(name, write) {
+  packages();
+  const dir = join(scratch, name);
+  cpSync(join(scratch, 'archives'), dir, { recursive: true });
+  const { target } = table.packages.findLast((p) => !p.target.includes('windows'));
+  write(join(dir, `oakum-${target}.tar.xz`), target);
+  return { dir, target };
+}
+
+test('an archive missing a file is named before anything is written', unix, () => {
+  const { dir, target } = archivesWith('no-license', (archive, target) => {
+    const stage = join(scratch, 'no-license-stage');
+    mkdirSync(stage, { recursive: true });
+    execFileSync('tar', ['-xJf', archive, '-C', stage]);
+    rmSync(join(stage, `oakum-${target}`, 'LICENSE'));
+    execFileSync('tar', ['-cJf', archive, '-C', stage, `oakum-${target}`]);
+  });
+  const out = join(scratch, 'no-license-out');
+  assert.throws(() => build('1.2.3', dir, out), new RegExp(`oakum-${target}\\.tar\\.xz lacks LICENSE`));
+  assert.equal(existsSync(out), false);
+});
+
+test('a corrupt archive writes nothing and keeps an earlier build', unix, () => {
+  const { dir, target } = archivesWith('corrupt', (archive) => writeFileSync(archive, 'not an archive'));
+  const out = join(scratch, 'corrupt-out');
+  mkdirSync(out);
+  writeFileSync(join(out, 'earlier'), '');
+  assert.throws(() => build('1.2.3', dir, out), new RegExp(`could not unpack .*oakum-${target}`));
+  assert.deepEqual(readdirSync(out), ['earlier']);
+  build('1.2.3', join(scratch, 'archives'), out);
+  assert.equal(existsSync(join(out, 'earlier')), false);
+});
+
 function install() {
   const dirs = packages();
   const tgz = join(scratch, 'tgz');
@@ -164,9 +199,37 @@ test('the launcher exits with the binary’s exit code', unix, () => {
   for (const code of [1, 2, 3]) assert.equal(oakum('exit', String(code)).status, code);
 });
 
-test('the launcher dies by the signal that killed the binary', unix, () => {
-  const run = oakum('signal', 'TERM');
-  assert.equal(run.signal, 'SIGTERM');
+test('a binary killed by a signal exits 128 plus its number', unix, () => {
+  for (const signal of ['TERM', 'USR1', 'PIPE']) {
+    const run = oakum('signal', signal);
+    assert.equal(run.status, 128 + constants.signals[`SIG${signal}`], signal);
+  }
+});
+
+test('a binary that cannot run is named, and is not a success', unix, () => {
+  oakum('exit', '0');
+  const host = table.packages.find((p) => p.hosts.includes(`${process.platform}-${process.arch}`));
+  const binary = join(project, 'node_modules', ...host.name.split('/'), 'bin', 'oakum');
+  chmodSync(binary, 0o644);
+  try {
+    const run = oakum('exit', '0');
+    assert.equal(run.status, 1);
+    assert.match(run.stderr, /could not run .*bin\/oakum/);
+  } finally {
+    chmodSync(binary, 0o755);
+  }
+});
+
+test('a host with no package is named, and is not a success', unix, () => {
+  oakum('exit', '0');
+  const launcher = join(project, 'node_modules', '@oakoss', 'oakum', 'oakum.js');
+  const run = spawnSync(
+    process.execPath,
+    ['-e', `Object.defineProperty(process, 'arch', { value: 'ia32' }); require(${JSON.stringify(launcher)})`],
+    { encoding: 'utf8' },
+  );
+  assert.equal(run.status, 1);
+  assert.match(run.stderr, new RegExp(`no npm package carries a binary for ${process.platform}-ia32`));
 });
 
 test('a missing platform package is named, and is not a success', unix, () => {
