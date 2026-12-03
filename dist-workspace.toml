@@ -52,9 +52,6 @@ allow-dirty = ["ci"]
 # Use ubuntu-latest so Renovate doesn't create PRs for runner updates
 [dist.github-custom-runners]
 global = "ubuntu-latest"
-# cargo-dist 0.32 defaults this target to macos-14, which GitHub retires on
-# 2026-11-02 (actions/runner-images#13518); its brownouts cancel the build.
-aarch64-apple-darwin = "macos-15"
 
 # Pin GitHub Actions to specific commit SHAs (supply-chain hardening, matching
 # linesmith). `dist generate` writes these into release.yml. A Renovate regex
