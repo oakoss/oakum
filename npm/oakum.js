@@ -2,6 +2,7 @@
 'use strict';
 
 const { spawnSync } = require('child_process');
+const os = require('os');
 const path = require('path');
 const { packages } = require('./platforms.json');
 
@@ -31,7 +32,9 @@ const result = spawnSync(binary, process.argv.slice(2), { stdio: 'inherit' });
 if (result.error) {
   fail(`could not run ${binary}: ${result.error.message}`);
 }
+// The shell's status for a signal death. Re-raising it here would not work for
+// SIGUSR1, which starts Node's inspector, or SIGPIPE, which Node ignores.
 if (result.signal) {
-  process.kill(process.pid, result.signal);
+  process.exit(128 + os.constants.signals[result.signal]);
 }
 process.exit(result.status === null ? 1 : result.status);

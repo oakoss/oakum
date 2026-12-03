@@ -51,7 +51,7 @@ cargo-dist has no option for this, so oakum owns the npm channel: `npm/build.mjs
 
 ### The launcher and the publish order
 
-`@oakoss/oakum`'s `bin` is a Node launcher that resolves the package for `process.platform`-`process.arch`, runs its binary, and exits with the binary's code or dies by its signal. A missing package is an error that names it and exits 1: an install that omitted optional dependencies is not a success. Node stays on the path of every invocation, as with the fetcher's `run-oakum.js`.
+`@oakoss/oakum`'s `bin` is a Node launcher that resolves the package for `process.platform`-`process.arch`, runs its binary, and exits with the binary's code, or with 128 plus the signal's number when a signal killed it, the status a shell reports. It does not re-raise the signal: SIGUSR1 would start Node's inspector on 127.0.0.1:9229 (measured, 5 of 5 runs on Node 26.13.0) and Node ignores SIGPIPE. A missing package is an error that names it and exits 1: an install that omitted optional dependencies is not a success. Node stays on the path of every invocation, as with the fetcher's `run-oakum.js`.
 
 `publish.mjs` publishes the platform packages first and `@oakoss/oakum` last, stopping at the first failure, so the main package never names a version that is not on the registry. A version the registry already has is skipped so a rerun can finish; a registry that cannot be asked stops the run, since `npm view` exits 1 for both a missing version and an unreachable registry and only its JSON error code tells them apart. A half-published release is stopped and reported, never rolled back ([ADR-0011](0011-stop-at-the-tag.md)).
 

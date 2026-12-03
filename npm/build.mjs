@@ -12,7 +12,6 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
-  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -68,17 +67,22 @@ export function mainManifest(version) {
   };
 }
 
-function extract(archive, into) {
-  if (archive.endsWith('.zip')) {
-    execFileSync('unzip', ['-q', archive, '-d', into]);
-  } else {
-    execFileSync('tar', ['-xJf', archive, '-C', into]);
+function extract(archive, target, into) {
+  try {
+    if (archive.endsWith('.zip')) {
+      execFileSync('unzip', ['-q', archive, '-d', into], { stdio: 'pipe' });
+    } else {
+      execFileSync('tar', ['-xJf', archive, '-C', into], { stdio: 'pipe' });
+    }
+  } catch (err) {
+    throw new Error(`could not unpack ${archive}: ${String(err.stderr || err.message).trim()}`);
   }
   // cargo-dist's tarballs hold one `oakum-<target>/` directory; its zips are flat.
-  const [only] = readdirSync(into);
-  const nested = join(into, only);
-  return existsSync(join(nested, 'LICENSE')) ? nested : into;
+  const nested = join(into, `oakum-${target}`);
+  return existsSync(nested) ? nested : into;
 }
+
+const exeName = (entry) => (entry.target.includes('windows') ? 'oakum.exe' : 'oakum');
 
 function findArchive(archives, target) {
   for (const ext of ['.tar.xz', '.zip']) {
@@ -94,22 +98,31 @@ export function build(version, archives, out) {
   if (!/^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/.test(version)) {
     throw new Error(`not a version: ${version}`);
   }
-  // Every archive must exist before anything is written, so a missing target
-  // leaves no main package that names it.
   const found = table.packages.map((entry) => [entry, findArchive(archives, entry.target)]);
-  rmSync(out, { recursive: true, force: true });
   const scratch = mkdtempSync(join(tmpdir(), 'oakum-npm-'));
   try {
-    let docsFrom;
-    for (const [entry, archive] of found) {
-      const unpacked = extract(archive, mkdtempSync(join(scratch, 'x-')));
-      docsFrom ??= unpacked;
-      const exe = entry.target.includes('windows') ? 'oakum.exe' : 'oakum';
+    // Unpack and check every archive before writing, so a bad one leaves no
+    // platform packages behind without the main package that names them.
+    const unpacked = found.map(([entry, archive], i) => {
+      const dir = extract(archive, entry.target, mkdtempSync(join(scratch, 'x-')));
+      // The main package's docs come from the first archive.
+      const needs = [exeName(entry), ...(i === 0 ? DOCS : ['LICENSE'])];
+      const missing = needs.filter((file) => !existsSync(join(dir, file)));
+      if (missing.length > 0) {
+        throw new Error(`${archive} lacks ${missing.join(', ')}`);
+      }
+      return dir;
+    });
+    const docsFrom = unpacked[0];
+    rmSync(out, { recursive: true, force: true });
+    for (const [i, [entry]] of found.entries()) {
+      const exe = exeName(entry);
       const dir = packageDir(out, entry.name);
+      const from = unpacked[i];
       mkdirSync(join(dir, 'bin'), { recursive: true });
-      copyFileSync(join(unpacked, exe), join(dir, 'bin', exe));
+      copyFileSync(join(from, exe), join(dir, 'bin', exe));
       chmodSync(join(dir, 'bin', exe), 0o755);
-      copyFileSync(join(unpacked, 'LICENSE'), join(dir, 'LICENSE'));
+      copyFileSync(join(from, 'LICENSE'), join(dir, 'LICENSE'));
       writeJson(join(dir, 'package.json'), platformManifest(entry, version));
     }
     const main = packageDir(out, '@oakoss/oakum');
