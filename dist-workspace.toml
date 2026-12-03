@@ -7,9 +7,9 @@ members = ["cargo:crates/oakum"]
 cargo-dist-version = "0.32.0"
 # CI backends to support
 ci = "github"
-# The installers to generate for each app. npm is a fetcher, not a bundle —
-# ADR-0021; nothing that computes a version may move into its shim.
-installers = ["shell", "powershell", "homebrew", "npm"]
+# No npm: dist's npm package downloads the binary at install; npm/ publishes
+# per-platform packages instead (ADR-0041).
+installers = ["shell", "powershell", "homebrew"]
 # Target platforms to build apps for (Rust target-triple syntax)
 targets = [
   "x86_64-apple-darwin",
@@ -30,10 +30,8 @@ hosting = "github"
 install-updater = false
 # Homebrew tap repository
 tap = "oakoss/homebrew-tap"
-# npm scope for the fetcher package (@oakoss/oakum)
-npm-scope = "@oakoss"
-# Publish the Homebrew formula and npm package on release
-publish-jobs = ["homebrew", "npm"]
+# Publish the Homebrew formula on release
+publish-jobs = ["homebrew"]
 # Don't run on PRs (CI handles PR validation)
 pr-run-mode = "skip"
 # Enable GitHub artifact attestations (SLSA provenance)
@@ -42,7 +40,8 @@ github-attestations = true
 cargo-auditable = true
 # Allow Renovate SHA pins and hand-edited host/publish jobs in release.yml
 # without fighting `dist generate --mode=ci`. Hand-edits: App-token
-# Homebrew/npm publish; host uploads into the oakum-created release instead
+# Homebrew publish; the publish-npm and publish-crates-io jobs, which dist does
+# not generate; host uploads into the oakum-created release instead
 # of always `gh release create`; `# vX.Y.Z` comments on every `uses:` pin
 # (Renovate reads them); top-level `contents: read` with `contents: write` on
 # host only. Remove temporarily when regenerating, then
