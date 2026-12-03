@@ -892,6 +892,8 @@ mod printed_pin {
             }
             assert!(!workflow.contains("run: oakum "), "{workflow}");
             assert!(!workflow.contains(" npm i"), "{workflow}");
+            // The platform package carries the binary; nothing fetches it on first run.
+            assert!(!workflow.contains("oakum --version"), "{workflow}");
         }
     }
 
