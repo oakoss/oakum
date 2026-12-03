@@ -232,10 +232,8 @@ fn disagreement(pins: &[FoundPin]) -> String {
 
 fn no_pin(npm_workspace: bool) -> String {
     let binary = env!("CARGO_PKG_VERSION");
-    // pnpm 11 and 12 fail `pnpm add` and a later `pnpm install` on oakum's
-    // unapproved install script; the flag writes `allowBuilds`.
     let pin = if npm_workspace {
-        format!("`pnpm add -D --allow-build={NPM_PACKAGE} {NPM_PACKAGE}@{binary}`")
+        format!("`pnpm add -D {NPM_PACKAGE}@{binary}`")
     } else {
         format!("add `\"{MISE_GITHUB_KEY}\" = \"{binary}\"` under `[tools]` in `.mise.toml`")
     };

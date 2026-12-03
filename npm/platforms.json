@@ -1,0 +1,33 @@
+{
+  "packages": [
+    {
+      "name": "@oakoss/oakum-darwin-arm64",
+      "target": "aarch64-apple-darwin",
+      "hosts": ["darwin-arm64"]
+    },
+    {
+      "name": "@oakoss/oakum-darwin-x64",
+      "target": "x86_64-apple-darwin",
+      "hosts": ["darwin-x64"]
+    },
+    {
+      "name": "@oakoss/oakum-linux-x64",
+      "target": "x86_64-unknown-linux-musl",
+      "hosts": ["linux-x64"]
+    },
+    {
+      "name": "@oakoss/oakum-linux-arm64",
+      "target": "aarch64-unknown-linux-gnu",
+      "hosts": ["linux-arm64"],
+      "libc": ["glibc"]
+    },
+    {
+      "name": "@oakoss/oakum-win32-x64",
+      "target": "x86_64-pc-windows-msvc",
+      "hosts": ["win32-x64", "win32-arm64"]
+    }
+  ],
+  "excluded": {
+    "x86_64-unknown-linux-gnu": "linux-x64 ships the static musl build, which also runs where glibc is older than the gnu build needs"
+  }
+}

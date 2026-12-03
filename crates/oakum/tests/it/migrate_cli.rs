@@ -974,8 +974,7 @@ fn an_npm_workspace_is_told_to_pin_with_the_npm_command() {
     assert!(
         stdout.contains(&format!(
             "- the printed workflow runs `pnpm exec oakum`, which needs `@oakoss/oakum` in \
-             `package.json`: run `pnpm add -D --allow-build=@oakoss/oakum \
-             @oakoss/oakum@{BINARY_VERSION}`"
+             `package.json`: run `pnpm add -D @oakoss/oakum@{BINARY_VERSION}`"
         )),
         "quoting the npm command: {stdout}"
     );

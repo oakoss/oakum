@@ -422,21 +422,11 @@ impl WorkflowPins {
 
     /// The Cargo step is an install pin `check` reads; the npm workflow's pin is
     /// the `package.json` entry, installed with no lifecycle script run.
-    /// `release` checks out with its push credential, so a token is already
-    /// held when it installs, and its comment does not claim otherwise.
-    fn install_step(&self, binary: &Version, token_held: bool) -> String {
-        let when = if token_held {
-            ""
-        } else {
-            ",\n      # before any step holds a token"
-        };
+    fn install_step(&self, binary: &Version) -> String {
         match &self.install {
-            Install::Npm(_) => format!(
-                "      - run: pnpm install --frozen-lockfile --ignore-scripts
-      # oakum's launcher fetches the binary its skipped script would have{when}.
-      - run: pnpm exec oakum --version
-"
-            ),
+            Install::Npm(_) => {
+                String::from("      - run: pnpm install --frozen-lockfile --ignore-scripts\n")
+            }
             Install::Cargo => format!(
                 "      - uses: taiki-e/install-action@{INSTALL_ACTION_PIN}\n        with:\n          tool: oakum@{binary}\n"
             ),
@@ -477,8 +467,8 @@ impl WorkflowPins {
                 has_oakum: false, ..
             }) => Some(format!(
                 "the printed workflow runs `pnpm exec oakum`, which needs `{NPM_PACKAGE}` in `package.json`: \
-                 run `pnpm add -D --allow-build={NPM_PACKAGE} {NPM_PACKAGE}@{binary}` and commit what it changes \
-                 (`package.json`, `pnpm-lock.yaml`, and the `allowBuilds` entry in `pnpm-workspace.yaml`); \
+                 run `pnpm add -D {NPM_PACKAGE}@{binary}` and commit what it changes \
+                 (`package.json` and `pnpm-lock.yaml`); \
                  the workflow's `pnpm install --frozen-lockfile` fails without a committed `pnpm-lock.yaml`. \
                  Committed with the workflow, the pull request that adds them fails its `post` job once, which \
                  installs from the base branch; its plan is still in the `check` job's summary"
@@ -619,7 +609,7 @@ fn pull_request_jobs(binary: &Version, pins: &WorkflowPins) -> String {
     let upload = &pins.upload;
     let download = &pins.download;
     let setup = pins.setup_steps();
-    let install = pins.install_step(binary, false);
+    let install = pins.install_step(binary);
     let oakum = pins.oakum();
     let mint = pins.mint(&[("pull-requests", "write")]);
     let token = pins.token_value();
@@ -682,8 +672,7 @@ fn pull_request_jobs(binary: &Version, pins: &WorkflowPins) -> String {
 fn default_branch_jobs(binary: &Version, pins: &WorkflowPins) -> String {
     let checkout = &pins.checkout;
     let setup = pins.setup_steps();
-    let install = pins.install_step(binary, false);
-    let release_install = pins.install_step(binary, true);
+    let install = pins.install_step(binary);
     let oakum = pins.oakum();
     let version_mint = pins.mint(&[("contents", "write"), ("pull-requests", "write")]);
     // `release` reads the tag's workflow runs to confirm its handoff, which a
@@ -717,7 +706,7 @@ fn default_branch_jobs(binary: &Version, pins: &WorkflowPins) -> String {
 {release_mint}      - uses: actions/checkout@{checkout}
         with:
           fetch-depth: 0
-{release_checkout}{setup}{release_install}{tagger}      - run: {oakum} release
+{release_checkout}{setup}{install}{tagger}      - run: {oakum} release
         env:
           GITHUB_TOKEN: {token}"
     )
@@ -906,52 +895,6 @@ mod printed_pin {
         }
     }
 
-    /// `--ignore-scripts` skips oakum's own download too, and the launcher
-    /// fetches on its first run, so a tokenless run must come first.
-    #[test]
-    fn the_npm_binary_is_fetched_before_any_step_holds_a_token() {
-        for token in [
-            Token::Default,
-            Token::Named(String::from("RELEASE_PAT")),
-            Token::App,
-        ] {
-            let text = workflow_text(&Version::new(1, 2, 3), &pins_for(npm(None, true), token));
-            fetched_before_a_token(&text);
-            // `release` checks out with its push credential before anything else.
-            let release = text.split("  release:\n").nth(1).expect("release job");
-            assert!(!release.contains("before any step holds a token"), "{text}");
-        }
-    }
-
-    fn fetched_before_a_token(text: &str) {
-        let workflow: serde_json::Value = serde_saphyr::from_str(text).expect("YAML");
-        for name in ["check", "post", "version"] {
-            let steps = workflow["jobs"][name]["steps"].as_array().expect("steps");
-            let first_run = steps
-                .iter()
-                .position(|step| {
-                    step["run"]
-                        .as_str()
-                        .is_some_and(|run| run.starts_with("pnpm exec oakum"))
-                })
-                .expect("an oakum step");
-            assert_eq!(
-                steps[first_run]["run"], "pnpm exec oakum --version",
-                "{name}"
-            );
-            assert!(steps[first_run].get("env").is_none(), "{name}: {text}");
-            let holds_token = steps
-                .iter()
-                .position(|step| {
-                    step["env"].get("GITHUB_TOKEN").is_some()
-                        || step["id"] == "app-token"
-                        || step["with"].get("token").is_some()
-                })
-                .unwrap_or(steps.len());
-            assert!(first_run < holds_token, "{name}: {text}");
-        }
-    }
-
     #[test]
     fn a_missing_dependency_is_the_pin_step_only_when_nothing_else_pins() {
         use crate::cli::install_pin::Owed;
@@ -989,10 +932,7 @@ mod printed_pin {
         let step = pins(npm(None, false))
             .dependency_step(&binary)
             .expect("a missing dependency is a step");
-        assert!(
-            step.contains("`pnpm add -D --allow-build=@oakoss/oakum @oakoss/oakum@1.2.3`"),
-            "{step}"
-        );
+        assert!(step.contains("`pnpm add -D @oakoss/oakum@1.2.3`"), "{step}");
         assert_eq!(pins(npm(None, true)).dependency_step(&binary), None);
         assert_eq!(pins(Install::Cargo).dependency_step(&binary), None);
     }

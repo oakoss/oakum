@@ -22,9 +22,9 @@ Three install channels, one cargo-dist build behind all of them, so the versions
 
 - `cargo install oakum` — builds from crates.io
 - `brew install oakoss/tap/oakum`
-- `pnpm add -D --allow-build=@oakoss/oakum @oakoss/oakum@<version>` — the exact version is the install pin oakum enforces. The npm package is a fetcher, not a bundle: a small install script downloads the platform binary from the GitHub release, and pnpm 10 and later run that script only for approved packages. `--allow-build` writes that approval (`allowBuilds`). Without it pnpm 11 and later fail `pnpm add` and `pnpm install` with `ERR_PNPM_IGNORED_BUILDS`; pnpm 10 only warns, and the first `pnpm exec oakum` fetches the binary instead
+- `pnpm add -D @oakoss/oakum@<version>` — the exact version is the install pin oakum enforces. The binary comes in a per-platform package such as `@oakoss/oakum-linux-x64`, an optional dependency of `@oakoss/oakum`, so the install runs no script and needs only the npm registry ([ADR-0041](docs/decisions/0041-ship-npm-binaries-in-platform-packages.md)). npm packages exist for macOS (arm64, x64), Linux x64 (any libc), Linux arm64 (glibc), and Windows (x64, and arm64 through emulation)
 
-None of these works offline, and the npm channel needs **two** origins at install time — the registry for the package, then `github.com` for the binary. An environment with an internal npm mirror but no route to GitHub installs the package and then fails in `postinstall`; there, `cargo install oakum` through a crates.io mirror is the only channel that avoids GitHub entirely, since the shell installer and Homebrew fetch from the GitHub release too.
+None of these works offline. The npm channel works through an npm registry mirror; Homebrew and the shell installer fetch from the GitHub release, and `cargo install oakum` works through a crates.io mirror.
 
 ## Quick start
 

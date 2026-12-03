@@ -170,6 +170,7 @@ run = [
   "cargo test --workspace --exclude plan-no-std --all-targets --locked",
   "cargo test --workspace --doc --locked",
   "scripts/test-setup-worktree.sh",
+  "node --test npm/npm.test.mjs",
 ]
 depends = ["fixture-scratch-clean"]
 # Separate from `test` on purpose: mise aborts a `run` list at the first

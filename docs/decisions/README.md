@@ -24,7 +24,7 @@ Architecture decision records: what was chosen, what was rejected, and why. Star
 | [0018 — Own the plan engine rather than depending on changesets](0018-own-the-plan-engine.md) | accepted |
 | [0019 — Accept both change files and conventional commits, each fully disableable](0019-both-change-files-and-commits-each-disableable.md) | accepted |
 | [0020 — Run one precondition path; `check` stops where `release` continues](0020-one-precondition-path.md) | accepted |
-| [0021 — Distribute through crates.io, Homebrew, and npm, with npm as a fetcher](0021-distribute-through-three-channels.md) | accepted |
+| [0021 — Distribute through crates.io, Homebrew, and npm, with npm as a fetcher](0021-distribute-through-three-channels.md) | superseded in part by 0041 |
 | [0022 — Default to zero-major versioning below 1.0.0](0022-zero-major-versioning.md) | accepted |
 | [0023 — Name every verb and the files it owns](0023-name-every-verb-and-what-it-owns.md) | accepted |
 | [0024 — Make the extracted `plan` crate `no_std` with `alloc`](0024-no-std-plan-crate.md) | accepted |
@@ -41,8 +41,9 @@ Architecture decision records: what was chosen, what was rejected, and why. Star
 | [0035 — Carry the finding when several looks refuse at once](0035-a-finding-outranks-an-unverified-look.md) | accepted |
 | [0036 — Report the whole `check` run as data, not just its verdict](0036-report-the-whole-check-run-as-data.md) | accepted |
 | [0037 — Exit 1 when a write set leaves the tree changed](0037-a-half-written-tree-is-a-finding.md) | accepted |
-| [0038 — Read oakum's version from the install pin; drop `tool-version`](0038-the-install-pin-is-the-version.md) | accepted |
+| [0038 — Read oakum's version from the install pin; drop `tool-version`](0038-the-install-pin-is-the-version.md) | superseded in part by 0041 |
 | [0039 — Derive what a change reaches, and what covers it](0039-derive-what-a-change-reaches-and-what-covers-it.md) | accepted |
 | [0040 — Dependency updates need no intent, and release only on request](0040-dependency-updates-need-no-intent.md) | accepted |
+| [0041 — Ship the npm binary in per-platform packages](0041-ship-npm-binaries-in-platform-packages.md) | accepted |
 
 0008 through 0010 are the reason this project exists. Read them together: 0008 decides which edges are eligible, 0010 decides when an eligible edge fires, and 0009 is the override that makes the whole thing correct for binaries.
