@@ -1,6 +1,6 @@
 # Distribute through crates.io, Homebrew, and npm, with npm as a fetcher
 
-- Status: accepted
+- Status: superseded in part by [ADR-0041](0041-ship-npm-binaries-in-platform-packages.md): npm ships per-platform packages, not a fetcher, and oakum publishes them rather than cargo-dist; the three channels and the shim-surface rule stand
 - Date: 2026-08-18
 - Deciders: Jace Babin
 
