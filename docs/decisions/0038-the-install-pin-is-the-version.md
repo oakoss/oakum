@@ -1,6 +1,6 @@
 # Read oakum's version from the install pin; drop `tool-version`
 
-- Status: accepted
+- Status: superseded in part by [ADR-0041](0041-ship-npm-binaries-in-platform-packages.md): the `--allow-build` pin advice, the first-run binary fetch, and a bare name being enough to exempt oakum from pnpm's release-age gate; the install pin as the version stands
 - Date: 2026-10-14
 - Deciders: Jace Babin
 

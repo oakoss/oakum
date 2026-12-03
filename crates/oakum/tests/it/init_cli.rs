@@ -1280,8 +1280,7 @@ fn npm_manifest(root: &Path, dev_dependencies: &str) {
 fn dependency_step() -> String {
     format!(
         "next: the printed workflow runs `pnpm exec oakum`, which needs `@oakoss/oakum` in \
-         `package.json`: run `pnpm add -D --allow-build=@oakoss/oakum \
-         @oakoss/oakum@{BINARY_VERSION}` and commit what it changes"
+         `package.json`: run `pnpm add -D @oakoss/oakum@{BINARY_VERSION}` and commit what it changes"
     )
 }
 

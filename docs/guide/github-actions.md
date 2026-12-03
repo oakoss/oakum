@@ -18,7 +18,7 @@ The write commands (`add`, `generate`, `version`, `ci version-pr`, `release`, `u
 error: this binary is `0.5.1` but the install pin is `0.6.0` (.mise.toml); install oakum `0.6.0`
 ```
 
-`add`, `generate`, `version`, and `ci version-pr` exit `2` (unverified) when nothing pins oakum, when two pins disagree, or when a pin is a range or cannot be read. With no pin they name the cheapest one for your repository: `pnpm add -D --allow-build=@oakoss/oakum @oakoss/oakum@<version>` in an npm workspace, otherwise `"github:oakoss/oakum" = "<version>"` under `[tools]` in `.mise.toml`. `release` reports a missing pin through its install-pin precondition, as `check` does. `upgrade` continues without a pin and says so on stderr. `init` and `migrate` write their files and print the pin as the next step.
+`add`, `generate`, `version`, and `ci version-pr` exit `2` (unverified) when nothing pins oakum, when two pins disagree, or when a pin is a range or cannot be read. With no pin they name the cheapest one for your repository: `pnpm add -D @oakoss/oakum@<version>` in an npm workspace, otherwise `"github:oakoss/oakum" = "<version>"` under `[tools]` in `.mise.toml`. `release` reports a missing pin through its install-pin precondition, as `check` does. `upgrade` continues without a pin and says so on stderr. `init` and `migrate` write their files and print the pin as the next step.
 
 `oakum init` prints a workflow with every action pinned by commit SHA, with its tag as a trailing comment (`actions/checkout@<sha> # v7.0.1`), and, in a Cargo repository, the oakum version filled in. For a looked-up action, that is the commit its latest GitHub release tags, an annotated tag resolved to its commit. A tag can be moved to other code after you paste the workflow, and a commit cannot; a job holding a write token runs whatever the tag names on the day it runs, so the pin is the commit you saw, as in this repository's own workflows. Renovate raises such a pin and its tag comment together: this repository's Renovate pull requests (#322, under `helpers:pinGitHubActionDigestsToSemver`) move both. Paste the printed workflow rather than copying from this page, which goes stale. `oakum workflow` prints the same workflow alone and writes nothing, in a repository oakum already manages too: `mkdir -p .github/workflows && oakum workflow > .github/workflows/oakum.yml` saves it, and what it still needs, such as an install pin, goes to stderr. If a lookup fails, `init` writes nothing, and `oakum workflow` prints nothing on stdout. The shell empties a redirect's target before oakum runs, so refresh a saved workflow through another file: `oakum workflow > oakum.yml.new && mv oakum.yml.new .github/workflows/oakum.yml`.
 
@@ -222,13 +222,13 @@ Besides the install-action shape above, oakum can be pinned in `package.json` or
 
 ### JavaScript: pin in `package.json`
 
-The published package is `@oakoss/oakum` (cargo-dist `npm-scope`). Add it with `pnpm add -D --allow-build=@oakoss/oakum @oakoss/oakum@<version>`, then `pnpm install` and `pnpm exec oakum` in CI. It is a fetcher: `postinstall` downloads the platform binary from the GitHub release, so install needs the npm registry and the release artifact host. pnpm 10 and later skip that script unless the package is approved, and `--allow-build` writes the approval (`allowBuilds`). Without it pnpm 11 and later fail `pnpm install` with `ERR_PNPM_IGNORED_BUILDS` (measured on 11.25.0 and 12.11.2); pnpm 10 only warns, and the first `pnpm exec oakum` fetches the binary inside the oakum step. Do not also `cargo binstall oakum@…` unless CI actually installs that way.
+The published package is `@oakoss/oakum`. Add it with `pnpm add -D @oakoss/oakum@<version>`, then `pnpm install` and `pnpm exec oakum` in CI. The binary is in a per-platform package such as `@oakoss/oakum-linux-x64`, which `@oakoss/oakum` lists in `optionalDependencies` at its own version, so the install needs only the npm registry and runs no install script ([ADR-0041](../decisions/0041-ship-npm-binaries-in-platform-packages.md)). An install that omits optional dependencies leaves no binary, and `pnpm exec oakum` then fails naming the missing package. Releases before 0.13.0 downloaded the binary in `postinstall` and needed `--allow-build`; an `allowBuilds` entry left from them is harmless and can go. Do not also `cargo binstall oakum@…` unless CI actually installs that way.
 
 `check` reads that exact `@oakoss/oakum` entry as the install pin; a range or an `npm:` alias spec is `unverified`. The workflow `init` and `migrate` print for an npm workspace runs that entry: `pnpm install --frozen-lockfile --ignore-scripts`, then `pnpm exec oakum`, so the workflow names no version and the devDependency stays the one pin. Otherwise it installs with `taiki-e/install-action` (`tool: oakum@<version>`, the running binary's version), since `ubuntu-latest` has no `cargo-binstall` for a bare `cargo binstall` step to call.
 
-In an npm workspace whose root `package.json` lists no `@oakoss/oakum`, `init` and `migrate` name the `pnpm add -D --allow-build=…` command above as a next step, whatever else pins oakum: `pnpm exec oakum` finds oakum in `node_modules/.bin` or on `PATH`, and the printed workflow puts it on neither without the dependency, so in a repository pinned through `.mise.toml` alone every job fails with `Command "oakum" not found` (measured on pnpm 12.16.1). Commit what the command changes: `package.json`, `pnpm-lock.yaml`, and, on pnpm 12, the `allowBuilds` entry it adds to `pnpm-workspace.yaml` (measured on 12.16.1, which created that file in a repository that had none). Without a committed `pnpm-lock.yaml`, `pnpm install --frozen-lockfile` fails with `ERR_PNPM_NO_LOCKFILE` and writes nothing, rather than leaving an untracked lockfile that would make `release` refuse a dirty tree. The pull request that commits the dependency with the workflow fails its `post` job once, since that job installs from the base branch, which has neither yet; its plan is still in the `check` job's summary.
+In an npm workspace whose root `package.json` lists no `@oakoss/oakum`, `init` and `migrate` name the `pnpm add -D` command above as a next step, whatever else pins oakum: `pnpm exec oakum` finds oakum in `node_modules/.bin` or on `PATH`, and the printed workflow puts it on neither without the dependency, so in a repository pinned through `.mise.toml` alone every job fails with `Command "oakum" not found` (measured on pnpm 12.16.1). Commit what the command changes: `package.json` and `pnpm-lock.yaml`. Without a committed `pnpm-lock.yaml`, `pnpm install --frozen-lockfile` fails with `ERR_PNPM_NO_LOCKFILE` and writes nothing, rather than leaving an untracked lockfile that would make `release` refuse a dirty tree. The pull request that commits the dependency with the workflow fails its `post` job once, since that job installs from the base branch, which has neither yet; its plan is still in the `check` job's summary.
 
-`--ignore-scripts` is there because pnpm's default does not cover the repository itself. pnpm 10 and later skip a dependency's build scripts unless the package is approved, but a frozen install still runs the root `package.json`'s `postinstall` and `prepare`, and oakum's approved `postinstall` (measured on pnpm 10.34.5 and 12.16.1). With the flag nothing runs during the install, and oakum's launcher downloads the binary from the GitHub release on the first `pnpm exec oakum` in the job instead (measured on the same two versions with an empty store, on macOS arm64). The printed workflow makes that first run `pnpm exec oakum --version`, right after the install, so in the pull-request jobs, `check` and `post`, the download happens before any step holds a token.
+`--ignore-scripts` is there because pnpm's default does not cover the repository itself. pnpm 10 and later skip a dependency's build scripts unless the package is approved, but a frozen install still runs the root `package.json`'s `postinstall` and `prepare` (measured on pnpm 10.34.5 and 12.16.1). With the flag nothing runs during the install, and oakum's binary needs no script.
 
 That rule covers the pull-request jobs only. `version` and `release` run on the default branch and execute the repository's own code with the token: `release` installs after its checkout has persisted the push credential, and `--ignore-scripts` does not skip a `.pnpmfile.cjs`. pnpm loads its hooks on `pnpm install` and again on every `pnpm exec`, so each `pnpm exec oakum` step that holds `GITHUB_TOKEN` runs them with the token in their environment (measured on pnpm 12.16.1; reported on 11.25.0 too). In `post` the hooks are the base commit's, never the pull request's.
 
@@ -240,20 +240,20 @@ That rule covers the pull-request jobs only. `version` and `release` run on the 
 }
 ```
 
-A repository that sets `minimumReleaseAge` in `pnpm-workspace.yaml` refuses an oakum release younger than that window, on the Renovate pull request that raises the pin. Exempt the package by name, without a version, so the entry outlives every bump:
+A repository that sets `minimumReleaseAge` in `pnpm-workspace.yaml` refuses an oakum release younger than that window, on the Renovate pull request that raises the pin. Exempt the package and its platform packages by name, without a version, so the entries outlive every bump:
 
 ```yaml
 # pnpm-workspace.yaml
 minimumReleaseAgeExclude:
   - '@oakoss/oakum'
+  - '@oakoss/oakum-*'
 ```
 
-That exempts every version of `@oakoss/oakum`, leaving the pin, which a person reviews on each bump, to decide which one installs. An entry with a version, such as `'@oakoss/oakum@0.9.2'`, exempts only that version and needs an edit on every bump. Measured on pnpm 10.34.5, 11.25.0 and 12.16.1; pnpm 10 checks the age only when it resolves a version, and 11 and 12 also on a frozen install ([pin upkeep across tools](../research/pin-upkeep-across-tools.md)).
+The gate applies to optional dependencies too: with only the first entry, pnpm 10.34.5, 11.25.0 and 12.16.1 fail the install with `ERR_PNPM_NO_MATURE_MATCHING_VERSION` on a platform package released with it (measured 2026-12-03 on `@biomejs/biome`, which ships the same way, with a `'@biomejs/cli-*'` pattern as the fix). The two entries exempt every version, leaving the pin, which a person reviews on each bump, to decide which one installs. An entry with a version, such as `'@oakoss/oakum@0.9.2'`, exempts only that version and needs an edit on every bump. Measured on pnpm 10.34.5, 11.25.0 and 12.16.1; pnpm 10 checks the age only when it resolves a version, and 11 and 12 also on a frozen install ([pin upkeep across tools](../research/pin-upkeep-across-tools.md)).
 
 ```yaml
 - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
 - run: pnpm install --frozen-lockfile --ignore-scripts
-- run: pnpm exec oakum --version
 - run: pnpm exec oakum ci version-pr
   env:
     GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -608,7 +608,6 @@ jobs:
           persist-credentials: false
       - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
       - run: pnpm install --frozen-lockfile --ignore-scripts
-      - run: pnpm exec oakum --version
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: oakum-comment
@@ -631,7 +630,7 @@ Three things follow from the order:
 
 - **The base branch's pin decides which oakum holds the token.** The install reads the base commit's `package.json` and lockfile, or its `.mise.toml`, so a pull request that raises or edits the pin changes what its emitting job runs, never its poster. The version stays in one place: no second version line in the workflow for `check` to compare, and no variable install line such as `npx @oakoss/oakum@$V`, which `check` reports as a pin that is not an exact version and exits `2`.
 - **No pull-request code runs in the job.** The checkout is the base commit; the artifact is data, which `post-comment` refuses unless it is exactly one whole file oakum wrote.
-- **No token exists during the install.** The checkout persists no credential, the job's own token has only `contents: read`, and the App token is minted after the install. `--ignore-scripts` runs no install script, the root `package.json`'s included, and `pnpm exec oakum --version` then fetches oakum's binary before the mint. The posting step's `pnpm exec` does load the base commit's `.pnpmfile.cjs` with the token in its environment ([JavaScript: pin in `package.json`](#javascript-pin-in-packagejson)).
+- **No token exists during the install.** The checkout persists no credential, the job's own token has only `contents: read`, and the App token is minted after the install. `--ignore-scripts` runs no install script, the root `package.json`'s included. The posting step's `pnpm exec` does load the base commit's `.pnpmfile.cjs` with the token in its environment ([JavaScript: pin in `package.json`](#javascript-pin-in-packagejson)).
 
 On a pull request that upgrades oakum, the emitting job runs the new version and the poster the base branch's; when the emit format changed between them, the poster exits `2` naming both versions, as above, and the comment updates once the upgrade merges. Keep the posting job out of required checks so that pull request can merge.
 
