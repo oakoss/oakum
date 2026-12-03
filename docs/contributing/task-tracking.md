@@ -58,9 +58,13 @@ The type says what kind of change the branch is; the version label says what it 
 ### Merging, releases, and hotfixes
 
 - Patch and `none` branches merge whenever green; neither opens a minor window. A patch rides the pending patch release, a `none` adds nothing to it.
+
 - **Merging the first minor branch opens the window for that minor.** From then on every merge rides it, and the window closes by merging the version PR. Open it on purpose, when the rest of the minor is close.
+
 - A version accumulates as many branches as merge before it ships; a branch never mixes a patch note with a minor one, so each stays separately shippable.
+
 - **A hotfix is a patch bead that is a regression from the last tag, a security issue, or a defect with no workaround (`kind:regression` labels the first), on its own `fix/` branch, merged ahead of the queue, followed by merging the version PR.** With minor work already merged, ship the minor early instead; the rest of its plan rolls forward. A maintenance line off a tag is not planned until a user cannot leave a release; the shape it would take is sketched in [ideas/0007](../ideas/0007-maintenance-release-branches.md).
+
 - When a minor ships, its label retires: open beads still carrying it move to the next minor, and closed ones keep it as the record of what shipped.
 
   ```sh
