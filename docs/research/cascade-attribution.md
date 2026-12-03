@@ -240,7 +240,9 @@ Peer evidence only. None of this is oakum's choice:
   | **C.** Copy the trigger's notes | Dependent changelog claims the trigger's work | rejected by bumpy #60; listing packages in one bump file is intent, not this |
 
 - ADR-0032 keeps the B line under Changed, not a new Dependencies section. Templates remain the place for `### Dependencies` or Nx-style copy.
+
 - Do not invent a `release` verb or a per-file `cascade:` block to get attribution. The plan already has the fields.
+
 - `bumpAs` / peer `match` is deferred: a later key must be set, and Patch stays the default.
 
 ## Open questions
