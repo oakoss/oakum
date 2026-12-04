@@ -153,7 +153,7 @@ pub fn pnpm_lock_drift(
             ));
             continue;
         };
-        let expected = expected_sections(declared, auto_install_peers);
+        let expected = expected_sections(declared, auto_install_peers, &runtime_names(text));
         let project = Project::of(&manifest.importer, identity, text, &expected);
         let recorded = match Found::of(importers.get(&manifest.importer)) {
             Found::Absent => Sections::new(),
@@ -254,6 +254,29 @@ fn declares_runtime(manifest: &str) -> bool {
             .and_then(|engines| serde_json::from_str::<Fields>(engines.get()).ok())
             .is_some_and(|engines| engines.contains_key("runtime"))
     })
+}
+
+/// The `name` of each runtime pnpm downloads (`onFail: "download"`), from an
+/// object or an array; with any other `onFail` it installs the peer. Versions
+/// are not read.
+fn runtime_names(manifest: &str) -> BTreeSet<String> {
+    type Fields = BTreeMap<String, Box<serde_json::value::RawValue>>;
+    let Ok(fields) = serde_json::from_str::<Fields>(manifest) else {
+        return BTreeSet::new();
+    };
+    ["engines", "devEngines"]
+        .iter()
+        .filter_map(|key| fields.get(*key))
+        .filter_map(|engines| serde_json::from_str::<Fields>(engines.get()).ok())
+        .filter_map(|engines| engines.get("runtime").map(|raw| raw.get().to_owned()))
+        .filter_map(|runtime| serde_json::from_str::<serde_json::Value>(&runtime).ok())
+        .flat_map(|runtime| match runtime {
+            serde_json::Value::Array(items) => items,
+            single => vec![single],
+        })
+        .filter(|runtime| runtime.get("onFail").and_then(|f| f.as_str()) == Some("download"))
+        .filter_map(|runtime| runtime.get("name")?.as_str().map(str::to_owned))
+        .collect()
 }
 
 /// A manifest's `name` and `version` as pnpm reads them: the last of a
@@ -550,8 +573,13 @@ fn package_and_range(selector: &str) -> (&str, Option<&str>) {
 
 /// Where pnpm files each declared key: `optionalDependencies` over
 /// `dependencies` over `devDependencies`, and a peer no other section declares
-/// under `dependencies` when pnpm installs peers.
-fn expected_sections(declared: Declared, auto_install_peers: bool) -> Sections {
+/// under `dependencies` when pnpm installs peers, unless a runtime of that name
+/// replaces it.
+fn expected_sections(
+    declared: Declared,
+    auto_install_peers: bool,
+    runtimes: &BTreeSet<String>,
+) -> Sections {
     let optional = declared.optional_dependencies.unwrap_or_default();
     let dependencies = declared.dependencies.unwrap_or_default();
     let dev: BTreeMap<String, String> = declared
@@ -569,6 +597,7 @@ fn expected_sections(declared: Declared, auto_install_peers: bool) -> Sections {
             if !optional.contains_key(&key)
                 && !ordinary.contains_key(&key)
                 && !dev.contains_key(&key)
+                && !runtimes.contains(&key)
             {
                 ordinary.insert(key, range);
             }
@@ -929,6 +958,70 @@ snapshots:
                 "`package.json` declares `runtime:24.11.0`, which `importers/./dependencies/node` does not record",
                 "`importers/./devDependencies/node` records `runtime:24.11.0`, which `package.json` does not declare",
             ]
+        );
+    }
+
+    /// pnpm 12.26.0 records no peer a same-named `engines` or `devEngines`
+    /// runtime replaces, whatever its range or the runtime's shape, and its
+    /// frozen install refuses the lock once the runtime is gone.
+    #[test]
+    fn a_peer_a_runtime_replaces_is_not_expected() {
+        const DEV: &str =
+            r#""devEngines":{"runtime":{"name":"node","version":"24.11.0","onFail":"download"}}"#;
+        for root in [
+            format!(r#"{{"name":"root","peerDependencies":{{"node":">=20"}},{DEV}}}"#),
+            format!(r#"{{"name":"root","peerDependencies":{{"node":">=22"}},{DEV}}}"#),
+            r#"{"name":"root","peerDependencies":{"node":">=20"},"devEngines":{"runtime":[{"name":"node","version":"24.11.0","onFail":"download"}]}}"#.to_owned(),
+        ] {
+            let found = runtime_drift(&root);
+            assert_eq!(lines(&found), NONE, "{root}");
+        }
+        let engines = RUNTIME_LOCK.replace("devDependencies", "dependencies");
+        let manifests = [PnpmManifest {
+            importer: String::from("."),
+            text: Ok(Some(String::from(
+                r#"{"name":"root","peerDependencies":{"node":">=20"},"engines":{"runtime":{"name":"node","version":"24.11.0","onFail":"download"}}}"#,
+            ))),
+        }];
+        let found = pnpm_lock_drift(&engines, &manifests, None).expect("a measured lockfile");
+        assert_eq!(lines(&found), NONE, "an engines runtime");
+        let gone = runtime_drift(r#"{"name":"root","peerDependencies":{"node":">=20"}}"#);
+        assert_eq!(
+            lines(&gone),
+            [
+                "`package.json` declares `>=20`, which `importers/./dependencies/node` does not record",
+                "`importers/./devDependencies/node` records `runtime:24.11.0`, which `package.json` does not declare",
+            ],
+            "without the runtime the peer is installed again"
+        );
+        let installed = RUNTIME_LOCK.replace(
+            "    devDependencies:\n      node:\n        specifier: runtime:24.11.0\n        version: runtime:24.11.0",
+            "    dependencies:\n      node:\n        specifier: '>=20'\n        version: 26.14.0",
+        );
+        assert_ne!(installed, RUNTIME_LOCK);
+        for on_fail in [r#","onFail":"warn""#, r#","onFail":"ignore""#, ""] {
+            let manifests = [PnpmManifest {
+                importer: String::from("."),
+                text: Ok(Some(format!(
+                    r#"{{"name":"root","peerDependencies":{{"node":">=20"}},"devEngines":{{"runtime":{{"name":"node","version":"24.11.0"{on_fail}}}}}}}"#
+                ))),
+            }];
+            let found = pnpm_lock_drift(&installed, &manifests, None).expect("a measured lockfile");
+            assert_eq!(
+                lines(&found),
+                NONE,
+                "pnpm installs the peer under onFail {on_fail:?}"
+            );
+        }
+        let other = runtime_drift(
+            r#"{"name":"root","peerDependencies":{"node":">=20"},"devEngines":{"runtime":{"name":"deno","version":"2.0.0","onFail":"download"}}}"#,
+        );
+        assert!(
+            lines(&other)
+                .iter()
+                .any(|line| line.contains("declares `>=20`")),
+            "a runtime of another name leaves the peer expected: {:?}",
+            lines(&other)
         );
     }
 
