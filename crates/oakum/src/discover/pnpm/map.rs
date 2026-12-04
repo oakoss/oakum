@@ -12,8 +12,35 @@ use super::super::DiscoverError;
 use crate::manifest::{split_name_version, CatalogFile};
 use crate::plan::{
     Bounds, BuildResolution, DeclaredRange, Dependency, DependencyKind, Ecosystem, Package,
-    PackageId, ResolvesDependenciesAt, Tracking, UnlinkedDependency,
+    PackageId, ResolvesDependenciesAt, Tracking, UnlinkedDependency, Workspace,
 };
+
+/// The workspace `members` make, each `(name, version, at, manifest)`;
+/// `dir` turns `at` into the repository-relative manifest directory, one
+/// member at a time so its error lands where that member is mapped.
+pub(super) fn workspace<At>(
+    members: Vec<(String, Version, At, PackageManifest)>,
+    catalogs: &CatalogTable,
+    mut dir: impl FnMut(At) -> Result<String, DiscoverError>,
+) -> Result<Workspace, DiscoverError> {
+    let versions: BTreeMap<String, Version> = members
+        .iter()
+        .map(|(name, version, _, _)| (name.clone(), version.clone()))
+        .collect();
+    let mut mapped = Vec::with_capacity(members.len());
+    for (name, version, at, manifest) in members {
+        let manifest_dir = dir(at)?;
+        mapped.push(map_package(
+            name,
+            version,
+            &manifest,
+            &versions,
+            catalogs,
+            manifest_dir,
+        )?);
+    }
+    Ok(Workspace::new(mapped)?)
+}
 
 fn package_has_bin(manifest: &PackageManifest) -> bool {
     match &manifest.bin {
@@ -23,7 +50,7 @@ fn package_has_bin(manifest: &PackageManifest) -> bool {
     }
 }
 
-pub(super) fn map_package(
+fn map_package(
     name: String,
     version: Version,
     manifest: &PackageManifest,

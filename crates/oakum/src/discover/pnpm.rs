@@ -14,7 +14,7 @@ use crate::plan::Workspace;
 
 mod map;
 
-use map::{map_package, CatalogTable, PackageManifest};
+use map::{CatalogTable, PackageManifest};
 
 /// Discover the pnpm workspace (or lone package) visible from `package_dir`.
 ///
@@ -160,24 +160,12 @@ fn workspace_from_packages(
     catalogs: &CatalogTable,
     repository_root: &Path,
 ) -> Result<Workspace, DiscoverError> {
-    let members: BTreeMap<String, Version> = packages
-        .iter()
-        .map(|(name, version, _, _)| (name.clone(), version.clone()))
-        .collect();
-    let mut mapped = Vec::with_capacity(packages.len());
-    for (name, version, path, manifest) in packages {
-        let abs = normalize_for_containment(Path::new(&path))?;
-        let manifest_dir = repo_relative(&abs, repository_root)?;
-        mapped.push(map_package(
-            name,
-            version,
-            &manifest,
-            &members,
-            catalogs,
-            manifest_dir,
-        )?);
-    }
-    let mut workspace = Workspace::new(mapped)?;
+    let mut workspace = map::workspace(packages, catalogs, |path| {
+        repo_relative(
+            &normalize_for_containment(Path::new(&path))?,
+            repository_root,
+        )
+    })?;
     if let Some(path) = catalogs.path.as_deref() {
         workspace = workspace.with_catalog_file(repo_relative(
             &normalize_for_containment(path)?,
@@ -557,6 +545,92 @@ mod tests {
         assert_eq!(found, version.join("pnpm.exe"));
     }
 
+    /// `fixture`'s versioned members under `packages/`, mapped as `pnpm list`
+    /// would report them, without running pnpm.
+    fn mapped(fixture: &Path) -> Result<Workspace, DiscoverError> {
+        let mut members = Vec::new();
+        let mut dirs: Vec<_> = fs::read_dir(fixture.join("packages"))
+            .expect("packages")
+            .map(|entry| entry.expect("entry").file_name())
+            .collect();
+        dirs.sort();
+        for dir in dirs {
+            let dir = format!("packages/{}", dir.to_string_lossy());
+            let text = fs::read_to_string(fixture.join(&dir).join("package.json")).expect("read");
+            let value: serde_json::Value = serde_json::from_str(&text).expect("json");
+            let Some(version) = value["version"].as_str() else {
+                continue;
+            };
+            let name = value["name"].as_str().expect("name").to_owned();
+            let manifest: PackageManifest = serde_json::from_str(&text).expect("manifest");
+            members.push((
+                name,
+                Version::parse(version).expect("version"),
+                dir,
+                manifest,
+            ));
+        }
+        let yaml = fixture.join("pnpm-workspace.yaml");
+        let text = fs::read_to_string(&yaml).expect("yaml");
+        let catalogs = CatalogTable::parse(yaml, &text)?;
+        map::workspace(members, &catalogs, Ok)
+    }
+
+    /// A member's directory error is returned, never an empty directory, in
+    /// member order: after an earlier member's mapping, before its own.
+    #[test]
+    fn a_member_directory_error_is_returned_in_member_order() {
+        let member = |name: &str, deps: &str| {
+            let manifest: PackageManifest =
+                serde_json::from_str(&format!(r#"{{"dependencies":{{{deps}}}}}"#))
+                    .expect("manifest");
+            (
+                name.to_owned(),
+                Version::new(1, 0, 0),
+                name.to_owned(),
+                manifest,
+            )
+        };
+        let outside = |at: String| {
+            if at == "b" {
+                Err(DiscoverError::InvalidMetadata {
+                    message: String::from("b is outside the repository"),
+                })
+            } else {
+                Ok(at)
+            }
+        };
+        let err = map::workspace(
+            vec![member("a", ""), member("b", "")],
+            &CatalogTable::empty(),
+            outside,
+        )
+        .expect_err("b's directory");
+        assert!(
+            err.to_string().contains("b is outside the repository"),
+            "{err}"
+        );
+
+        let err = map::workspace(
+            vec![member("a", r#""b":"npm:""#), member("b", "")],
+            &CatalogTable::empty(),
+            outside,
+        )
+        .expect_err("a maps first");
+        assert!(matches!(err, DiscoverError::Range { .. }), "{err}");
+
+        let err = map::workspace(
+            vec![member("a", ""), member("b", r#""a":"npm:""#)],
+            &CatalogTable::empty(),
+            outside,
+        )
+        .expect_err("b's directory before b's mapping");
+        assert!(
+            err.to_string().contains("b is outside the repository"),
+            "{err}"
+        );
+    }
+
     fn parse_range(dependency: &str, text: &str) -> Result<DeclaredRange, DiscoverError> {
         parse_npm_declared_range("app", dependency, text)
     }
@@ -572,7 +646,7 @@ mod tests {
     #[test]
     fn private_package_is_not_publishable() {
         let root = fixture_dir("workspace");
-        let workspace = discover_pnpm(&root, &root).expect("discover");
+        let workspace = mapped(&root).expect("discover");
         let config = workspace
             .get(&PackageId::new(Ecosystem::Npm, "@oakum/config"))
             .expect("config");
@@ -677,7 +751,7 @@ mod tests {
     #[test]
     fn aliased_workspace_dependency_keeps_declared_as() {
         let root = fixture_dir("workspace");
-        let app = discover_pnpm(&root, &root)
+        let app = mapped(&root)
             .expect("discover")
             .get(&PackageId::new(Ecosystem::Npm, "@oakum/app"))
             .expect("app")
@@ -697,7 +771,7 @@ mod tests {
     #[test]
     fn development_edge_resolves_default_catalog() {
         let root = fixture_dir("workspace");
-        let app = discover_pnpm(&root, &root)
+        let app = mapped(&root)
             .expect("discover")
             .get(&PackageId::new(Ecosystem::Npm, "@oakum/app"))
             .expect("app")
@@ -719,7 +793,7 @@ mod tests {
     #[test]
     fn peer_and_optional_edges_keep_kind() {
         let root = fixture_dir("workspace");
-        let app = discover_pnpm(&root, &root)
+        let app = mapped(&root)
             .expect("discover")
             .get(&PackageId::new(Ecosystem::Npm, "@oakum/app"))
             .expect("app")
@@ -750,7 +824,7 @@ mod tests {
     #[test]
     fn optional_override_shadows_same_named_dependency() {
         let root = fixture_dir("optional-override");
-        let app = discover_pnpm(&root, &root)
+        let app = mapped(&root)
             .expect("discover")
             .get(&PackageId::new(Ecosystem::Npm, "@oakum/app"))
             .expect("app")
@@ -776,7 +850,7 @@ mod tests {
     #[test]
     fn optional_override_applies_when_the_optional_side_is_catalog_resolved() {
         let root = fixture_dir("optional-override");
-        let app = discover_pnpm(&root, &root)
+        let app = mapped(&root)
             .expect("discover")
             .get(&PackageId::new(Ecosystem::Npm, "@oakum/app"))
             .expect("app")
@@ -805,7 +879,7 @@ mod tests {
     #[test]
     fn optional_override_by_a_non_member_drops_the_edge_entirely() {
         let root = fixture_dir("optional-override");
-        let app = discover_pnpm(&root, &root)
+        let app = mapped(&root)
             .expect("discover")
             .get(&PackageId::new(Ecosystem::Npm, "@oakum/app"))
             .expect("app")
@@ -825,7 +899,7 @@ mod tests {
     #[test]
     fn optional_override_alias_targets_only_the_effective_package() {
         let root = fixture_dir("optional-override");
-        let app = discover_pnpm(&root, &root)
+        let app = mapped(&root)
             .expect("discover")
             .get(&PackageId::new(Ecosystem::Npm, "@oakum/app"))
             .expect("app")
