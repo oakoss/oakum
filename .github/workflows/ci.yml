@@ -166,6 +166,9 @@ jobs:
       || github.event.sender.login != 'oakoss[bot]'
     runs-on: windows-latest
     timeout-minutes: 45
+    permissions:
+      contents: read
+      pull-requests: read
     env:
       GIT_CONFIG_COUNT: 1
       GIT_CONFIG_KEY_0: core.longpaths
@@ -175,16 +178,29 @@ jobs:
       run:
         shell: bash
     steps:
+      # A docs-only pull request passes without the rest: the job still
+      # succeeds, so CI Summary's gate is unchanged. `!= 'false'` so a missing
+      # output runs the steps rather than skipping them.
+      - name: Windows needed
+        id: needed
+        uses: $/.github/actions/windows-needed
+        with:
+          token: ${{ github.token }}
+
       - name: Harden and checkout
+        if: steps.needed.outputs.run != 'false'
         uses: $/.github/actions/harden-checkout
 
       - name: Setup
+        if: steps.needed.outputs.run != 'false'
         uses: $/.github/actions/setup
 
       - name: Check
+        if: steps.needed.outputs.run != 'false'
         run: mise run check
 
       - name: Audit
+        if: steps.needed.outputs.run != 'false'
         run: mise run audit
 
   # Native Windows: cfg(windows) code, NTFS containment, and GIT_SSH/plink.
@@ -198,6 +214,9 @@ jobs:
       || github.event.sender.login != 'oakoss[bot]'
     runs-on: windows-latest
     timeout-minutes: 45
+    permissions:
+      contents: read
+      pull-requests: read
     env:
       GIT_CONFIG_COUNT: 1
       GIT_CONFIG_KEY_0: core.longpaths
@@ -207,13 +226,22 @@ jobs:
       run:
         shell: bash
     steps:
+      - name: Windows needed
+        id: needed
+        uses: $/.github/actions/windows-needed
+        with:
+          token: ${{ github.token }}
+
       - name: Harden and checkout
+        if: steps.needed.outputs.run != 'false'
         uses: $/.github/actions/harden-checkout
 
       - name: Setup
+        if: steps.needed.outputs.run != 'false'
         uses: $/.github/actions/setup
 
       - name: Test
+        if: steps.needed.outputs.run != 'false'
         run: mise run test
 
   ci-summary:
