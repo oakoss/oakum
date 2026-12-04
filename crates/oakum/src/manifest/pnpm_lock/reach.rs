@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use serde::Deserialize;
 
 use super::read_model;
+use crate::manifest::from_pnpm_yaml;
 
 #[derive(Default, Deserialize)]
 struct Lock {
@@ -124,7 +125,7 @@ fn parse(text: Option<&str>) -> Result<Lock, String> {
         return Ok(Lock::default());
     };
     let (_, body, _) = read_model(text)?;
-    serde_saphyr::from_str(body).map_err(|err| format!("the lockfile could not be read: {err}"))
+    from_pnpm_yaml(body).map_err(|err| format!("the lockfile could not be read: {err}"))
 }
 
 fn same_snapshot(base: &Lock, head: &Lock, key: &str) -> bool {

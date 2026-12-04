@@ -908,6 +908,40 @@ snapshots:
         pnpm_lock_drift(RUNTIME_LOCK, &manifests, None).expect("a measured lockfile")
     }
 
+    /// pnpm 12.26.0 wrote these keys bare for packages named `n`, `on`, `y`.
+    #[test]
+    fn a_name_yaml_1_1_reads_as_a_boolean_is_compared() {
+        let lock = "lockfileVersion: '9.0'
+
+settings:
+  autoInstallPeers: true
+  excludeLinksFromLockfile: false
+
+importers:
+
+  .:
+    dependencies:
+      n:
+        specifier: ^10.0.0
+        version: 10.2.0
+      on:
+        specifier: npm:is-odd@^3.0.0
+        version: is-odd@3.0.1
+      y:
+        specifier: npm:is-number@^7.0.0
+        version: is-number@7.0.0
+";
+        let manifests = [PnpmManifest {
+            importer: String::from("."),
+            text: Ok(Some(String::from(
+                r#"{"name":"root","dependencies":{"n":"^10.0.0","on":"npm:is-odd@^3.0.0","y":"npm:is-number@^7.0.0"}}"#,
+            ))),
+        }];
+        let found = pnpm_lock_drift(lock, &manifests, None).expect("a measured lockfile");
+        assert_eq!(lines(&found), NONE);
+        assert_eq!(found.unread, NONE);
+    }
+
     /// A `runtime:` entry no section declares is skipped, said, beside an
     /// `engines` or `devEngines` runtime; every other case compares as on main,
     /// each one refused by pnpm 12.16.1's frozen install.
