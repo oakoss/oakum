@@ -33,7 +33,7 @@ fn already_at(current: &str, new_range: &str) -> bool {
 ///
 /// Returns [`CatalogYamlError`] when the file is not a catalog schema, or
 /// the entry is missing, duplicated, or not a rewriteable string.
-/// [`CatalogFile::parse`] failures become [`CatalogYamlError::Invalid`],
+/// `CatalogFile::parse` failures become [`CatalogYamlError::Invalid`],
 /// not the walker's `Duplicate` / `NotString`.
 pub fn rewrite_catalog_yaml(
     text: &str,

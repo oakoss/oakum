@@ -1,6 +1,6 @@
 //! Aggregate multiple bump files per package: highest level wins.
 //!
-//! Parsing the intersection grammar and reading rules live in [`crate::changeset`]
+//! Parsing the intersection grammar and reading rules live in `oakum::changeset`
 //! (`okm-ep0`, `okm-wnp`). This module takes already-resolved files — package
 //! identities, levels, and notes — and folds them into one direct bump per
 //! package. Cascade and version math are later passes over that result.
