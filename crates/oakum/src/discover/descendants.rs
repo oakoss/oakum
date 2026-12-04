@@ -46,6 +46,28 @@ impl Reach {
     }
 }
 
+/// The names of the live processes under `pid`, each once in the order found;
+/// `None` when the tree cannot be listed. Read-only: nothing is stopped.
+#[cfg(unix)]
+#[must_use]
+pub fn running_under(pid: u32) -> Option<Vec<String>> {
+    let table = table().ok()?;
+    let mut names: Vec<String> = Vec::new();
+    for proc in under(&table, pid) {
+        if !proc.zombie && !proc.name.is_empty() && !names.contains(&proc.name) {
+            names.push(proc.name);
+        }
+    }
+    Some(names)
+}
+
+/// Windows lists no tree; see [`kill_tree`].
+#[cfg(not(unix))]
+#[must_use]
+pub fn running_under(_pid: u32) -> Option<Vec<String>> {
+    None
+}
+
 /// Kills `child` and everything under it, then reaps `child`.
 #[cfg(unix)]
 #[must_use]
