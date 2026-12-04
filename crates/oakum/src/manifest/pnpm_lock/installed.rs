@@ -2,7 +2,7 @@
 //! it: the answer to "linked or fetched", after every override, setting and
 //! hook pnpm applied, so none of them is re-derived here.
 
-use super::{fields, read_model, Found, IMPORTER_SECTIONS};
+use super::{fields, read_model, Found, Importer, IMPORTER_SECTIONS};
 
 /// How the lockfile resolves one importer's dependency.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,29 +38,54 @@ pub fn pnpm_installed(text: &str, wanted: &[(&str, &str)]) -> Result<Vec<PnpmIns
                 Found::Absent => return Ok(PnpmInstalled::Nothing),
                 Found::Odd => return Err(format!("importer `{importer}` could not be read")),
             };
-            for section in IMPORTER_SECTIONS {
-                match importer.entry(section, key) {
-                    Found::Absent => {}
-                    Found::Odd => {
-                        return Err(format!("`{section}` entry `{key}` could not be read"))
-                    }
-                    Found::Value(entry) => {
-                        let Some((_, version)) = fields(entry) else {
-                            return Err(format!("`{section}` entry `{key}` could not be read"));
-                        };
-                        return Ok(
-                            if version.starts_with("link:") || version.starts_with("file:") {
-                                PnpmInstalled::Local
-                            } else {
-                                PnpmInstalled::Fetched
-                            },
-                        );
-                    }
-                }
-            }
-            Ok(PnpmInstalled::Nothing)
+            Ok(match recorded(importer, key)? {
+                None => PnpmInstalled::Nothing,
+                Some((_, version)) if is_local(version) => PnpmInstalled::Local,
+                Some(_) => PnpmInstalled::Fetched,
+            })
         })
         .collect()
+}
+
+/// The `(specifier, version)` the lockfile `text` records for `importer`'s
+/// `key`, from whichever section holds it; `None` when no section does or
+/// the importer is absent.
+///
+/// # Errors
+///
+/// The lockfile, or the entry, is in a shape nobody measured.
+pub fn pnpm_recorded(
+    text: &str,
+    importer: &str,
+    key: &str,
+) -> Result<Option<(String, String)>, String> {
+    let (_, _, model) = read_model(text)?;
+    let importer = match model.importer(importer) {
+        Found::Value(importer) => importer,
+        Found::Absent => return Ok(None),
+        Found::Odd => return Err(format!("importer `{importer}` could not be read")),
+    };
+    Ok(recorded(importer, key)?
+        .map(|(specifier, version)| (specifier.to_owned(), version.to_owned())))
+}
+
+fn recorded<'a>(importer: &'a Importer, key: &str) -> Result<Option<(&'a str, &'a str)>, String> {
+    for section in IMPORTER_SECTIONS {
+        match importer.entry(section, key) {
+            Found::Absent => {}
+            Found::Odd => return Err(format!("`{section}` entry `{key}` could not be read")),
+            Found::Value(entry) => {
+                return fields(entry)
+                    .map(Some)
+                    .ok_or_else(|| format!("`{section}` entry `{key}` could not be read"));
+            }
+        }
+    }
+    Ok(None)
+}
+
+fn is_local(version: &str) -> bool {
+    version.starts_with("link:") || version.starts_with("file:")
 }
 
 #[cfg(test)]

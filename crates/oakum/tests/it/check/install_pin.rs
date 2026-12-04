@@ -753,6 +753,57 @@ fn a_range_on_the_scoped_package_is_unverified() {
     );
 }
 
+/// The lockfile records what the range resolved to, as pnpm 12.26.0 writes it.
+#[test]
+fn a_range_the_lockfile_resolves_to_the_binary_is_ready() {
+    let root = temp_git_repo("pin-npm-scoped-range-locked");
+    write_scoped_package_json_pin(&root, "^0.1.0");
+    fs::write(
+        root.join("pnpm-lock.yaml"),
+        format!(
+            "lockfileVersion: '9.0'\n\nsettings:\n  autoInstallPeers: true\n  excludeLinksFromLockfile: false\n\nimporters:\n\n  .:\n    devDependencies:\n      '@oakoss/oakum':\n        specifier: ^0.1.0\n        version: {BINARY_VERSION}\n"
+        ),
+    )
+    .expect("lockfile");
+    commit(&root, "init");
+    git(&root, &["tag", "v0.1.0"]);
+    write_config(&root, "");
+    let (ok, stdout, stderr) = check(&root);
+    assert!(ok, "{stderr}");
+    assert!(stdout.is_empty(), "{stdout}");
+    assert!(!stderr.contains("not an exact version"), "{stderr}");
+}
+
+/// pnpm installs a root under an enclosing `pnpm-workspace.yaml` from that
+/// workspace's lockfile; a root with its own workspace file uses its own.
+/// `check` stops at discovery there, so a writer's gate is what reads the pin.
+#[test]
+fn a_range_under_an_enclosing_pnpm_workspace_is_unverified() {
+    let outer = temp_git_repo("pin-npm-range-enclosed");
+    fs::write(outer.join("pnpm-workspace.yaml"), "packages:\n  - repo\n").expect("outer");
+    let root = outer.join("repo");
+    fs::create_dir_all(&root).expect("repo");
+    git(&root, &["init", "-q"]);
+    write_scoped_package_json_pin(&root, "^0.1.0");
+    fs::write(
+        root.join("pnpm-lock.yaml"),
+        format!(
+            "lockfileVersion: '9.0'\n\nsettings:\n  autoInstallPeers: true\n  excludeLinksFromLockfile: false\n\nimporters:\n\n  .:\n    devDependencies:\n      '@oakoss/oakum':\n        specifier: ^0.1.0\n        version: {BINARY_VERSION}\n"
+        ),
+    )
+    .expect("lockfile");
+    write_config(&root, "");
+    commit(&root, "init");
+    git(&root, &["tag", "v0.1.0"]);
+    let (ok, stdout, stderr) = oakum_output(&root, &["add", "--empty"]);
+    assert!(!ok, "{stdout}{stderr}");
+    assert!(stderr.contains("above the repository"), "{stdout}{stderr}");
+
+    fs::write(root.join("pnpm-workspace.yaml"), "packages: []\n").expect("own workspace");
+    let (ok, stdout, stderr) = oakum_output(&root, &["add", "--empty"]);
+    assert!(ok, "{stdout}{stderr}");
+}
+
 #[test]
 fn a_pnpm_add_workflow_line_is_a_pin() {
     let root = temp_git_repo("pin-pnpm-add");

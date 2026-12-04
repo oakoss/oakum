@@ -12,10 +12,12 @@ use std::path::{Path, PathBuf};
 
 use cap_std::fs::Dir;
 use oakum::discover::cargo_members;
+use oakum::manifest::{pnpm_lock_drift, pnpm_recorded, PnpmManifest};
 use semver::Version;
 
 use super::fs::{read_resolved_text, repo_path_display};
 use super::repository::Repository;
+use super::version::PNPM_LOCK;
 use super::workflow::npm_workspace;
 use super::CliError;
 
@@ -276,7 +278,24 @@ pub(super) struct AgreedPin {
 /// already `Err`; a workflow or action file that pins two versions reaches
 /// [`Pins::Disagree`] with that file listed for each.
 pub(super) fn read_pin(repo: &Repository) -> Result<Option<Pins>, CliError> {
-    settle(collect_pins(repo.dir()), cargo_member_pin(repo))
+    settle(
+        collect_pins_under(repo.dir(), enclosing_workspace(repo).as_deref()),
+        cargo_member_pin(repo),
+    )
+}
+
+/// A `pnpm-workspace.yaml` above a repository root that has none: pnpm then
+/// installs the root from that workspace's lockfile, not the root's own
+/// (measured on pnpm 11.25.0).
+fn enclosing_workspace(repo: &Repository) -> Option<PathBuf> {
+    if repo.dir().exists("pnpm-workspace.yaml") {
+        return None;
+    }
+    repo.path()
+        .ancestors()
+        .skip(1)
+        .map(|dir| dir.join("pnpm-workspace.yaml"))
+        .find(|yaml| yaml.is_file())
 }
 
 /// A Cargo source that could not be read leaves the other pins standing: they
@@ -583,12 +602,20 @@ mod pin_reading {
     }
 }
 
-/// Every pin source but the Cargo workspace, which [`cargo_member_pin`] reads.
+#[cfg(test)]
 fn collect_pins(dir: &Dir) -> Result<Vec<FoundPin>, Box<dyn std::error::Error>> {
+    collect_pins_under(dir, None)
+}
+
+/// Every pin source but the Cargo workspace, which [`cargo_member_pin`] reads.
+fn collect_pins_under(
+    dir: &Dir,
+    enclosing: Option<&Path>,
+) -> Result<Vec<FoundPin>, Box<dyn std::error::Error>> {
     let mut pins = Vec::new();
     scan_workflows(dir, &mut pins)?;
     scan_composite_actions(dir, &mut pins)?;
-    if let Some(pin) = read_package_json_pin(dir)? {
+    if let Some(pin) = read_package_json_pin(dir, enclosing)? {
         pins.push(pin);
     }
     pins.extend(read_mise_pins(dir)?);
@@ -843,7 +870,10 @@ fn read_text(dir: &Dir, path: &Path) -> Result<String, Box<dyn std::error::Error
     }
 }
 
-fn read_package_json_pin(dir: &Dir) -> Result<Option<FoundPin>, Box<dyn std::error::Error>> {
+fn read_package_json_pin(
+    dir: &Dir,
+    enclosing: Option<&Path>,
+) -> Result<Option<FoundPin>, Box<dyn std::error::Error>> {
     let Some(text) = read_pin_source(dir, Path::new("package.json"))? else {
         return Ok(None);
     };
@@ -881,10 +911,14 @@ fn read_package_json_pin(dir: &Dir) -> Result<Option<FoundPin>, Box<dyn std::err
                     "unverified: `package.json` pins `{name}` with a non-string value"
                 ))));
             };
-            let Some(version) = exact_version(raw) else {
-                return Err(Box::new(CliError::unverified(format!(
-                    "unverified: `package.json` pins `{name}` as `{raw}`, which is not an exact version"
-                ))));
+            let version = match exact_version(raw) {
+                Some(version) => version,
+                None if section == "peerDependencies" => {
+                    return Err(Box::new(CliError::unverified(format!(
+                        "unverified: `package.json` pins `{name}` as `{raw}` in `peerDependencies`, which is not an exact version; pin an exact version"
+                    ))));
+                }
+                None => range_pin(dir, &text, enclosing, name, raw)?,
             };
             match &pin {
                 None => pin = Some((name, version)),
@@ -901,6 +935,82 @@ fn read_package_json_pin(dir: &Dir) -> Result<Option<FoundPin>, Box<dyn std::err
         source: PathBuf::from("package.json"),
         version,
     }))
+}
+
+/// A range is the version `pnpm-lock.yaml` resolved it to, read only from a
+/// lockfile that governs the root and agrees with `manifest`, as `check`'s
+/// lockfiles look compares them. Other lockfiles wait until oakum discovers
+/// their workspaces (ADR-0038).
+fn range_pin(
+    dir: &Dir,
+    manifest: &str,
+    enclosing: Option<&Path>,
+    name: &str,
+    raw: &str,
+) -> Result<Version, CliError> {
+    let unsettled = |why: &str| {
+        CliError::unverified(format!(
+            "unverified: `package.json` pins `{name}` as `{raw}`, which is not an exact version, and {why}"
+        ))
+    };
+    if name != NPM_PACKAGE && !raw.starts_with("npm:@oakoss/oakum@") {
+        return Err(unsettled(&format!(
+            "only an `npm:{NPM_PACKAGE}@` range under `{name}` names oakum; pin an exact version"
+        )));
+    }
+    if let Some(workspace) = enclosing {
+        return Err(unsettled(&format!(
+            "`{}` above the repository decides what pnpm installs here; pin an exact version",
+            workspace.display()
+        )));
+    }
+    let Some(lock) = read_pin_source(dir, Path::new(PNPM_LOCK))? else {
+        return Err(unsettled(&format!(
+            "there is no `{PNPM_LOCK}` to read the version it resolved to; pin an exact version"
+        )));
+    };
+    let workspace = read_pin_source(dir, Path::new("pnpm-workspace.yaml"))?;
+    let root = [PnpmManifest {
+        importer: String::from("."),
+        text: Ok(Some(manifest.to_owned())),
+    }];
+    let drift = pnpm_lock_drift(&lock, "", &root, workspace.as_deref()).map_err(|why| {
+        unsettled(&format!(
+            "`{PNPM_LOCK}` could not be compared: {why}; pin an exact version"
+        ))
+    })?;
+    if !drift.drifted.is_empty() || !drift.unread.is_empty() {
+        return Err(unsettled(&format!(
+            "`{PNPM_LOCK}` does not agree with `package.json`; run `pnpm install` to update it, or pin an exact version"
+        )));
+    }
+    match pnpm_recorded(&lock, ".", name).map_err(|why| {
+        unsettled(&format!(
+            "`{PNPM_LOCK}` could not be read: {why}; pin an exact version"
+        ))
+    })? {
+        Some((specifier, version)) if specifier == raw => {
+            resolved_version(&version).ok_or_else(|| {
+                unsettled(&format!(
+                    "`{PNPM_LOCK}` resolves it to `{version}`, not a published version; pin an exact version"
+                ))
+            })
+        }
+        _ => Err(unsettled(&format!(
+            "`{PNPM_LOCK}` does not record it; run `pnpm install` to update it, or pin an exact version"
+        ))),
+    }
+}
+
+/// A lockfile version without its peer suffix, and without the
+/// `@oakoss/oakum@` an `npm:` alias records before it.
+fn resolved_version(recorded: &str) -> Option<Version> {
+    let bare = recorded.split_once('(').map_or(recorded, |(bare, _)| bare);
+    let bare = bare
+        .strip_prefix(NPM_PACKAGE)
+        .and_then(|rest| rest.strip_prefix('@'))
+        .unwrap_or(bare);
+    exact_version(bare)
 }
 
 /// Both mise files when they agree, so a remedy that names its sources names
@@ -984,6 +1094,8 @@ fn mise_version_spec(spec: &toml::Value) -> Option<&str> {
 
 #[cfg(test)]
 mod tests {
+    use std::fmt::Write as _;
+
     use super::*;
 
     use crate::test_fixture::Fixture;
@@ -1030,6 +1142,165 @@ mod tests {
         let err = collect_pins(&dir).expect_err("range");
         assert!(err.to_string().contains("not an exact version"), "{err}");
         assert!(err.to_string().contains("^0.1.0"), "{err}");
+    }
+
+    /// The shape pnpm 12.26.0 wrote for a root whose `devDependencies` hold
+    /// each `(key, specifier, version)`: `^0.13.0` as `0.13.0`, and its `npm:`
+    /// alias as `'@oakoss/oakum@0.13.0'`.
+    fn range_lock(entries: &[(&str, &str, &str)]) -> String {
+        let mut lock = String::from(
+            "lockfileVersion: '9.0'\n\nsettings:\n  autoInstallPeers: true\n  excludeLinksFromLockfile: false\n\nimporters:\n\n  .:\n    devDependencies:\n",
+        );
+        for (key, specifier, version) in entries {
+            let _ = write!(
+                lock,
+                "      '{key}':\n        specifier: {specifier}\n        version: '{version}'\n"
+            );
+        }
+        lock
+    }
+
+    fn range_pins(
+        label: &str,
+        manifest: &str,
+        lock: Option<&str>,
+        enclosing: Option<&Path>,
+    ) -> Result<Vec<FoundPin>, String> {
+        let root = scratch(label);
+        std::fs::write(root.join("package.json"), manifest).unwrap();
+        if let Some(lock) = lock {
+            std::fs::write(root.join("pnpm-lock.yaml"), lock).unwrap();
+        }
+        let dir = Dir::open_ambient_dir(&root, cap_std::ambient_authority()).unwrap();
+        collect_pins_under(&dir, enclosing).map_err(|err| err.to_string())
+    }
+
+    const SCOPED_RANGE: &str = r#"{"devDependencies":{"@oakoss/oakum":"^0.13.0"}}"#;
+
+    #[test]
+    fn a_range_is_the_version_the_lockfile_resolved() {
+        let alias = r#"{"devDependencies":{"oakum":"npm:@oakoss/oakum@^0.13.0"}}"#;
+        for (label, manifest, entry) in [
+            (
+                "range-scoped",
+                SCOPED_RANGE,
+                ("@oakoss/oakum", "^0.13.0", "0.13.1"),
+            ),
+            (
+                "range-peer-suffix",
+                SCOPED_RANGE,
+                ("@oakoss/oakum", "^0.13.0", "0.13.1(typescript@5.6.0)"),
+            ),
+            (
+                "range-alias",
+                alias,
+                ("oakum", "npm:@oakoss/oakum@^0.13.0", "@oakoss/oakum@0.13.1"),
+            ),
+            (
+                "range-alias-peer-suffix",
+                alias,
+                (
+                    "oakum",
+                    "npm:@oakoss/oakum@^0.13.0",
+                    "@oakoss/oakum@0.13.1(typescript@5.6.0)",
+                ),
+            ),
+        ] {
+            let pins = range_pins(label, manifest, Some(&range_lock(&[entry])), None).expect(label);
+            assert_eq!(pins.len(), 1, "{label}");
+            assert_eq!(pins[0].version, Version::new(0, 13, 1), "{label}");
+            assert_eq!(pins[0].source, PathBuf::from("package.json"), "{label}");
+        }
+    }
+
+    #[test]
+    fn a_range_the_lockfile_does_not_settle_is_unverified() {
+        let locked = range_lock(&[("@oakoss/oakum", "^0.13.0", "0.13.1")]);
+        let enclosing = Path::new("/outer/pnpm-workspace.yaml");
+        for (label, manifest, lock, enclosing, why) in [
+            (
+                "range-stale",
+                r#"{"devDependencies":{"@oakoss/oakum":"^0.14.0"}}"#,
+                Some(locked.clone()),
+                None,
+                "`pnpm-lock.yaml` does not agree with `package.json`; run `pnpm install`",
+            ),
+            (
+                "range-other-section",
+                r#"{"dependencies":{"@oakoss/oakum":"^0.13.0"}}"#,
+                Some(locked.clone()),
+                None,
+                "`pnpm-lock.yaml` does not agree with `package.json`",
+            ),
+            (
+                "range-no-lock",
+                SCOPED_RANGE,
+                None,
+                None,
+                "there is no `pnpm-lock.yaml`",
+            ),
+            (
+                "range-unreadable-lock",
+                SCOPED_RANGE,
+                Some(String::from("lockfileVersion: '9.0'\n")),
+                None,
+                "`pnpm-lock.yaml` could not be compared",
+            ),
+            (
+                "range-linked",
+                SCOPED_RANGE,
+                Some(range_lock(&[("@oakoss/oakum", "^0.13.0", "link:../oakum")])),
+                None,
+                "not a published version",
+            ),
+            (
+                "range-unscoped",
+                r#"{"devDependencies":{"oakum":"^0.13.0"}}"#,
+                Some(range_lock(&[("oakum", "^0.13.0", "0.13.1")])),
+                None,
+                "only an `npm:@oakoss/oakum@` range under `oakum` names oakum",
+            ),
+            (
+                "range-alias-elsewhere",
+                r#"{"devDependencies":{"oakum":"npm:other@^0.13.0"}}"#,
+                Some(range_lock(&[(
+                    "oakum",
+                    "npm:other@^0.13.0",
+                    "other@0.13.1",
+                )])),
+                None,
+                "only an `npm:@oakoss/oakum@` range under `oakum` names oakum",
+            ),
+            (
+                "range-enclosed",
+                SCOPED_RANGE,
+                Some(locked.clone()),
+                Some(enclosing),
+                "`/outer/pnpm-workspace.yaml` above the repository",
+            ),
+        ] {
+            let err = range_pins(label, manifest, lock.as_deref(), enclosing).expect_err(label);
+            assert!(err.contains(why), "{label}: {err}");
+            assert!(
+                err.contains("pin an exact version"),
+                "{label} names no remedy: {err}"
+            );
+        }
+    }
+
+    /// A peer range says what a consumer may install, not what is installed.
+    #[test]
+    fn a_peer_range_is_not_read_from_the_lockfile() {
+        let err = range_pins(
+            "range-peer",
+            r#"{"devDependencies":{"@oakoss/oakum":"0.13.1"},"peerDependencies":{"@oakoss/oakum":"^0.13.0"}}"#,
+            Some(&range_lock(&[("@oakoss/oakum", "0.13.1", "0.13.1")])),
+            None,
+        )
+        .expect_err("peer range");
+        assert!(err.contains("in `peerDependencies`"), "{err}");
+        assert!(err.contains("pin an exact version"), "{err}");
+        assert!(!err.contains("pnpm install"), "{err}");
     }
 
     #[test]
