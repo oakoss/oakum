@@ -713,8 +713,23 @@ fn read_manifest(path: &Path) -> Result<DocumentMut, DiscoverError> {
     text.parse()
         .map_err(|err: toml_edit::TomlError| DiscoverError::Toml {
             path: path.to_path_buf(),
-            message: err.to_string(),
+            message: toml_edit_refusal(&text, &err),
         })
+}
+
+/// `toml_edit` decodes every value as it parses; the `toml` crate Cargo builds
+/// with leaves one undecoded until read, so Cargo can build a manifest that no
+/// TOML editor, `cargo add` included, can open (an integer outside `i64`).
+fn toml_edit_refusal(text: &str, err: &toml_edit::TomlError) -> String {
+    if toml::de::DeTable::parse(text).is_ok() {
+        format!(
+            "{}\nCargo builds this manifest, but TOML editors (toml_edit, `cargo add`) refuse it, \
+             so oakum cannot read or bump it; quote the value or bring it within range",
+            err.to_string().trim_end()
+        )
+    } else {
+        err.to_string()
+    }
 }
 
 fn workspace_dependency_declares_version(
@@ -818,6 +833,30 @@ struct MetaTarget {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn refusal(text: &str) -> String {
+        let err = text
+            .parse::<DocumentMut>()
+            .expect_err("toml_edit refuses this manifest");
+        toml_edit_refusal(text, &err)
+    }
+
+    /// Cargo 1.99.1 builds the first and `cargo add` refuses it; the second
+    /// is malformed for every reader.
+    #[test]
+    fn only_a_manifest_cargo_builds_is_explained() {
+        let oversized = refusal("[package]\nname = \"b\"\n[unused]\nx = 18446744073709551615\n");
+        assert!(
+            oversized.contains("integer number overflowed"),
+            "{oversized}"
+        );
+        assert!(
+            oversized.contains("\nCargo builds this manifest"),
+            "{oversized}"
+        );
+        let malformed = refusal("[package]\nname = \n");
+        assert!(!malformed.contains("Cargo builds"), "{malformed}");
+    }
 
     fn patched_helper(key: &str, version: &str) -> Patched {
         Patched {
