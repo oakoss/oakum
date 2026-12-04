@@ -9,8 +9,8 @@ use cap_std::fs::Dir;
 use clap::Args;
 use oakum::changeset::{
     instruction_occupants, is_bump_file_name, load_migration_bump_files, parse_migration,
-    resolve_migration_change, write, ChangeFile, KnopePresence, LoadError, MigrationBumpFile,
-    MigrationLoadAbort, UnknownReason,
+    resolve_migration_change, write, ChangeFile, KnopePresence, LoadAbort, LoadError,
+    MigrationBumpFile, UnknownReason,
 };
 use oakum::detect::{DetectReport, ReleaseTool};
 use oakum::plan::{
@@ -761,7 +761,7 @@ fn map_resolve_err(err: LoadError) -> CliError {
     }
 }
 
-fn map_migration_load_abort(err: &MigrationLoadAbort) -> CliError {
+fn map_migration_load_abort(err: &LoadAbort) -> CliError {
     CliError::new(err.to_string())
 }
 

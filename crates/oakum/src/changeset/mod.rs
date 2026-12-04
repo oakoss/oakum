@@ -20,6 +20,6 @@ pub use read::{
     listing_contains_bump_file, load_bump_files, load_migration_bump_files, resolve_bump_file,
     resolve_migration_bump_file, resolve_migration_change, resolve_package_name,
     skipped_instruction_name, InstructionKind, InstructionOccupant, LoadAbort, LoadError,
-    LoadedBumpFiles, LoadedMigrationFiles, MalformedBumpFile, MigrationBumpFile,
-    MigrationLoadAbort, UnknownPackage, UnknownReason,
+    LoadedBumpFiles, LoadedMigrationFiles, MalformedBumpFile, MigrationBumpFile, UnknownPackage,
+    UnknownReason,
 };
