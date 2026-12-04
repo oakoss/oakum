@@ -18,8 +18,8 @@ use serde::Serialize;
 use super::changelog::{self, EntryRefusal};
 use super::check_report::{CheckReport, ScopeRow};
 use super::config::{
-    intent_names_unmanaged, load_config, require_config, tag_managed_ids, LoadedConfig,
-    PlanIntentSource, ALL_PRIVATE_GUIDANCE,
+    intent_names_unmanaged, load_config, require_config, LoadedConfig, PlanIntentSource,
+    ALL_PRIVATE_GUIDANCE,
 };
 use super::coverage::{self, BranchBumpFiles, Covering};
 use super::fs::{link_staging_dir, repo_path_display, stray_staging_files, stray_staging_message};
@@ -364,9 +364,11 @@ impl Look {
         match self.run {
             Run::Plain(run) => run(context),
             Run::Gated(run, gate) => run(context, gate == Gate::Blocks),
-            Run::Remote { lookback } => {
-                LookReport::from_result(evaluate_remote(context.git, lookback))
-            }
+            Run::Remote { lookback } => LookReport::from_result(evaluate_remote(
+                context.git,
+                &context.loaded.history,
+                lookback,
+            )),
         }
     }
 
@@ -404,6 +406,7 @@ impl LookContext<'_> {
             .get_or_init(|| {
                 load_plan_intent(
                     self.git,
+                    &self.loaded.history,
                     self.repo,
                     &self.loaded.workspace,
                     &self.loaded.config,
@@ -988,12 +991,12 @@ fn staging_refusal(repo: &Repository, loaded: &Loaded) -> Result<LookReport, Cli
     }]))
 }
 
-/// Config, workspace and reachable tags, read once per run: each shells out,
+/// Config, workspace and tag history, read once per run: each shells out,
 /// and every look here needs the same ones.
 pub(super) struct Loaded {
     pub(super) config: LoadedConfig,
     pub(super) workspace: Workspace,
-    pub(super) reachable: tags::Reachable,
+    pub(super) history: tags::TagHistory,
 }
 
 impl Loaded {
@@ -1007,7 +1010,7 @@ impl Loaded {
         Ok(Self {
             config,
             workspace,
-            reachable: tags::Reachable::default(),
+            history: tags::TagHistory::default(),
         })
     }
 }
@@ -1150,6 +1153,7 @@ fn dropped_note_lines(context: &LookContext<'_>) -> Result<Vec<String>, CliError
         .map_err(|why| CliError::unverified(format!("unverified: {why}")))?;
     let files = load_plan_bump_files(
         context.git,
+        &context.loaded.history,
         context.repo,
         &context.loaded.workspace,
         &context.loaded.config,
@@ -1456,6 +1460,7 @@ fn unverified(unread: &[String], found: &[HandSet]) -> Result<(), CliError> {
 /// other than a fresh placeholder.
 pub(super) fn hand_set_versions<T>(
     git: &Git,
+    history: &tags::TagHistory,
     repo: &Repository,
     config: &LoadedConfig,
     workspace: &Workspace,
@@ -1525,9 +1530,8 @@ pub(super) fn hand_set_versions<T>(
     if needs_tags.is_empty() {
         return Ok(look);
     }
-    let tagged = tags::reachable_tags(git)
-        .and_then(|reachable| tagged_versions(git, config, workspace, reachable))
-        .map(|(tagged, _)| tagged)
+    let tagged = history
+        .tagged_versions(git, workspace, config)
         .map_err(|err| naming_unread(err, placeholders_unread.iter().map(|(_, unread)| unread)))?;
     look.placeholders_unread = placeholders_unread
         .into_iter()
@@ -1571,38 +1575,20 @@ pub(super) fn hand_set_versions<T>(
     Ok(look)
 }
 
-fn tagged_versions(
-    git: &Git,
-    config: &LoadedConfig,
-    workspace: &Workspace,
-    reachable: Vec<CommitTags>,
-) -> Result<(BTreeMap<PackageId, Version>, Vec<RetiredPackage>), CliError> {
-    let bare_candidates = tag_managed_ids(workspace, config);
-    let retirement = super::retired::without_retired(git, workspace, &bare_candidates, reachable)?;
-    let owned: Vec<Vec<&str>> = retirement
-        .groups
-        .iter()
-        .map(CommitTags::tags)
-        .map(|tags| tags.iter().map(String::as_str).collect())
-        .collect();
-    let slices: Vec<&[&str]> = owned.iter().map(Vec::as_slice).collect();
-    let tagged =
-        oakum::tags::current_versions(&slices, workspace, |id| bare_candidates.contains(id))
-            .map_err(|err| CliError::unverified(err.to_string()))?;
-    Ok((tagged, retirement.packages))
-}
-
 /// The packages whose tags stay history, for `status`: `None` when the tags
-/// could not be read or a rename stops the walk, which `check` names.
+/// could not be read, a rename stops the walk, or the tags read as leftover,
+/// which `check` names.
 pub(super) fn retired_packages(
     git: &Git,
+    history: &tags::TagHistory,
     config: &LoadedConfig,
     workspace: &Workspace,
 ) -> Option<Vec<RetiredPackage>> {
-    tags::reachable_tags(git)
-        .and_then(|reachable| tagged_versions(git, config, workspace, reachable))
+    history.tagged_versions(git, workspace, config).ok()?;
+    history
+        .retirement(git, workspace, config)
         .ok()
-        .map(|(_, retired)| retired)
+        .map(|retirement| retirement.packages.clone())
 }
 
 /// Pins that disagree, or none at all; `tool-version` has no say (ADR-0038).
@@ -1627,10 +1613,11 @@ fn evaluate_tags(
     let Loaded {
         config,
         workspace,
-        reachable,
+        history,
     } = loaded;
     let _ = config.plan_intent_source()?;
-    let (tagged, retired) = tagged_versions(git, config, workspace, reachable.tags(git)?)?;
+    let tagged = history.tagged_versions(git, workspace, config)?;
+    let retired = history.retirement(git, workspace, config)?.packages.clone();
     let (untagged, unread) = oakum::tags::untagged_pending(
         workspace,
         &tagged,
@@ -1848,14 +1835,18 @@ fn coverage_refusals(
     })
 }
 
-fn evaluate_remote(git: &Git, remote_lookback: u32) -> Result<(), CliError> {
+fn evaluate_remote(
+    git: &Git,
+    history: &tags::TagHistory,
+    remote_lookback: u32,
+) -> Result<(), CliError> {
     let Some(remote) = tags::first_remote(git)? else {
         return Err(CliError::unverified(
             "unverified: --remote set but this repository has no remotes",
         ));
     };
     let advertised = tags::remote_tag_names(git, &remote)?;
-    let local = tags::reachable_tags(git)?;
+    let local = history.tags(git)?;
     let local_names: BTreeSet<String> = local.iter().flat_map(CommitTags::tags).cloned().collect();
     if local_names.is_empty() {
         if advertised.is_empty() {

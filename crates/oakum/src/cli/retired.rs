@@ -42,6 +42,7 @@ pub(super) fn without_retired(
 }
 
 /// The tags left to attribute, and the packages whose tags were set aside.
+#[derive(Debug)]
 pub(super) struct Retirement {
     pub(super) groups: Vec<CommitTags>,
     pub(super) packages: Vec<RetiredPackage>,

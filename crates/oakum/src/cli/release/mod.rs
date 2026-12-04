@@ -262,7 +262,7 @@ fn existing_tags(
     release: &ReleaseContext,
     evaluation: &TagEvaluation,
 ) -> Result<Vec<ExistingTag>, CliError> {
-    let reachable = release.loaded.reachable.tags(git)?;
+    let reachable = release.loaded.history.tags(git)?;
     let listed: BTreeMap<&str, &str> = reachable
         .iter()
         .flat_map(|group| {
@@ -670,7 +670,7 @@ fn refuse_unread_tags(
     let bare_candidates = &release.bare_candidates;
     let template = &release.template;
     let listed = tags::all_tag_objects(git)?;
-    let reachable = release.loaded.reachable.names(git)?;
+    let reachable = release.loaded.history.names(git)?;
     let local_names: BTreeSet<&str> = listed.iter().map(|(name, _)| name.as_str()).collect();
     let pending_ids: BTreeSet<_> = pending.iter().map(PendingRelease::id).collect();
     let local_resolved = resolve_tag_names(

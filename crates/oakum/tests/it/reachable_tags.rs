@@ -530,3 +530,53 @@ fn detached_head_still_lists_reachable_tags() {
     assert!(ok, "{stderr}");
     assert_eq!(stdout.trim(), format!("{first}\tv0.1.0"));
 }
+
+/// One run shares one listing: under commits-only intent with released
+/// dependency updates, each command reads tags in several places (intent
+/// ranges and the retirement pass everywhere, the hand-set check in `status`
+/// and `version`, the tag look in `check`), all from one list.
+#[cfg(unix)]
+#[test]
+fn each_command_lists_tags_once() {
+    use support::fixture::cargo_package;
+    use support::repo_files::{write_config, write_install_pin, BINARY_VERSION};
+    use support::tools::{ambient_tool, path_prefixed_by, path_shim};
+
+    let root = temp_git_repo("listed-once");
+    write_config(
+        &root,
+        "change-files = false\nconventional-commits = true\ndependency-updates = \"release\"\n",
+    );
+    write_install_pin(&root, BINARY_VERSION);
+    cargo_package(&root, "demo", "0.1.0");
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "--no-verify", "-m", "chore: init"]);
+    git(&root, &["tag", "v0.1.0"]);
+    fs::write(root.join("src/lib.rs"), "// changed\n").expect("edit");
+    git(&root, &["commit", "--no-verify", "-am", "fix: touch demo"]);
+    let shim = path_shim(
+        &root,
+        "git",
+        format!(
+            "#!/bin/sh\necho \"$*\" >> \"$(dirname \"$0\")/calls.log\"\nexec {} \"$@\"\n",
+            ambient_tool("git").display()
+        ),
+    );
+    let log = shim.join("calls.log");
+    for args in [&["status"][..], &["check"], &["version"]] {
+        let _ = fs::remove_file(&log);
+        let out = oakum(&root)
+            .args(args)
+            .env("PATH", path_prefixed_by(&shim))
+            .output()
+            .expect("oakum");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{args:?}: {stderr}");
+        let calls = fs::read_to_string(&log).unwrap_or_default();
+        let listings = calls
+            .lines()
+            .filter(|call| call.contains("for-each-ref") && call.contains("refs/tags"))
+            .count();
+        assert_eq!(listings, 1, "{args:?}:\n{calls}");
+    }
+}

@@ -5,10 +5,17 @@
 //! Git I/O stays in the binary (ADR-0002). `oakum::tags` parses names; it does
 //! not talk to git.
 
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 
+use oakum::plan::{PackageId, Workspace};
+use oakum::tags::{latest_tags, LatestTag};
+use semver::Version;
+
+use super::config::{tag_managed_ids, LoadedConfig};
 use super::deliver_out;
 use super::git::{Commit, Git, Op};
+use super::retired::{without_retired, Retirement};
 use super::CliError;
 
 /// Uses the process cwd so git, not oakum, walks to `.git`. Plumbing tests
@@ -91,13 +98,80 @@ pub(crate) fn reachable_tags(git: &Git) -> Result<Vec<CommitTags>, CliError> {
     group_pairs(pairs)
 }
 
-/// [`reachable_tags`], listed on first use and shared by every reader in a run.
+/// One run's tag history: [`reachable_tags`] and the retirement pass over them,
+/// each worked out on first use and shared by every reader in the run. The
+/// retirement holds one workspace and config's view, so a history lives beside
+/// them and is never handed another pair.
 #[derive(Debug, Default)]
-pub(crate) struct Reachable(std::cell::OnceCell<Result<Vec<CommitTags>, CliError>>);
+pub(crate) struct TagHistory {
+    reachable: OnceCell<Result<Vec<CommitTags>, CliError>>,
+    retirement: OnceCell<Result<Retirement, CliError>>,
+    retired_for: OnceCell<BTreeSet<PackageId>>,
+}
 
-impl Reachable {
+impl TagHistory {
     pub(crate) fn tags(&self, git: &Git) -> Result<Vec<CommitTags>, CliError> {
-        self.0.get_or_init(|| reachable_tags(git)).clone()
+        self.reachable.get_or_init(|| reachable_tags(git)).clone()
+    }
+
+    /// The reachable tags without retired packages' (okm-16ak), and those
+    /// packages.
+    pub(super) fn retirement(
+        &self,
+        git: &Git,
+        workspace: &Workspace,
+        config: &LoadedConfig,
+    ) -> Result<&Retirement, CliError> {
+        let tag_managed = tag_managed_ids(workspace, config);
+        debug_assert_eq!(
+            self.retired_for.get_or_init(|| tag_managed.clone()),
+            &tag_managed,
+            "a tag history read against another workspace or config"
+        );
+        self.retirement
+            .get_or_init(|| without_retired(git, workspace, &tag_managed, self.tags(git)?))
+            .as_ref()
+            .map_err(Clone::clone)
+    }
+
+    /// Each tag-managed package's highest reachable tagged version.
+    pub(super) fn tagged_versions(
+        &self,
+        git: &Git,
+        workspace: &Workspace,
+        config: &LoadedConfig,
+    ) -> Result<BTreeMap<PackageId, Version>, CliError> {
+        let groups = &self.retirement(git, workspace, config)?.groups;
+        let bare_candidates = tag_managed_ids(workspace, config);
+        let owned: Vec<Vec<&str>> = groups
+            .iter()
+            .map(|group| group.tags().iter().map(String::as_str).collect())
+            .collect();
+        let slices: Vec<&[&str]> = owned.iter().map(Vec::as_slice).collect();
+        oakum::tags::current_versions(&slices, workspace, |id| bare_candidates.contains(id))
+            .map_err(|err| CliError::unverified(err.to_string()))
+    }
+
+    /// Each tag-managed package's highest reachable tag and the commit it is on.
+    pub(super) fn latest(
+        &self,
+        git: &Git,
+        workspace: &Workspace,
+        config: &LoadedConfig,
+    ) -> Result<BTreeMap<PackageId, LatestTag>, CliError> {
+        let groups = &self.retirement(git, workspace, config)?.groups;
+        let bare_candidates = tag_managed_ids(workspace, config);
+        let tags: Vec<Vec<&str>> = groups
+            .iter()
+            .map(|group| group.tags().iter().map(String::as_str).collect())
+            .collect();
+        let commits: Vec<(&str, &[&str])> = groups
+            .iter()
+            .zip(&tags)
+            .map(|(group, tags)| (group.commit(), tags.as_slice()))
+            .collect();
+        latest_tags(&commits, workspace, |id| bare_candidates.contains(id))
+            .map_err(|err| CliError::unverified(err.to_string()))
     }
 
     pub(crate) fn names(&self, git: &Git) -> Result<BTreeSet<String>, CliError> {
@@ -1203,7 +1277,7 @@ mod tests {
     #[test]
     fn reachable_names_carry_the_same_gates() {
         let git = Git::answering([(SHALLOW, Reply::said("true")), (TAGS, Reply::said(""))]);
-        let err = Reachable::default().names(&git).expect_err("shallow");
+        let err = TagHistory::default().names(&git).expect_err("shallow");
         assert!(err.to_string().contains("shallow clone"), "{err}");
     }
 
