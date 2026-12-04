@@ -16,8 +16,7 @@ use oakum::manifest::{
     PnpmCatalogChange, PnpmCatalogRef, PnpmImporterChange,
 };
 use oakum::plan::{
-    aggregate_with_updates, BumpFile, ChangeSource, DeclaredRange, Ecosystem, Package, PackageId,
-    Plan, Workspace,
+    BumpFile, ChangeSource, DeclaredRange, Ecosystem, Package, PackageId, Plan, Workspace,
 };
 use oakum::state::{CoverageOutcome, ReleaseState, RenderTarget};
 use semver::Version;
@@ -32,10 +31,10 @@ use super::fs::repo_path_display;
 use super::git::{Git, Op};
 use super::inherited::plan_inherited_writes;
 use super::install_pin::{self, PinPolicy};
-use super::intent::{load_plan_intent, DroppedIntent, PlanIntent};
+use super::intent::DroppedIntent;
 use super::preconditions;
 use super::printable::Printable;
-use super::release_state::{apply_package_overrides, compose_plan, Discovered};
+use super::release_state::{Discovered, PendingPlan};
 use super::repository;
 use super::template::{load_contained_file, load_template_body};
 use super::write_set::{
@@ -211,12 +210,11 @@ pub(super) fn plan_writes(
     let (workspace, git, files, updates, dropped) =
         Discovered::read(&repo, &config, args.from.as_deref())?.into_parts();
     let consume_ids = consumed_ids(&config, &files)?;
-    let intent = aggregate_with_updates(files, updates);
-    let dropped = DroppedIntent {
-        only_updates: super::release_state::only_dependency_updates(&intent),
-        ..dropped
-    };
-    let plan = compose_plan(&config, &workspace, &intent)?;
+    let PendingPlan {
+        intent,
+        plan,
+        dropped,
+    } = PendingPlan::compose(&config, &workspace, files, updates, dropped)?;
     preconditions::hand_set_versions(&git, &repo, &config, &workspace, plan.changes())?.refuse()?;
 
     let (
@@ -297,20 +295,23 @@ pub(super) fn plan_writes(
 /// for a bump file `base` does not hold, the commit that will add it to the
 /// default branch does not exist yet, so a refusal that lifts once it does is
 /// [`EntryRefusal::Unsettled`].
-pub(super) fn refused_entries(
+///
+/// `pending` is a thunk so a failed [`consumed_ids`] still outranks a plan
+/// that does not compose, as it does for `version`.
+pub(super) fn refused_entries<'p>(
     repo: &repository::Repository,
     git: &Git,
-    config: &LoadedConfig,
-    discovered: &Workspace,
-    from: Option<&str>,
+    loaded: &preconditions::Loaded,
+    files: &[BumpFile],
+    pending: impl FnOnce() -> Result<&'p PendingPlan, CliError>,
     base: Result<&str, &str>,
     notes_file: Option<&Path>,
 ) -> Result<Vec<EntryRefusal>, Box<dyn std::error::Error>> {
-    let workspace = apply_package_overrides(discovered, config)?;
-    let PlanIntent { files, updates, .. } = load_plan_intent(git, repo, &workspace, config, from)?;
-    let ids = consumed_ids(config, &files)?;
-    let intent = aggregate_with_updates(files, updates);
-    let plan = compose_plan(config, &workspace, &intent)?;
+    let preconditions::Loaded {
+        config, workspace, ..
+    } = loaded;
+    let ids = consumed_ids(config, files)?;
+    let PendingPlan { intent, plan, .. } = pending()?;
     if plan.changes().is_empty() {
         return Ok(Vec::new());
     }
@@ -333,10 +334,10 @@ pub(super) fn refused_entries(
         )
     };
     Ok(entry_refusals(
-        &workspace,
+        workspace,
         config,
-        &plan,
-        &intent,
+        plan,
+        intent,
         &input(links.as_ref()),
         settled
             .as_ref()

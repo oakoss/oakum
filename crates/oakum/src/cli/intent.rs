@@ -111,7 +111,7 @@ pub(super) struct PlanIntent {
 /// Intent the plan does not receive, which only a report shows. Change files
 /// carry none: the plan refuses a file naming an unversioned package, a file
 /// names packages, not scopes, and pending files are consumed, not reread.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(super) struct DroppedIntent {
     /// Packages the config keeps but cannot version. Excluded packages are left
     /// out, since an exclusion is a decision.
