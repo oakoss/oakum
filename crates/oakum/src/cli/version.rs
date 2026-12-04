@@ -136,11 +136,11 @@ pub(super) struct VersionArgs {
     notes_file: Option<PathBuf>,
 }
 
-pub(super) fn run(args: &VersionArgs) -> Result<(), Box<dyn std::error::Error>> {
+pub(super) fn run(args: &VersionArgs) -> Result<(), CliError> {
     let prepared = plan_writes(args)?;
     prepared.say_dropped_intent();
     let committed = commit_write_set(prepared.repo.dir(), &prepared.writes, &prepared.consume)
-        .map_err(|failure| with_recovery(&failure))?;
+        .map_err(|failure| CliError::new(with_recovery(&failure)))?;
     prepared.say_landed_notes();
     // The writes have landed. A refused summary must not panic away the one
     // account of what changed, nor read as ok: the files exist, the answer did
@@ -414,7 +414,7 @@ fn consumed_ids(config: &LoadedConfig, files: &[BumpFile]) -> Result<Vec<String>
 fn changelog_template(
     repo: &repository::Repository,
     config: &LoadedConfig,
-) -> Result<Option<String>, Box<dyn std::error::Error>> {
+) -> Result<Option<String>, CliError> {
     config
         .template()
         .map(|source| load_template_body(repo.dir(), repo.path(), source))
@@ -437,7 +437,7 @@ fn changelog_links(
 fn load_supplied_notes(
     repo: &repository::Repository,
     notes_file: Option<&Path>,
-) -> Result<Option<String>, Box<dyn std::error::Error>> {
+) -> Result<Option<String>, CliError> {
     let Some(path) = notes_file else {
         return Ok(None);
     };
@@ -448,9 +448,7 @@ fn load_supplied_notes(
             .map_err(|err| CliError::new(format!("`--notes-file -`: {err}")))?;
         let body = strip_bom(&body);
         if supplied_note(&body).is_none() {
-            return Err(Box::new(CliError::new(
-                "`--notes-file -` produced no notes",
-            )));
+            return Err(CliError::new("`--notes-file -` produced no notes"));
         }
         return Ok(Some(body));
     }

@@ -23,7 +23,7 @@ pub(super) struct StatusArgs {
     from: Option<String>,
 }
 
-pub(super) fn run(args: &StatusArgs) -> Result<(), Box<dyn std::error::Error>> {
+pub(super) fn run(args: &StatusArgs) -> Result<(), CliError> {
     let target = presentation(args)?;
     let repo = repository::discover()?;
     let config = load_config(&repo)?;
@@ -38,8 +38,9 @@ pub(super) fn run(args: &StatusArgs) -> Result<(), Box<dyn std::error::Error>> {
         CoverageMode::Reported,
     )?;
     if args.json {
-        deliver_out(&serde_json::to_string_pretty(&state)?)
-            .map_err(|err| CliError::undelivered("report", &err))?;
+        let report =
+            serde_json::to_string_pretty(&state).map_err(|err| CliError::new(err.to_string()))?;
+        deliver_out(&report).map_err(|err| CliError::undelivered("report", &err))?;
         return Ok(());
     }
     deliver_report(&render_summary(&state, Some(&next)))

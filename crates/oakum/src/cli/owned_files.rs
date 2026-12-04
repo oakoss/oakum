@@ -152,8 +152,11 @@ pub(super) fn schema_note(
     // Resolved as the config loader resolves it, so a `.changeset` it followed
     // is not one this look refuses.
     let state = resolve_capability_path(repo.dir(), repo.path(), Path::new(".changeset"))
-        .and_then(|changeset| resolve_sibling_write_target(repo, &changeset, "_schema.json"))
         .map_err(|err| err.to_string())
+        .and_then(|changeset| {
+            resolve_sibling_write_target(repo, &changeset, "_schema.json")
+                .map_err(|err| err.to_string())
+        })
         .and_then(|path| read_schema_state(repo.dir(), &path).map_err(|err| err.to_string()));
     let binary = env!("CARGO_PKG_VERSION");
     let remedy = |verb: &str| match pins {
@@ -285,9 +288,9 @@ pub(super) fn readme_note(repo: &Repository, pins: &Standing<'_>) -> Option<Stri
     if matches!(pins, Standing::Elsewhere(_)) {
         return None;
     }
-    let path = resolve_capability_path(repo.dir(), repo.path(), Path::new(".changeset"))
-        .and_then(|changeset| resolve_sibling_write_target(repo, &changeset, "README.md"))
-        .ok()?;
+    let changeset =
+        resolve_capability_path(repo.dir(), repo.path(), Path::new(".changeset")).ok()?;
+    let path = resolve_sibling_write_target(repo, &changeset, "README.md").ok()?;
     holds_stale_readme(repo.dir(), &path).then(|| {
         format!(
             "`{README_REL}` is the text an earlier oakum wrote; run `oakum upgrade` to refresh it"
@@ -400,19 +403,16 @@ impl Records {
 
     /// A write failed after these records: its error is the verdict, and the
     /// refusal is named inside it so the lines that landed are not lost.
-    pub(super) fn abandon(
-        &mut self,
-        err: impl Into<Box<dyn std::error::Error>>,
-    ) -> Box<dyn std::error::Error> {
-        let err = err.into();
+    pub(super) fn abandon(&mut self, err: impl Into<Box<dyn std::error::Error>>) -> CliError {
+        let err = CliError::from_boxed(err.into());
         let Err(refusal) = std::mem::take(self).finish() else {
             return err;
         };
-        Box::new(CliError::new(format!(
+        CliError::new(format!(
             "{}; before that, {}",
-            CliError::from_boxed(err).detail(),
+            err.detail(),
             refusal.detail()
-        )))
+        ))
     }
 
     pub(super) fn finish(self) -> Result<(), CliError> {
@@ -530,19 +530,17 @@ versioning = \"{versioning}\"\n\
     )
 }
 
-fn regular_file_exists(dir: &Dir, path: &str) -> Result<bool, Box<dyn std::error::Error>> {
+fn regular_file_exists(dir: &Dir, path: &str) -> Result<bool, CliError> {
     match dir.symlink_metadata(path) {
         Ok(meta) if meta.is_file() => Ok(true),
-        Ok(meta) if meta.file_type().is_symlink() => Err(Box::new(CliError::new(format!(
+        Ok(meta) if meta.file_type().is_symlink() => Err(CliError::new(format!(
             "`{path}` is a symlink; replace it with a regular file or remove it so oakum can write its own"
-        )))),
-        Ok(_) => Err(Box::new(CliError::new(format!(
+        ))),
+        Ok(_) => Err(CliError::new(format!(
             "`{path}` exists and is not a regular file"
-        )))),
+        ))),
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(err) => Err(Box::new(CliError::new(format!(
-            "failed to inspect `{path}`: {err}"
-        )))),
+        Err(err) => Err(CliError::new(format!("failed to inspect `{path}`: {err}"))),
     }
 }
 

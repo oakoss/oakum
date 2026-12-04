@@ -33,15 +33,15 @@ pub(super) struct GenerateArgs {
     name: Option<String>,
 }
 
-pub(super) fn run(args: &GenerateArgs) -> Result<(), Box<dyn std::error::Error>> {
+pub(super) fn run(args: &GenerateArgs) -> Result<(), CliError> {
     let repo = repository::discover()?;
     let config = load_config(&repo)?;
     require_config(&config)?;
     install_pin::gate(&repo, PinPolicy::Writer)?;
     if !config.generate_allowed() {
-        return Err(Box::new(CliError::new(
+        return Err(CliError::new(
             "`oakum generate` needs both `change-files` and `conventional-commits` enabled in `.changeset/_config.toml` (ADR-0029)",
-        )));
+        ));
     }
 
     let workspace = discover_validated(&repo, &config)?;
@@ -332,13 +332,13 @@ pub(super) fn commit_intents(
 
 /// Why a range wrote no file. Every releasing commit having moved only
 /// dependencies is no error: such commits need no intent (ADR-0040).
-fn nothing_attributed(found: &CommitIntents) -> Result<(), Box<dyn std::error::Error>> {
+fn nothing_attributed(found: &CommitIntents) -> Result<(), CliError> {
     if !found.left_out.is_empty() {
         let names: BTreeSet<&str> = found.left_out.iter().map(|id| id.name.as_str()).collect();
-        return Err(Box::new(CliError::new(format!(
+        return Err(CliError::new(format!(
             "the commits touched only packages the config does not version: {}; adjust `include`/`exclude` or set `private-packages.version = true`",
             names.into_iter().collect::<Vec<_>>().join(", ")
-        ))));
+        )));
     }
     let only_dependencies = !found.dependency_updates.is_empty()
         && found
@@ -352,9 +352,9 @@ fn nothing_attributed(found: &CommitIntents) -> Result<(), Box<dyn std::error::E
         ));
         return Ok(());
     }
-    Err(Box::new(CliError::new(
+    Err(CliError::new(
         "no package bumps detected from commits (need a conventional scope matching a workspace package, or changed files under a package directory)",
-    )))
+    ))
 }
 
 /// What `commit`'s own paths reach. A scoped commit whose paths or root files

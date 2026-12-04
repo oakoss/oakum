@@ -301,7 +301,7 @@ fn enclosing_workspace(repo: &Repository) -> Option<PathBuf> {
 /// can still name a mismatch, and only when nothing else pins oakum is its
 /// error the answer.
 fn settle(
-    files: Result<Vec<FoundPin>, Box<dyn std::error::Error>>,
+    files: Result<Vec<FoundPin>, CliError>,
     cargo: Result<Option<FoundPin>, CliError>,
 ) -> Result<Option<Pins>, CliError> {
     let mut pins = files?;
@@ -602,10 +602,7 @@ mod pin_reading {
 }
 
 /// Every pin source but the Cargo workspace, which [`cargo_member_pin`] reads.
-fn collect_pins(
-    dir: &Dir,
-    enclosing: Option<&Path>,
-) -> Result<Vec<FoundPin>, Box<dyn std::error::Error>> {
+fn collect_pins(dir: &Dir, enclosing: Option<&Path>) -> Result<Vec<FoundPin>, CliError> {
     let mut pins = Vec::new();
     scan_workflows(dir, &mut pins)?;
     scan_composite_actions(dir, &mut pins)?;
@@ -675,7 +672,7 @@ fn cargo_manifest_present(dir: &Dir) -> Result<bool, CliError> {
     Ok(read_pin_source(dir, Path::new("Cargo.toml"))?.is_some())
 }
 
-fn scan_workflows(dir: &Dir, pins: &mut Vec<FoundPin>) -> Result<(), Box<dyn std::error::Error>> {
+fn scan_workflows(dir: &Dir, pins: &mut Vec<FoundPin>) -> Result<(), CliError> {
     let entries = match dir.read_dir(".github/workflows") {
         Ok(entries) => entries,
         Err(err) if err.kind() == io::ErrorKind::NotFound => {
@@ -683,9 +680,9 @@ fn scan_workflows(dir: &Dir, pins: &mut Vec<FoundPin>) -> Result<(), Box<dyn std
             return Ok(());
         }
         Err(err) => {
-            return Err(Box::new(CliError::unverified(format!(
+            return Err(CliError::unverified(format!(
                 "unverified: failed to read `.github/workflows`: {err}"
-            ))));
+            )));
         }
     };
     // Sorted so a message listing pins reads the same on every filesystem.
@@ -699,10 +696,10 @@ fn scan_workflows(dir: &Dir, pins: &mut Vec<FoundPin>) -> Result<(), Box<dyn std
         let name = entry.file_name();
         let path = Path::new(".github/workflows").join(&name);
         let Some(name) = name.to_str() else {
-            return Err(Box::new(CliError::unverified(format!(
+            return Err(CliError::unverified(format!(
                 "unverified: workflow path `{}` is not valid UTF-8",
                 repo_path_display(&path)
-            ))));
+            )));
         };
         let is_yaml = Path::new(name)
             .extension()
@@ -717,10 +714,10 @@ fn scan_workflows(dir: &Dir, pins: &mut Vec<FoundPin>) -> Result<(), Box<dyn std
             ))
         })?;
         if !file_type.is_file() {
-            return Err(Box::new(CliError::unverified(format!(
+            return Err(CliError::unverified(format!(
                 "unverified: `{}` is not a file",
                 repo_path_display(&path)
-            ))));
+            )));
         }
         let text = read_text(dir, &path)?;
         push_yaml_pins(&path, &text, pins)?;
@@ -728,10 +725,7 @@ fn scan_workflows(dir: &Dir, pins: &mut Vec<FoundPin>) -> Result<(), Box<dyn std
     Ok(())
 }
 
-fn scan_composite_actions(
-    dir: &Dir,
-    pins: &mut Vec<FoundPin>,
-) -> Result<(), Box<dyn std::error::Error>> {
+fn scan_composite_actions(dir: &Dir, pins: &mut Vec<FoundPin>) -> Result<(), CliError> {
     let entries = match dir.read_dir(".github/actions") {
         Ok(entries) => entries,
         Err(err) if err.kind() == io::ErrorKind::NotFound => {
@@ -739,9 +733,9 @@ fn scan_composite_actions(
             return Ok(());
         }
         Err(err) => {
-            return Err(Box::new(CliError::unverified(format!(
+            return Err(CliError::unverified(format!(
                 "unverified: failed to read `.github/actions`: {err}"
-            ))));
+            )));
         }
     };
     let mut entries = entries.collect::<Result<Vec<_>, _>>().map_err(|err| {
@@ -769,10 +763,10 @@ fn scan_composite_actions(
                     false
                 }
                 Err(err) => {
-                    return Err(Box::new(CliError::unverified(format!(
+                    return Err(CliError::unverified(format!(
                         "unverified: failed to inspect `{}`: {err}",
                         repo_path_display(&action_dir)
-                    ))));
+                    )));
                 }
             }
         } else {
@@ -792,11 +786,7 @@ fn scan_composite_actions(
     Ok(())
 }
 
-fn push_yaml_pins(
-    path: &Path,
-    text: &str,
-    pins: &mut Vec<FoundPin>,
-) -> Result<(), Box<dyn std::error::Error>> {
+fn push_yaml_pins(path: &Path, text: &str, pins: &mut Vec<FoundPin>) -> Result<(), CliError> {
     for version in versions_in_workflow(text).map_err(|err| {
         let path = repo_path_display(path);
         CliError::unverified(match err {
@@ -854,19 +844,19 @@ fn read_pin_source(dir: &Dir, path: &Path) -> Result<Option<String>, CliError> {
     Ok(text)
 }
 
-fn read_text(dir: &Dir, path: &Path) -> Result<String, Box<dyn std::error::Error>> {
+fn read_text(dir: &Dir, path: &Path) -> Result<String, CliError> {
     match read_resolved_text(dir, path)? {
         Some(text) => Ok(text),
-        None => Err(Box::new(CliError::unverified(format!(
+        None => Err(CliError::unverified(format!(
             "unverified: `{}` disappeared during the look",
             repo_path_display(path)
-        )))),
+        ))),
     }
 }
 
 /// Both mise files when they agree, so a remedy that names its sources names
 /// every file it has to change.
-fn read_mise_pins(dir: &Dir) -> Result<Vec<FoundPin>, Box<dyn std::error::Error>> {
+fn read_mise_pins(dir: &Dir) -> Result<Vec<FoundPin>, CliError> {
     let mut found: Vec<FoundPin> = Vec::new();
     for name in [".mise.toml", "mise.toml"] {
         let Some(pin) = read_one_mise(dir, name)? else {
@@ -874,13 +864,13 @@ fn read_mise_pins(dir: &Dir) -> Result<Vec<FoundPin>, Box<dyn std::error::Error>
         };
         if let Some(existing) = found.first() {
             if existing.version != pin.version {
-                return Err(Box::new(CliError::unverified(format!(
+                return Err(CliError::unverified(format!(
                     "unverified: `{}` pins oakum as `{}` but `{}` pins `{pin_version}`",
                     repo_path_display(&existing.source),
                     existing.version,
                     repo_path_display(&pin.source),
                     pin_version = pin.version,
-                ))));
+                )));
             }
         }
         found.push(pin);
@@ -888,7 +878,7 @@ fn read_mise_pins(dir: &Dir) -> Result<Vec<FoundPin>, Box<dyn std::error::Error>
     Ok(found)
 }
 
-fn read_one_mise(dir: &Dir, name: &str) -> Result<Option<FoundPin>, Box<dyn std::error::Error>> {
+fn read_one_mise(dir: &Dir, name: &str) -> Result<Option<FoundPin>, CliError> {
     let Some(text) = read_pin_source(dir, Path::new(name))? else {
         return Ok(None);
     };
@@ -899,9 +889,9 @@ fn read_one_mise(dir: &Dir, name: &str) -> Result<Option<FoundPin>, Box<dyn std:
         return Ok(None);
     };
     let Some(tools) = tools_value.as_table() else {
-        return Err(Box::new(CliError::unverified(format!(
+        return Err(CliError::unverified(format!(
             "unverified: `{name}` has a `tools` value that is not a table"
-        ))));
+        )));
     };
     let mut pin = None;
     for (key, spec) in tools {
@@ -914,16 +904,16 @@ fn read_one_mise(dir: &Dir, name: &str) -> Result<Option<FoundPin>, Box<dyn std:
             ))
         })?;
         let Some(version) = exact_version(raw) else {
-            return Err(Box::new(CliError::unverified(format!(
+            return Err(CliError::unverified(format!(
                 "unverified: `{name}` pins oakum as `{raw}`, which is not an exact version"
-            ))));
+            )));
         };
         match &pin {
             None => pin = Some(version),
             Some(existing) if *existing != version => {
-                return Err(Box::new(CliError::unverified(format!(
+                return Err(CliError::unverified(format!(
                     "unverified: `{name}` pins oakum as both `{existing}` and `{version}`"
-                ))));
+                )));
             }
             Some(_) => {}
         }

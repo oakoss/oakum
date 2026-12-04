@@ -132,10 +132,10 @@ pub(super) fn try_discover_workspace(
     ))
 }
 
-fn discover_workspace(repo: &Repository) -> Result<Workspace, Box<dyn std::error::Error>> {
+fn discover_workspace(repo: &Repository) -> Result<Workspace, CliError> {
     match try_discover_workspace(repo)? {
         Some(workspace) => Ok(workspace),
-        None => Err(Box::new(CliError::new(NOTHING_TO_DISCOVER))),
+        None => Err(CliError::new(NOTHING_TO_DISCOVER)),
     }
 }
 
@@ -146,10 +146,8 @@ fn workspace_from_discovered(
     cargo_workspace_root: Option<(String, (String, String))>,
     catalog_file: Option<String>,
     pnpm_lock_dir: Option<String>,
-) -> Result<Workspace, Box<dyn std::error::Error>> {
-    let mut workspace = Workspace::new(packages).map_err(|err| -> Box<dyn std::error::Error> {
-        Box::new(CliError::new(err.to_string()))
-    })?;
+) -> Result<Workspace, CliError> {
+    let mut workspace = Workspace::new(packages).map_err(|err| CliError::new(err.to_string()))?;
     if let Some((dir, (manifest, lock))) = cargo_workspace_root {
         workspace = workspace
             .with_cargo_workspace_root(dir)

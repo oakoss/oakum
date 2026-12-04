@@ -16,7 +16,7 @@ pub(super) fn load_template_body(
     dir: &Dir,
     repo_path: &Path,
     source: &TemplateSource,
-) -> Result<String, Box<dyn std::error::Error>> {
+) -> Result<String, CliError> {
     match source {
         TemplateSource::Inline(body) => Ok(body.clone()),
         TemplateSource::File(relative) => load_contained_file(dir, repo_path, relative, "template"),
@@ -29,7 +29,7 @@ pub(super) fn load_contained_file(
     repo_path: &Path,
     relative: &str,
     noun: &str,
-) -> Result<String, Box<dyn std::error::Error>> {
+) -> Result<String, CliError> {
     let resolved = resolve_capability_path(dir, repo_path, Path::new(relative))
         .map_err(|err| CliError::new(format!("failed to resolve {noun} `{relative}`: {err}")))?;
     let mut file = open_read_only(dir, &resolved)
@@ -38,9 +38,9 @@ pub(super) fn load_contained_file(
         .metadata()
         .map_err(|err| CliError::new(format!("failed to inspect {noun} `{relative}`: {err}")))?;
     if !metadata.is_file() {
-        return Err(Box::new(CliError::new(format!(
+        return Err(CliError::new(format!(
             "{noun} `{relative}` is not a regular file"
-        ))));
+        )));
     }
     let mut body = String::new();
     file.read_to_string(&mut body)

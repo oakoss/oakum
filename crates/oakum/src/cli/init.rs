@@ -76,7 +76,7 @@ struct ResolvedInit {
     versioning: VersioningArg,
 }
 
-pub(super) fn run(args: &InitArgs) -> Result<(), Box<dyn std::error::Error>> {
+pub(super) fn run(args: &InitArgs) -> Result<(), CliError> {
     let repo = repository::discover()?;
     report_stray_staging(repo.dir())?;
     let owed = install_pin::gate(&repo, PinPolicy::Adopt)?;
@@ -89,7 +89,7 @@ pub(super) fn run(args: &InitArgs) -> Result<(), Box<dyn std::error::Error>> {
         if let Some(owed) = &owed {
             say_out(&next_step(&owed.step(None)));
             if let Some(refusal) = owed.refusal() {
-                return Err(Box::new(refusal));
+                return Err(refusal);
             }
         }
         return Ok(());
@@ -100,7 +100,7 @@ pub(super) fn run(args: &InitArgs) -> Result<(), Box<dyn std::error::Error>> {
     detect_tools::refuse_on_detection_errors(&report)?;
     if !report.detections.is_empty() {
         detect_tools::report_detections(&report.detections);
-        return Err(Box::new(CliError::new("run oakum migrate")));
+        return Err(CliError::new("run oakum migrate"));
     }
 
     report_instruction_files(repo.dir())?;
@@ -149,15 +149,15 @@ pub(super) fn run(args: &InitArgs) -> Result<(), Box<dyn std::error::Error>> {
     records.deliver("the next steps", &usage);
     let delivered = records.finish();
     match owed.as_ref().and_then(install_pin::Owed::refusal) {
-        Some(pin) => Err(Box::new(match delivered {
+        Some(pin) => Err(match delivered {
             Ok(()) => pin.recast(format!("initialized files were kept; {}", pin.detail())),
             Err(undelivered) => pin.recast(format!(
                 "initialized files were kept; {}; and {}",
                 pin.detail(),
                 undelivered.detail()
             )),
-        })),
-        None => Ok(delivered?),
+        }),
+        None => delivered,
     }
 }
 
@@ -165,7 +165,7 @@ fn already_initialized(
     repo: &super::repository::Repository,
     source: &super::config::ConfigSource,
     args: &InitArgs,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), CliError> {
     let parsed = config::parse(source.text()).map_err(|err| {
         CliError::new(format!(
             "`.changeset/_config.toml` is not a valid oakum config: {err}"
@@ -176,41 +176,41 @@ fn already_initialized(
         let wanted = flag.to_versioning();
         let have = loaded.versioning();
         if wanted != have {
-            return Err(Box::new(CliError::new(format!(
+            return Err(CliError::new(format!(
                 "`--versioning` is `{wanted}` but `.changeset/_config.toml` has `versioning = \"{have}\"`; change `versioning` in `.changeset/_config.toml` to `{wanted}`"
-            ))));
+            )));
         }
     }
     if let Some(wanted) = args.change_files {
         let have = loaded.change_files();
         if wanted != have {
-            return Err(Box::new(CliError::new(format!(
+            return Err(CliError::new(format!(
                 "`--change-files` is `{wanted}` but `.changeset/_config.toml` has `change-files = {have}`; change `change-files` in `.changeset/_config.toml` to `{wanted}`"
-            ))));
+            )));
         }
     }
     if let Some(wanted) = args.conventional_commits {
         let have = loaded.conventional_commits();
         if wanted != have {
-            return Err(Box::new(CliError::new(format!(
+            return Err(CliError::new(format!(
                 "`--conventional-commits` is `{wanted}` but `.changeset/_config.toml` has `conventional-commits = {have}`; change `conventional-commits` in `.changeset/_config.toml` to `{wanted}`"
-            ))));
+            )));
         }
     }
     Ok(())
 }
 
-fn refuse_interactive_without_tty(interactive: bool) -> Result<(), Box<dyn std::error::Error>> {
+fn refuse_interactive_without_tty(interactive: bool) -> Result<(), CliError> {
     if interactive && !io::stdin().is_terminal() {
-        return Err(Box::new(CliError::new(
+        return Err(CliError::new(
             "`--interactive` needs a terminal; use `--versioning <zero-major|semver>`, \
              `--change-files <true|false>`, and `--conventional-commits <true|false>` instead",
-        )));
+        ));
     }
     Ok(())
 }
 
-fn resolve_init_settings(args: &InitArgs) -> Result<ResolvedInit, Box<dyn std::error::Error>> {
+fn resolve_init_settings(args: &InitArgs) -> Result<ResolvedInit, CliError> {
     let change_files = if args.interactive && args.change_files.is_none() {
         prompt_yes_no("change-files", true)?
     } else {
@@ -237,13 +237,13 @@ fn resolve_init_settings(args: &InitArgs) -> Result<ResolvedInit, Box<dyn std::e
 fn refuse_both_intent_disabled(
     change_files: bool,
     conventional_commits: bool,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), CliError> {
     if change_files || conventional_commits {
         return Ok(());
     }
-    Err(Box::new(CliError::new(
+    Err(CliError::new(
         "both `change-files` and `conventional-commits` are disabled; enable one so the plan has intent to read (ADR-0019 / ADR-0029)",
-    )))
+    ))
 }
 
 /// `a`, `a and b`, or `a, b, and c`; empty in, empty out (every caller lists
@@ -284,7 +284,7 @@ pub(super) fn print_workflow_and_footer(
     workflow
 }
 
-fn report_instruction_files(dir: &Dir) -> Result<(), Box<dyn std::error::Error>> {
+fn report_instruction_files(dir: &Dir) -> Result<(), CliError> {
     let names = changeset_file_names(dir)?;
     for occupant in instruction_occupants(names.iter().map(String::as_str)) {
         if let Some(message) = occupant.init_message() {
@@ -294,14 +294,14 @@ fn report_instruction_files(dir: &Dir) -> Result<(), Box<dyn std::error::Error>>
     Ok(())
 }
 
-pub(super) fn changeset_file_names(dir: &Dir) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+pub(super) fn changeset_file_names(dir: &Dir) -> Result<Vec<String>, CliError> {
     let entries = match dir.read_dir(".changeset") {
         Ok(entries) => entries,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(err) => {
-            return Err(Box::new(CliError::new(format!(
+            return Err(CliError::new(format!(
                 "failed to read `.changeset/`: {err}"
-            ))));
+            )));
         }
     };
     let mut names = Vec::new();
@@ -310,9 +310,9 @@ pub(super) fn changeset_file_names(dir: &Dir) -> Result<Vec<String>, Box<dyn std
             entry.map_err(|err| CliError::new(format!("failed to read `.changeset/`: {err}")))?;
         let name = entry.file_name();
         let Some(name) = name.to_str() else {
-            return Err(Box::new(CliError::new(
+            return Err(CliError::new(
                 "a path under `.changeset/` is not valid UTF-8",
-            )));
+            ));
         };
         if name == "." || name == ".." {
             continue;
@@ -330,7 +330,7 @@ pub(super) fn changeset_file_names(dir: &Dir) -> Result<Vec<String>, Box<dyn std
     Ok(names)
 }
 
-pub(super) fn ensure_changeset_dir(dir: &Dir) -> Result<(), Box<dyn std::error::Error>> {
+pub(super) fn ensure_changeset_dir(dir: &Dir) -> Result<(), CliError> {
     match dir.create_dir(".changeset") {
         Ok(()) => Ok(()),
         Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
@@ -340,20 +340,16 @@ pub(super) fn ensure_changeset_dir(dir: &Dir) -> Result<(), Box<dyn std::error::
             if meta.is_dir() {
                 Ok(())
             } else {
-                Err(Box::new(CliError::new(
-                    "`.changeset` exists and is not a directory",
-                )))
+                Err(CliError::new("`.changeset` exists and is not a directory"))
             }
         }
-        Err(err) => Err(Box::new(CliError::new(format!(
+        Err(err) => Err(CliError::new(format!(
             "failed to create `.changeset/`: {err}"
-        )))),
+        ))),
     }
 }
 
-fn refuse_stray_workspace(
-    repo: &repository::Repository,
-) -> Result<PackageTally, Box<dyn std::error::Error>> {
+fn refuse_stray_workspace(repo: &repository::Repository) -> Result<PackageTally, CliError> {
     let path = repo.ambient_path()?;
     let count = package_count(path)?;
     let _ = repo.ambient_path()?;
@@ -385,7 +381,7 @@ impl PackageTally {
     }
 }
 
-fn package_count(repo: &Path) -> Result<PackageTally, Box<dyn std::error::Error>> {
+fn package_count(repo: &Path) -> Result<PackageTally, CliError> {
     let mut tally = PackageTally::default();
     if repo.join("Cargo.toml").is_file() {
         tally = tally.add(workspace_len(discover_cargo(repo, repo))?);
@@ -399,26 +395,22 @@ fn package_count(repo: &Path) -> Result<PackageTally, Box<dyn std::error::Error>
 
 fn workspace_len(
     result: Result<oakum::plan::Workspace, DiscoverError>,
-) -> Result<PackageTally, Box<dyn std::error::Error>> {
+) -> Result<PackageTally, CliError> {
     match result {
         Ok(workspace) => Ok(PackageTally {
             total: workspace.packages().count(),
             publishable: workspace.packages().filter(|p| p.publishable()).count(),
             npm: false,
         }),
-        Err(err @ DiscoverError::WorkspaceRootOutsideRepository { .. }) => {
-            Err(Box::new(CliError::new(format!(
-                "refusing to init: {err} (discovery would describe a different repository)"
-            ))))
-        }
-        Err(err) if err.is_unverified() => {
-            Err(Box::new(CliError::unverified(format!("unverified: {err}"))))
-        }
-        Err(err) => Err(Box::new(CliError::new(err.to_string()))),
+        Err(err @ DiscoverError::WorkspaceRootOutsideRepository { .. }) => Err(CliError::new(
+            format!("refusing to init: {err} (discovery would describe a different repository)"),
+        )),
+        Err(err) if err.is_unverified() => Err(CliError::unverified(format!("unverified: {err}"))),
+        Err(err) => Err(CliError::new(err.to_string())),
     }
 }
 
-fn prompt_yes_no(name: &str, default: bool) -> Result<bool, Box<dyn std::error::Error>> {
+fn prompt_yes_no(name: &str, default: bool) -> Result<bool, CliError> {
     let default_label = if default { "Y" } else { "y" };
     let alt = if default { "n" } else { "Y" };
     let default_word = if default { "yes" } else { "no" };
@@ -428,7 +420,6 @@ fn prompt_yes_no(name: &str, default: bool) -> Result<bool, Box<dyn std::error::
     let mut line = String::new();
     io::stdin().read_line(&mut line)?;
     parse_yes_no(name, line.trim(), default)
-        .map_err(|err| Box::new(err) as Box<dyn std::error::Error>)
 }
 
 fn parse_yes_no(name: &str, answer: &str, default: bool) -> Result<bool, CliError> {
@@ -442,11 +433,11 @@ fn parse_yes_no(name: &str, answer: &str, default: bool) -> Result<bool, CliErro
     }
 }
 
-fn prompt_versioning() -> Result<VersioningArg, Box<dyn std::error::Error>> {
+fn prompt_versioning() -> Result<VersioningArg, CliError> {
     ask("versioning [zero-major/semver] (default zero-major): ")?;
     let mut line = String::new();
     io::stdin().read_line(&mut line)?;
-    parse_versioning(line.trim()).map_err(|err| Box::new(err) as Box<dyn std::error::Error>)
+    parse_versioning(line.trim())
 }
 
 fn parse_versioning(answer: &str) -> Result<VersioningArg, CliError> {

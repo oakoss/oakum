@@ -93,17 +93,12 @@ pub(super) fn is_consume_staging_name(name: &str) -> bool {
 /// # Errors
 ///
 /// A listing that cannot be read; a missing `sub` is an empty list.
-pub(super) fn stray_staging_files(
-    dir: &Dir,
-    sub: &str,
-) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+pub(super) fn stray_staging_files(dir: &Dir, sub: &str) -> Result<Vec<String>, CliError> {
     let entries = match dir.read_dir(sub) {
         Ok(entries) => entries,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(err) => {
-            return Err(Box::new(CliError::new(format!(
-                "failed to read `{sub}`: {err}"
-            ))));
+            return Err(CliError::new(format!("failed to read `{sub}`: {err}")));
         }
     };
     let mut strays = Vec::new();
@@ -554,12 +549,8 @@ pub(super) fn read_regular(dir: &Dir, path: &Path) -> Result<Option<String>, Rea
 ///
 /// A path that is not a regular file, a dangling symlink, or one that cannot
 /// be opened or read.
-pub(super) fn read_text(
-    dir: &Dir,
-    path: &str,
-) -> Result<Option<String>, Box<dyn std::error::Error>> {
-    let failed =
-        |message: String| -> Box<dyn std::error::Error> { Box::new(CliError::new(message)) };
+pub(super) fn read_text(dir: &Dir, path: &str) -> Result<Option<String>, CliError> {
+    let failed = CliError::new;
     match read_regular(dir, Path::new(path)) {
         // A broken symlink opens as NotFound, as an absent file does, and
         // the two mean opposite things: one is a config that was never there,
@@ -609,7 +600,7 @@ pub(super) fn resolve_capability_path(
     dir: &Dir,
     repo_path: &Path,
     path: &Path,
-) -> Result<PathBuf, Box<dyn std::error::Error>> {
+) -> Result<PathBuf, CliError> {
     let mut pending = relative_components(path)?;
     let mut resolved = PathBuf::new();
     let mut followed = 0;
@@ -687,9 +678,7 @@ enum PendingComponent {
     Normal(OsString),
 }
 
-fn relative_components(
-    path: &Path,
-) -> Result<VecDeque<PendingComponent>, Box<dyn std::error::Error>> {
+fn relative_components(path: &Path) -> Result<VecDeque<PendingComponent>, CliError> {
     let mut components = VecDeque::new();
     for component in path.components() {
         match component {
@@ -832,15 +821,15 @@ pub(super) fn outside_repository_message(
     })
 }
 
-fn outside_repository(path: &Path) -> Box<dyn std::error::Error> {
+fn outside_repository(path: &Path) -> CliError {
     path_error(format!(
         "`{}` resolves outside the repository",
         repo_path_display(path)
     ))
 }
 
-fn path_error(message: impl Into<String>) -> Box<dyn std::error::Error> {
-    Box::new(CliError::new(message))
+fn path_error(message: impl Into<String>) -> CliError {
+    CliError::new(message)
 }
 
 #[cfg(test)]

@@ -252,7 +252,7 @@ fn plan_entry<'w>(
     intent: &BTreeMap<PackageId, AggregatedBump>,
     change: &PlannedChange,
     input: &ChangelogPlan<'_>,
-) -> Result<(String, &'w Package, Owner<'w>), Box<dyn std::error::Error>> {
+) -> Result<(String, &'w Package, Owner<'w>), CliError> {
     let package = workspace.get(change.id()).ok_or_else(|| {
         CliError::new(format!(
             "{} is in the plan but not in the workspace",
@@ -265,12 +265,12 @@ fn plan_entry<'w>(
     // An entry left inside a fence swallows every heading after it: the
     // sibling entries, the released ones, and the footer.
     if let Some(open) = Hidden::left_open(&section) {
-        return Err(Box::new(CliError::new(format!(
+        return Err(CliError::new(format!(
             "the changelog entry for {} {} leaves {open} open, which would hide every heading after it; close it in {}",
             change.id(),
             change.to(),
             left_open_by(bump, input)
-        ))));
+        )));
     }
     Ok((section, package, owner))
 }
@@ -486,7 +486,7 @@ fn emit_section(
     bump: Option<&AggregatedBump>,
     plan: &Plan,
     input: &ChangelogPlan<'_>,
-) -> Result<String, Box<dyn std::error::Error>> {
+) -> Result<String, CliError> {
     let notes = match input.supplied_notes {
         Some(body) => supplied_note(body).into_iter().collect(),
         None => release_notes(bump),
@@ -873,7 +873,7 @@ fn render_template(
     bump: Option<&AggregatedBump>,
     notes: &[&str],
     input: &ChangelogPlan<'_>,
-) -> Result<String, Box<dyn std::error::Error>> {
+) -> Result<String, CliError> {
     let (source_kind, trigger) = match change.source() {
         ChangeSource::Intent => ("intent", None),
         ChangeSource::Cascade { trigger } => ("cascade", Some(trigger.name.as_str())),
@@ -905,10 +905,10 @@ fn render_template(
     // read leaves it looking unwritten, so the release is never tagged.
     let (id, to) = (package.id(), change.to());
     if rendered.trim().is_empty() {
-        return Err(Box::new(CliError::new(format!(
+        return Err(CliError::new(format!(
             "the changelog template renders nothing for {id} {to} ({source_kind}, {} note(s)); every bumped version needs its section, cascades included",
             notes.len()
-        ))));
+        )));
     }
     // The first heading must be the version's: one a note carries lower down
     // would be read back while the template's own is not. Lines above it, such
@@ -933,9 +933,9 @@ fn render_template(
         } else {
             String::from(READABLE_HEADINGS)
         };
-        return Err(Box::new(CliError::new(format!(
+        return Err(CliError::new(format!(
             "the changelog template renders no heading oakum can read back for {id} {to}; {fix}"
-        ))));
+        )));
     }
     Ok(rendered)
 }
@@ -960,9 +960,9 @@ fn splice(
     sections: &[String],
     names: &[&str],
     tool_version: &str,
-) -> Result<String, Box<dyn std::error::Error>> {
+) -> Result<String, CliError> {
     if let Some(refusal) = splice_refusal(existing) {
-        return Err(Box::new(CliError::new(refusal.reason(path))));
+        return Err(CliError::new(refusal.reason(path)));
     }
     let body = strip_oakum_footer(existing);
     let new_sections = sections.join("\n");
@@ -1310,7 +1310,7 @@ mod tests {
         existing: &str,
         sections: &[String],
         tool_version: &str,
-    ) -> Result<String, Box<dyn std::error::Error>> {
+    ) -> Result<String, super::CliError> {
         super::splice(path, existing, sections, &[NAME], tool_version)
     }
 

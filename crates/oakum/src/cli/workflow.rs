@@ -23,7 +23,7 @@ pub(super) struct WorkflowArgs {
 
 /// `oakum workflow`: the workflow alone on stdout, so `> oakum.yml` is the
 /// paste, and what it still needs on stderr.
-pub(super) fn run(args: &WorkflowArgs) -> Result<(), Box<dyn std::error::Error>> {
+pub(super) fn run(args: &WorkflowArgs) -> Result<(), CliError> {
     let repo = repository::discover()?;
     // A pin naming another version refuses here: the Cargo workflow installs
     // this binary's version, and printing it would contradict the pin.
@@ -38,7 +38,7 @@ pub(super) fn run(args: &WorkflowArgs) -> Result<(), Box<dyn std::error::Error>>
         say_err(&next_step(&step));
     }
     match owed.as_ref().and_then(Owed::refusal) {
-        Some(refusal) => Err(Box::new(refusal)),
+        Some(refusal) => Err(refusal),
         None => Ok(()),
     }
 }

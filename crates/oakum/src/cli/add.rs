@@ -97,12 +97,12 @@ fn sectioned(message: &str, section: Option<Section>) -> String {
     }
 }
 
-pub(super) fn run(args: AddArgs) -> Result<(), Box<dyn std::error::Error>> {
+pub(super) fn run(args: AddArgs) -> Result<(), CliError> {
     if args.interactive {
         if !io::stdin().is_terminal() {
-            return Err(Box::new(CliError::new(
+            return Err(CliError::new(
                 "`--interactive` needs a terminal; use `--packages <list>` (and optionally `--message` / `--name`) instead",
-            )));
+            ));
         }
         return run_interactive(args.message, args.name);
     }
@@ -116,16 +116,16 @@ pub(super) fn run(args: AddArgs) -> Result<(), Box<dyn std::error::Error>> {
     };
 
     if args.section.is_some() && args.message.is_empty() {
-        return Err(Box::new(CliError::new(
+        return Err(CliError::new(
             "`--section` needs a non-empty `--message` to put under the heading",
-        )));
+        ));
     }
 
     if args.empty {
         if args.packages.is_some() {
-            return Err(Box::new(CliError::new(
+            return Err(CliError::new(
                 "`--empty` cannot be combined with `--packages`",
-            )));
+            ));
         }
         return write_bump_file(
             &[],
@@ -135,22 +135,22 @@ pub(super) fn run(args: AddArgs) -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let Some(packages_text) = args.packages.as_deref() else {
-        return Err(Box::new(CliError::new(if args.none {
+        return Err(CliError::new(if args.none {
             "`--none` needs `--packages` with `name:none` pairs"
         } else {
             "`oakum add` needs `--packages <list>`, `--empty`, `--none`, or `--interactive`"
-        })));
+        }));
     };
 
     let specs = parse_packages_list(packages_text).map_err(|err| packages_cli_error(&err))?;
     if args.none {
         for spec in &specs {
             if spec.level() != BumpLevel::None {
-                return Err(Box::new(CliError::new(format!(
+                return Err(CliError::new(format!(
                     "`--none` requires every `--packages` entry to use level `none` (got `{}:{}`)",
                     spec.name(),
                     spec.level()
-                ))));
+                )));
             }
         }
     }
@@ -164,7 +164,7 @@ pub(super) fn run(args: AddArgs) -> Result<(), Box<dyn std::error::Error>> {
 
 /// The config must exist and the install pin must name this binary before
 /// anything is written (ADR-0038).
-fn gated_workspace() -> Result<(Repository, Workspace, LoadedConfig), Box<dyn std::error::Error>> {
+fn gated_workspace() -> Result<(Repository, Workspace, LoadedConfig), CliError> {
     let repo = repository::discover()?;
     let config = load_config(&repo)?;
     require_config(&config)?;
@@ -173,10 +173,7 @@ fn gated_workspace() -> Result<(Repository, Workspace, LoadedConfig), Box<dyn st
     Ok((repo, workspace, config))
 }
 
-fn run_interactive(
-    message_flag: String,
-    name_flag: Option<String>,
-) -> Result<(), Box<dyn std::error::Error>> {
+fn run_interactive(message_flag: String, name_flag: Option<String>) -> Result<(), CliError> {
     let (repo, workspace, config) = gated_workspace()?;
     let package_names = package_names_sorted(&workspace);
 
@@ -222,7 +219,7 @@ fn write_bump_file(
     specs: &[PackageSpec],
     message: &str,
     name: Option<&str>,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), CliError> {
     let (repo, workspace, config) = gated_workspace()?;
     write_bump_file_in(&repo, &workspace, &config, specs, message, name)
 }
@@ -234,7 +231,7 @@ pub(super) fn write_bump_file_in(
     specs: &[PackageSpec],
     message: &str,
     name: Option<&str>,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), CliError> {
     if !specs.is_empty() {
         validate_specs(specs, workspace, config)?;
     }
@@ -250,10 +247,10 @@ pub(super) fn write_bump_file_in(
     if let Some(level) = entries.iter().map(|(_, level)| *level).max() {
         let dropped = super::changelog::dropped_headings(message, level);
         if !dropped.is_empty() {
-            return Err(Box::new(CliError::new(format!(
+            return Err(CliError::new(format!(
                 "the note has a heading with nothing under it ({}), so that section would reach no changelog: put text under the heading or remove it, or use `--none` for a change that is deliberately releaseless",
                 heading_list(&dropped)
-            ))));
+            )));
         }
     }
     let body = bump_file_body(&entries, message, knope).map_err(|err| write_cli_error(&err))?;
@@ -264,9 +261,9 @@ pub(super) fn write_bump_file_in(
     };
     let file_name = format!("{stem}.md");
     if skipped_instruction_name(&file_name) {
-        return Err(Box::new(CliError::new(format!(
+        return Err(CliError::new(format!(
             "refusing to write `{file_name}`: that name is reserved for instruction files in `.changeset/`"
-        ))));
+        )));
     }
 
     ensure_changeset_dir(repo.dir())?;
@@ -313,55 +310,53 @@ fn validate_specs(
     specs: &[PackageSpec],
     workspace: &Workspace,
     config: &LoadedConfig,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), CliError> {
     for spec in specs {
         match resolve_package_name(spec.name(), workspace) {
             Ok(id) => {
                 if config.refuses_intent(workspace, &id, spec.level()) {
-                    return Err(Box::new(CliError::new(format!(
+                    return Err(CliError::new(format!(
                         "`{}` is not version-managed, so every later step would refuse a bump file releasing it; {UNMANAGED_FIX}",
                         spec.name()
-                    ))));
+                    )));
                 }
             }
             Err(UnknownReason::Missing) => {
-                return Err(Box::new(CliError::new(format!(
+                return Err(CliError::new(format!(
                     "package `{}` is not in the workspace",
                     spec.name()
-                ))));
+                )));
             }
             Err(UnknownReason::Ambiguous) => {
-                return Err(Box::new(CliError::new(format!(
+                return Err(CliError::new(format!(
                     "package `{}` matches more than one workspace package",
                     spec.name()
-                ))));
+                )));
             }
         }
     }
     Ok(())
 }
 
-pub(super) fn knope_presence(
-    repo: &Repository,
-) -> Result<KnopePresence, Box<dyn std::error::Error>> {
+pub(super) fn knope_presence(repo: &Repository) -> Result<KnopePresence, CliError> {
     match repo.dir().metadata("knope.toml") {
         Ok(meta) if meta.is_file() => Ok(KnopePresence::Present),
         Ok(_) => Ok(KnopePresence::Absent),
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(KnopePresence::Absent),
-        Err(err) => Err(Box::new(CliError::new(format!(
+        Err(err) => Err(CliError::new(format!(
             "failed to inspect `knope.toml`: {err}"
-        )))),
+        ))),
     }
 }
 
-fn exclusive_create_error(err: &io::Error, relative: &Path) -> Box<dyn std::error::Error> {
+fn exclusive_create_error(err: &io::Error, relative: &Path) -> CliError {
     if err.kind() == io::ErrorKind::AlreadyExists {
-        Box::new(CliError::new(format!(
+        CliError::new(format!(
             "refusing to overwrite existing bump file `{}`",
             repo_path_display(relative)
-        )))
+        ))
     } else {
-        Box::new(CliError::new(err.to_string()))
+        CliError::new(err.to_string())
     }
 }
 
@@ -385,18 +380,18 @@ fn unique_seed() -> u64 {
     }
 }
 
-fn read_line() -> Result<String, Box<dyn std::error::Error>> {
+fn read_line() -> Result<String, CliError> {
     let mut line = String::new();
     io::stdin().read_line(&mut line)?;
     Ok(line.trim_end_matches(['\r', '\n']).to_string())
 }
 
-fn packages_cli_error(err: &PackagesError) -> Box<dyn std::error::Error> {
-    Box::new(CliError::new(err.to_string()))
+fn packages_cli_error(err: &PackagesError) -> CliError {
+    CliError::new(err.to_string())
 }
 
-fn write_cli_error(err: &WriteError) -> Box<dyn std::error::Error> {
-    Box::new(CliError::new(err.to_string()))
+fn write_cli_error(err: &WriteError) -> CliError {
+    CliError::new(err.to_string())
 }
 
 #[cfg(test)]

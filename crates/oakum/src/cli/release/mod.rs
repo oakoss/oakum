@@ -509,9 +509,7 @@ fn tag_template_for(
 ) -> Result<String, CliError> {
     let default = default_tag_template(managed_count);
     match config.tag_format() {
-        Some(source) => {
-            load_template_body(repo.dir(), repo.path(), source).map_err(CliError::from_boxed)
-        }
+        Some(source) => load_template_body(repo.dir(), repo.path(), source),
         None => Ok(default.to_owned()),
     }
 }

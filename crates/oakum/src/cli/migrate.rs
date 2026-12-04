@@ -116,7 +116,7 @@ pub(super) struct MigrateArgs {
     token: TokenArgs,
 }
 
-pub(super) fn run(args: &MigrateArgs) -> Result<(), Box<dyn std::error::Error>> {
+pub(super) fn run(args: &MigrateArgs) -> Result<(), CliError> {
     let repo = repository::discover()?;
     report_stray_staging(repo.dir())?;
     let owed_pin = install_pin::gate(&repo, PinPolicy::Adopt)?;
@@ -127,9 +127,7 @@ pub(super) fn run(args: &MigrateArgs) -> Result<(), Box<dyn std::error::Error>> 
     let report = detect_tools::scan(repo.dir())?;
     detect_tools::refuse_on_detection_errors(&report)?;
     if report.detections.is_empty() {
-        return Err(Box::new(CliError::new(
-            "nothing to migrate; run `oakum init`",
-        )));
+        return Err(CliError::new("nothing to migrate; run `oakum init`"));
     }
 
     let found = SourceTools::read(repo.dir(), &report)?;
@@ -258,14 +256,13 @@ fn print_steps_and_workflow(
     remaining: &Remaining<'_>,
     written: &[&str],
     mut records: Records,
-    comparison: Result<(), Box<dyn std::error::Error>>,
+    comparison: Result<(), CliError>,
 ) -> Result<(), CliError> {
     print_remaining_steps(remaining);
     print_workflow_and_footer(remaining.binary, remaining.pins, written, &mut records);
     verdict(
         comparison
             .err()
-            .map(CliError::from_boxed)
             .into_iter()
             .chain(records.finish().err())
             .chain(remaining.gates.failure().map(|why| gate_look_refusal(&why)))
@@ -286,7 +283,7 @@ struct SourceTools {
 impl SourceTools {
     /// Reports the instruction files occupying `.changeset/` as it goes: a
     /// reader meets them before the plan, which is where they can still act.
-    fn read(dir: &Dir, report: &DetectReport) -> Result<Self, Box<dyn std::error::Error>> {
+    fn read(dir: &Dir, report: &DetectReport) -> Result<Self, CliError> {
         let has = |tool| report.detections.iter().any(|hit| hit.tool() == tool);
         let bumpy = has(ReleaseTool::Bumpy);
         let changeset_names = changeset_file_names(dir)?;
@@ -402,7 +399,7 @@ fn write_migration(
     rewrites: &[BumpRewrite],
     owned: OwnedPlan,
     settings: ConfigSettings,
-) -> Result<(OwnedWrites, Records), Box<dyn std::error::Error>> {
+) -> Result<(OwnedWrites, Records), CliError> {
     ensure_changeset_dir(dir)?;
     let mut records = Records::default();
     let written = apply_bump_rewrites(dir, rewrites, &mut records)
@@ -414,7 +411,7 @@ fn write_migration(
 /// The prompt can wait a while; look at the owned files again before the
 /// first write, and say what moved. The same sentence with a different plan
 /// means only the README's ownership changed.
-fn recheck_owned(dir: &Dir, before: OwnedPlan) -> Result<OwnedPlan, Box<dyn std::error::Error>> {
+fn recheck_owned(dir: &Dir, before: OwnedPlan) -> Result<OwnedPlan, CliError> {
     let now = OwnedPlan::probe(dir)?;
     if now != before {
         say_out("changed while waiting:");
@@ -434,14 +431,14 @@ fn recheck_owned(dir: &Dir, before: OwnedPlan) -> Result<OwnedPlan, Box<dyn std:
 fn foreign_changelog_reports(
     repo: &super::repository::Repository,
     workspace: Option<&Workspace>,
-) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+) -> Result<Vec<String>, CliError> {
     let Some(workspace) = workspace else {
         return Ok(Vec::new());
     };
     let config = LoadedConfig::from_parsed(repo, oakum::config::OakumConfig::defaults(), "")?;
-    foreign_changelogs(repo.dir(), workspace, |package| {
+    Ok(foreign_changelogs(repo.dir(), workspace, |package| {
         config.version_managed(package)
-    })
+    })?)
 }
 
 /// `body` with single-quoted frontmatter keys written double-quoted, which
@@ -488,14 +485,14 @@ fn skip_migration_confirmation(yes: bool, stdin_is_tty: bool) -> Result<bool, Cl
     Ok(false)
 }
 
-fn confirm_migration(yes: bool) -> Result<(), Box<dyn std::error::Error>> {
+fn confirm_migration(yes: bool) -> Result<(), CliError> {
     if skip_migration_confirmation(yes, io::stdin().is_terminal())? {
         return Ok(());
     }
     ask("Apply these changes? [y/N] ")?;
     let mut line = String::new();
     io::stdin().read_line(&mut line)?;
-    accept_migration_answer(line.trim()).map_err(Into::into)
+    accept_migration_answer(line.trim())
 }
 
 fn accept_migration_answer(answer: &str) -> Result<(), CliError> {
@@ -513,7 +510,7 @@ fn already_migrated(
     source: &super::config::ConfigSource,
     args: &MigrateArgs,
     owed_pin: Option<&install_pin::Owed>,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), CliError> {
     let parsed = oakum::config::parse(source.text()).map_err(|err| {
         CliError::new(format!(
             "`.changeset/_config.toml` is not a valid oakum config: {err}"
@@ -524,9 +521,9 @@ fn already_migrated(
         let wanted = flag.to_versioning();
         let have = loaded.versioning();
         if wanted != have {
-            return Err(Box::new(CliError::new(format!(
+            return Err(CliError::new(format!(
                 "`--versioning` is `{wanted}` but `.changeset/_config.toml` has `versioning = \"{have}\"`; change `versioning` in `.changeset/_config.toml` to `{wanted}`"
-            ))));
+            )));
         }
     }
     args.token.refuse_without_workflow("migrate")?;
@@ -535,7 +532,7 @@ fn already_migrated(
     if let Some(owed_pin) = owed_pin {
         say_out(&format!("remaining: {}", owed_pin.step(None)));
         if let Some(refusal) = owed_pin.refusal() {
-            return Err(Box::new(refusal));
+            return Err(refusal);
         }
     }
     Ok(())
@@ -546,7 +543,7 @@ fn already_migrated(
 fn restore_missing_owned_files(
     repo: &super::repository::Repository,
     yes: bool,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), CliError> {
     let missing = missing_owned_files(repo.dir())?;
     if missing.is_empty() {
         return Ok(());
@@ -564,10 +561,8 @@ fn restore_missing_owned_files(
     Ok(())
 }
 
-fn optional_workspace(
-    repo: &repository::Repository,
-) -> Result<Option<Workspace>, Box<dyn std::error::Error>> {
-    try_discover_workspace(repo)
+fn optional_workspace(repo: &repository::Repository) -> Result<Option<Workspace>, CliError> {
+    Ok(try_discover_workspace(repo)?)
 }
 
 /// One bump file the migration will write, and where its content came from.
@@ -650,7 +645,7 @@ fn prepare_migration(
     bumpy_names: &[String],
     knope: bool,
     workspace: Option<&Workspace>,
-) -> Result<PreparedMigration, Box<dyn std::error::Error>> {
+) -> Result<PreparedMigration, CliError> {
     // Batch load cannot interleave rewrite/knope refuses between parse and resolve.
     let mut prepared = PreparedMigration::default();
     let mut dests = Vec::new();
@@ -674,9 +669,7 @@ fn prepare_migration(
         let rel = format!(".changeset/{name}");
         let Some(body) = read_text(dir, &rel)? else {
             if workspace.is_some() {
-                return Err(Box::new(CliError::new(format!(
-                    "`{rel}` was listed but is missing"
-                ))));
+                return Err(CliError::new(format!("`{rel}` was listed but is missing")));
             }
             continue;
         };
@@ -704,16 +697,14 @@ fn prepare_migration(
             continue;
         }
         if dests.iter().any(|existing| existing == name) {
-            return Err(Box::new(CliError::new(format!(
+            return Err(CliError::new(format!(
                 "refusing to migrate `.bumpy/{name}`: `.changeset/{name}` already exists"
-            ))));
+            )));
         }
         let src = format!(".bumpy/{name}");
         let Some(body) = read_text(dir, &src)? else {
             if workspace.is_some() {
-                return Err(Box::new(CliError::new(format!(
-                    "`{src}` was listed but is missing"
-                ))));
+                return Err(CliError::new(format!("`{src}` was listed but is missing")));
             }
             continue;
         };
@@ -744,7 +735,7 @@ fn push_snapshot(
     rel: String,
     change: ChangeFile,
     workspace: &Workspace,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), CliError> {
     let resolved = resolve_migration_change(rel, change, workspace).map_err(map_resolve_err)?;
     prepared.snapshots.push(resolved);
     Ok(())
@@ -792,7 +783,7 @@ fn resolve_before_proof(
     remap_knope_features: bool,
     plan_tool: Option<ReleaseTool>,
     detections: &[oakum::detect::Detection],
-) -> Result<Option<BeforeProof>, Box<dyn std::error::Error>> {
+) -> Result<Option<BeforeProof>, CliError> {
     let Some(workspace) = workspace else {
         return Ok(None);
     };
@@ -847,7 +838,7 @@ fn resolve_before_proof(
 enum AfterPlan {
     Skipped,
     Compared(Plan),
-    Failed(Box<dyn std::error::Error>),
+    Failed(CliError),
 }
 
 fn after_plan(
@@ -891,7 +882,7 @@ fn load_after_snapshots(
     dir: &Dir,
     changeset_names: &[String],
     workspace: &Workspace,
-) -> Result<Vec<MigrationBumpFile>, Box<dyn std::error::Error>> {
+) -> Result<Vec<MigrationBumpFile>, CliError> {
     let mut bodies = Vec::new();
     for name in changeset_names {
         if !is_bump_file_name(name) {
@@ -899,9 +890,7 @@ fn load_after_snapshots(
         }
         let rel = format!(".changeset/{name}");
         let Some(body) = read_text(dir, &rel)? else {
-            return Err(Box::new(CliError::new(format!(
-                "`{rel}` was listed but is missing"
-            ))));
+            return Err(CliError::new(format!("`{rel}` was listed but is missing")));
         };
         bodies.push((rel, body));
     }
@@ -922,16 +911,16 @@ fn conclude_plan_comparison(
     before: Option<&BeforeProof>,
     after: AfterPlan,
     unverified_no_packages: bool,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), CliError> {
     let unexpected = match (workspace, before, after) {
         (Some(workspace), Some(before), AfterPlan::Compared(after)) => {
             report_plan_comparison(workspace, files, knope, before, &after)
         }
         (_, _, AfterPlan::Failed(err)) => {
             say_out("plan comparison: failed to recompute");
-            return Err(Box::new(CliError::new(format!(
+            return Err(CliError::new(format!(
                 "failed to recompute the release plan: {err}"
-            ))));
+            )));
         }
         _ => false,
     };
@@ -949,24 +938,24 @@ fn conclude_plan_comparison(
                 ..
             })
         ) {
-            return Err(Box::new(CliError::unverified(
+            return Err(CliError::unverified(
                 "unverified: the release plan differs from a before-plan read under bumpy's exit-1 convention, which a crashed run is indistinguishable from",
-            )));
+            ));
         }
-        return Err(Box::new(CliError::new("the release plan changed")));
+        return Err(CliError::new("the release plan changed"));
     }
     if unverified_no_packages {
-        return Err(Box::new(CliError::unverified(
+        return Err(CliError::unverified(
             "unverified: plan comparison skipped; no packages discovered",
-        )));
+        ));
     }
     if let Some(BeforeProof::Simulated {
         tool_label, reason, ..
     }) = before
     {
-        return Err(Box::new(CliError::unverified(format!(
+        return Err(CliError::unverified(format!(
             "unverified: source-tool before-plan unavailable ({tool_label}): {reason}"
-        ))));
+        )));
     }
     Ok(())
 }
@@ -1061,14 +1050,14 @@ fn report_plan_comparison(
     comparison.expected_knope_feature().is_none() && comparison.unexpected().is_some()
 }
 
-fn report_changeset_subdirs(dir: &Dir) -> Result<(), Box<dyn std::error::Error>> {
+fn report_changeset_subdirs(dir: &Dir) -> Result<(), CliError> {
     let entries = match dir.read_dir(".changeset") {
         Ok(entries) => entries,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(err) => {
-            return Err(Box::new(CliError::new(format!(
+            return Err(CliError::new(format!(
                 "failed to read `.changeset/`: {err}"
-            ))));
+            )));
         }
     };
     for entry in entries {
@@ -1076,9 +1065,9 @@ fn report_changeset_subdirs(dir: &Dir) -> Result<(), Box<dyn std::error::Error>>
             entry.map_err(|err| CliError::new(format!("failed to read `.changeset/`: {err}")))?;
         let name = entry.file_name();
         let Some(name) = name.to_str() else {
-            return Err(Box::new(CliError::new(
+            return Err(CliError::new(
                 "a path under `.changeset/` is not valid UTF-8",
-            )));
+            ));
         };
         if name == "." || name == ".." {
             continue;
@@ -1098,7 +1087,7 @@ fn compose_plan(
     files: &[BumpFile],
     versioning: Versioning,
     remap_knope_features: bool,
-) -> Result<Plan, Box<dyn std::error::Error>> {
+) -> Result<Plan, CliError> {
     let mut files = files.to_vec();
     if remap_knope_features {
         for file in &mut files {
@@ -1115,31 +1104,29 @@ fn compose_plan(
     }
     let intent = aggregate(files);
     compose(workspace, &intent, |_| versioning, CascadeAs::Patch)
-        .map_err(|err| -> Box<dyn std::error::Error> { Box::new(CliError::new(err.to_string())) })
+        .map_err(|err| CliError::new(err.to_string()))
 }
 
 fn same_bump_file(left: &str, right: &str) -> bool {
     Path::new(left).file_name() == Path::new(right).file_name()
 }
 
-fn knope_present(dir: &Dir) -> Result<bool, Box<dyn std::error::Error>> {
+fn knope_present(dir: &Dir) -> Result<bool, CliError> {
     match dir.metadata("knope.toml") {
         Ok(meta) => Ok(meta.is_file()),
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(err) => Err(Box::new(CliError::new(format!(
+        Err(err) => Err(CliError::new(format!(
             "failed to inspect `knope.toml`: {err}"
-        )))),
+        ))),
     }
 }
 
-fn dir_file_names(dir: &Dir, rel: &str) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+fn dir_file_names(dir: &Dir, rel: &str) -> Result<Vec<String>, CliError> {
     let entries = match dir.read_dir(rel) {
         Ok(entries) => entries,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(err) => {
-            return Err(Box::new(CliError::new(format!(
-                "failed to read `{rel}/`: {err}"
-            ))));
+            return Err(CliError::new(format!("failed to read `{rel}/`: {err}")));
         }
     };
     let mut names = Vec::new();
@@ -1148,9 +1135,9 @@ fn dir_file_names(dir: &Dir, rel: &str) -> Result<Vec<String>, Box<dyn std::erro
             entry.map_err(|err| CliError::new(format!("failed to read `{rel}/`: {err}")))?;
         let name = entry.file_name();
         let Some(name) = name.to_str() else {
-            return Err(Box::new(CliError::new(format!(
+            return Err(CliError::new(format!(
                 "a path under `{rel}/` is not valid UTF-8"
-            ))));
+            )));
         };
         if name == "." || name == ".." {
             continue;
@@ -1168,36 +1155,32 @@ fn dir_file_names(dir: &Dir, rel: &str) -> Result<Vec<String>, Box<dyn std::erro
     Ok(names)
 }
 
-fn refuse_knope_unsafe(
-    path: &str,
-    parsed: &ChangeFile,
-    knope: bool,
-) -> Result<(), Box<dyn std::error::Error>> {
+fn refuse_knope_unsafe(path: &str, parsed: &ChangeFile, knope: bool) -> Result<(), CliError> {
     if !knope {
         return Ok(());
     }
     if parsed.entries().is_empty() {
-        return Err(Box::new(CliError::new(format!(
+        return Err(CliError::new(format!(
             "refusing to migrate `{path}`: empty frontmatter is unsafe while knope.toml is present"
-        ))));
+        )));
     }
     if let Some((pkg, _)) = parsed
         .entries()
         .iter()
         .find(|(pkg, _)| pkg.starts_with('@'))
     {
-        return Err(Box::new(CliError::new(format!(
+        return Err(CliError::new(format!(
             "refusing to migrate scoped package `{pkg}` while knope.toml is present (quoted keys are invisible to knope; unquoting them breaks @changesets/cli)"
-        ))));
+        )));
     }
     if parsed
         .entries()
         .iter()
         .any(|(_, level)| *level == BumpLevel::None)
     {
-        return Err(Box::new(CliError::new(format!(
+        return Err(CliError::new(format!(
             "refusing to migrate `{path}`: a `none` entry is unsafe while knope.toml is present"
-        ))));
+        )));
     }
     Ok(())
 }
