@@ -62,6 +62,17 @@ The rule that follows, for this document and any other versioned wire format her
 
 A document says what produced it separately. `schema_version` answers *can I parse this*; a `tool_version` field answers *what wrote this*, and merging them would make the parse gate move on every release that did not touch the shape.
 
+### Machine-readable schemas for the output documents
+
+**Amended 2026-12-04 (`okm-1xzn`, decided 2026-11-05):** the release-state document and the `check --json` report ([ADR-0036](0036-report-the-whole-check-run-as-data.md)) each get a JSON Schema file in the repository. There is no new verb to print one.
+
+- **Derived, not hand-written.** Each schema is generated from the Rust types with `schemars`, a dev-dependency only, so the binary gains nothing. A golden test keeps the committed file equal to the generated one. A second test validates real `status --json` and `check --json` output against it, since `#[serde(flatten)]` and custom (de)serializers are where a derived schema and the wire can disagree. The config schema stays hand-written beside its parser (`config/schema.rs`): it describes what oakum accepts, these describe what it emits.
+- **Every version stays published.** A file per `schema_version`, each with a versioned `$id`, kept after the next version ships, because a consumer holding an older document needs its schema. Draft 2020-12, as `schemars` emits.
+- **The documents do not name their schema.** No `$schema` field: `schema_version` already says which file applies, and adding one would change every document's bytes.
+- **Shipped beside the config schema** ([ADR-0038](0038-the-install-pin-is-the-version.md)), in the npm package and the release archives.
+- **Built when a consumer exists.** Nothing outside oakum reads either document today (the templates render inside oakum; pr-kit's `release-check` reads git and `gh`, checked 2026-12-04). The build (`okm-fvau`) waits for the first consumer that would read one, such as a GitHub Action wrapper or the agent skill ([ADR-0017](0017-ship-a-thin-agent-skill.md)), so the schemas arrive with a reader rather than ahead of one.
+- **Strictness is separate.** Whether a reader refuses unknown fields (`okm-43bg`) sets the schema's `additionalProperties`, not how it ships.
+
 ## More Information
 
 **Borrow output names where the concept genuinely lines up.** `changesets/action` exposes `published` and `publishedPackages`; release-please exposes `releases_created` and `paths_released`. Matching those for GitHub Actions outputs means someone migrating reads the workflow without a translation step, and it costs nothing.
