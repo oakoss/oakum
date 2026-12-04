@@ -3,17 +3,13 @@
 //! Classifies before/after fingerprints: equality, expected knope pre-1.0
 //! feature fallout (patch vs minor), or unexpected drift. No I/O.
 
-use alloc::collections::BTreeMap;
-use alloc::collections::BTreeSet;
-use alloc::string::String;
-use alloc::vec::Vec;
+use std::collections::{BTreeMap, BTreeSet};
 
+use oakum::plan::{
+    aggregate, apply_bump, BumpFile, BumpLevel, ChangeSource, PackageId, Plan, PlannedChange,
+    Versioning, Workspace,
+};
 use semver::Version;
-
-use super::aggregate::{aggregate, BumpFile};
-use super::bump::{apply_bump, BumpLevel, Versioning};
-use super::compose::{ChangeSource, Plan, PlannedChange};
-use super::workspace::{PackageId, Workspace};
 
 /// `(from, to)` versions for each planned package.
 pub type PlanFingerprint = BTreeMap<PackageId, (Version, Version)>;
@@ -168,7 +164,7 @@ pub fn compare_plans(
 #[must_use]
 pub fn format_versions(versions: Option<&(Version, Version)>) -> String {
     match versions {
-        Some((from, to)) => alloc::format!("{from} → {to}"),
+        Some((from, to)) => format!("{from} → {to}"),
         None => String::from("absent"),
     }
 }
@@ -260,12 +256,10 @@ fn knope_feature_ids(workspace: &Workspace, files: &[BumpFile]) -> BTreeSet<Pack
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::plan::{
-        compose, DeclaredRange, Dependency, DependencyKind, Ecosystem, Package, PackageId,
-        ResolvesDependenciesAt, Workspace,
+    use oakum::plan::{
+        compose, CascadeAs, DeclaredRange, Dependency, DependencyKind, Ecosystem, Package,
+        ResolvesDependenciesAt,
     };
-    use alloc::vec;
-    use semver::Version;
 
     fn cargo_pkg(name: &str, version: Version) -> Package {
         Package::new(
@@ -294,7 +288,7 @@ mod tests {
 
     fn bump(id: &str, level: BumpLevel) -> BumpFile {
         BumpFile {
-            id: alloc::format!("{id}.md"),
+            id: format!("{id}.md"),
             entries: vec![(PackageId::new(Ecosystem::Cargo, id), level)],
             note: String::new(),
         }
@@ -302,13 +296,7 @@ mod tests {
 
     fn oakum_plan(ws: &Workspace, files: Vec<BumpFile>) -> Plan {
         let intent = aggregate(files);
-        compose(
-            ws,
-            &intent,
-            |_| Versioning::ZeroMajor,
-            super::super::cascade::CascadeAs::Patch,
-        )
-        .expect("compose")
+        compose(ws, &intent, |_| Versioning::ZeroMajor, CascadeAs::Patch).expect("compose")
     }
 
     #[test]

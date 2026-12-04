@@ -3,7 +3,9 @@
 //! stays in `migrate`, which chooses whether to raise what this module worded.
 
 use oakum::detect::ReleaseTool;
-use oakum::plan::{format_versions, PlanComparison, Versioning};
+use oakum::plan::Versioning;
+
+use super::migrate_compare::{format_versions, PlanComparison};
 use semver::Version;
 
 use super::ci::VERSION_BRANCH;

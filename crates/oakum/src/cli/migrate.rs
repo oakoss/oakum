@@ -14,9 +14,10 @@ use oakum::changeset::{
 };
 use oakum::detect::{DetectReport, ReleaseTool};
 use oakum::plan::{
-    aggregate, compare_plans, compose, plan_fingerprint, BumpFile, BumpLevel, CascadeAs, Plan,
-    PlanFingerprint, Versioning, Workspace,
+    aggregate, compose, BumpFile, BumpLevel, CascadeAs, Plan, Versioning, Workspace,
 };
+
+use super::migrate_compare::{compare_plans, plan_fingerprint, PlanFingerprint};
 
 use super::workspace::try_discover_workspace;
 
