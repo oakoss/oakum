@@ -37,6 +37,7 @@ mod retired;
 mod root_files;
 mod stale;
 mod status;
+mod tag_name;
 mod tag_shape;
 mod tags;
 mod template;

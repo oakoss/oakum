@@ -653,7 +653,7 @@ fn look_tags_and_pending(
             error,
             lines: pending_lines(
                 &tags,
-                super::release::tag_namer(
+                super::tag_name::tag_namer(
                     context.repo,
                     &context.loaded.config,
                     &context.loaded.workspace,
@@ -1545,7 +1545,7 @@ pub(super) fn hand_set_versions<T>(
         .iter()
         .map(behind_hand_set),
     );
-    let tag_name = super::release::tag_namer(repo, config, workspace);
+    let tag_name = super::tag_name::tag_namer(repo, config, workspace);
     for (package, owner, read) in candidates {
         let (id, version) = (package.id(), package.version());
         let above = match tagged.get(id) {
