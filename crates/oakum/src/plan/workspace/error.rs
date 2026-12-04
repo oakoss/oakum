@@ -4,7 +4,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt;
 
-use super::{DependencyKind, Ecosystem, PackageId, RangeProtocol};
+use super::{DependencyKind, Ecosystem, NpmKind, PackageId, RangeProtocol};
 
 /// A workspace that cannot be planned over, reported before any planning starts.
 ///
@@ -26,11 +26,6 @@ pub enum WorkspaceError {
         dependent: PackageId,
         dependency: PackageId,
         kind: DependencyKind,
-    },
-    TargetNotInEcosystem {
-        dependent: PackageId,
-        dependency: PackageId,
-        target: String,
     },
     RangeNotInEcosystem {
         dependent: PackageId,
@@ -93,7 +88,9 @@ impl fmt::Display for WorkspaceError {
                 )?;
                 // Cargo does have optional dependencies, so the bare message
                 // reads as "unsupported" when the fault is a mis-mapped kind.
-                if (dependent.ecosystem, kind) == (Ecosystem::Cargo, &DependencyKind::Optional) {
+                if dependent.ecosystem == Ecosystem::Cargo
+                    && *kind == DependencyKind::Npm(NpmKind::Optional)
+                {
                     f.write_str(
                         "; Cargo declares optional dependencies as `optional = true` entries in \
                          [dependencies], which is the normal kind",
@@ -101,15 +98,6 @@ impl fmt::Display for WorkspaceError {
                 }
                 Ok(())
             }
-            Self::TargetNotInEcosystem {
-                dependent,
-                dependency,
-                target,
-            } => write!(
-                f,
-                "{dependent} declares {dependency} under target `{target}`, which {} has no tables for",
-                dependent.ecosystem
-            ),
             Self::RangeNotInEcosystem {
                 dependent,
                 dependency,

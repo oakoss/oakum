@@ -484,8 +484,8 @@ mod tests {
     use std::path::PathBuf;
 
     use crate::plan::{
-        Bounds, BuildResolution, DeclaredRange, DependencyKind, Ecosystem, Package, PackageId,
-        ResolvesDependenciesAt, Tracking, UnlinkedDependency,
+        Bounds, BuildResolution, DeclaredRange, DependencyKind, Ecosystem, NpmKind, Package,
+        PackageId, ResolvesDependenciesAt, Tracking, UnlinkedDependency,
     };
     use crate::test_fixture::Fixture;
 
@@ -741,7 +741,7 @@ mod tests {
             .iter()
             .find(|d| d.on.name == "@oakum/core" && d.declared_as == "@oakum/core")
             .expect("edge");
-        assert_eq!(edge.kind, DependencyKind::Normal);
+        assert_eq!(edge.kind, DependencyKind::Npm(NpmKind::Normal));
         assert_eq!(
             edge.range,
             DeclaredRange::WorkspaceTracking(Tracking::Exact)
@@ -779,7 +779,9 @@ mod tests {
         let edge = app
             .dependencies()
             .iter()
-            .find(|d| d.on.name == "@oakum/config" && d.kind == DependencyKind::Development)
+            .find(|d| {
+                d.on.name == "@oakum/config" && d.kind == DependencyKind::Npm(NpmKind::Development)
+            })
             .expect("dev edge");
         assert_eq!(
             edge.range,
@@ -801,7 +803,7 @@ mod tests {
         let peer = app
             .dependencies()
             .iter()
-            .find(|d| d.on.name == "@oakum/config" && d.kind == DependencyKind::Peer)
+            .find(|d| d.on.name == "@oakum/config" && d.kind == DependencyKind::Npm(NpmKind::Peer))
             .expect("peer edge");
         assert_eq!(
             peer.range,
@@ -810,7 +812,9 @@ mod tests {
         let optional = app
             .dependencies()
             .iter()
-            .find(|d| d.on.name == "@oakum/config" && d.kind == DependencyKind::Optional)
+            .find(|d| {
+                d.on.name == "@oakum/config" && d.kind == DependencyKind::Npm(NpmKind::Optional)
+            })
             .expect("optional edge");
         assert_eq!(
             optional.range,
@@ -839,7 +843,7 @@ mod tests {
             1,
             "one effective edge for the shadowed key, got {lib_edges:?}"
         );
-        assert_eq!(lib_edges[0].kind, DependencyKind::Optional);
+        assert_eq!(lib_edges[0].kind, DependencyKind::Npm(NpmKind::Optional));
         assert_eq!(
             lib_edges[0].range,
             DeclaredRange::Plain(Bounds::from_npm_text(">=0.1.0").expect("bounds")),
@@ -866,7 +870,7 @@ mod tests {
             "the catalog-resolved optional entry must shadow the workspace \
              dependency, got {edges:?}"
         );
-        assert_eq!(edges[0].kind, DependencyKind::Optional);
+        assert_eq!(edges[0].kind, DependencyKind::Npm(NpmKind::Optional));
         assert_eq!(
             edges[0].range,
             DeclaredRange::Catalog {
@@ -918,7 +922,7 @@ mod tests {
             alias_edges[0].on.name, "@oakum/other",
             "the shadowed alias must not create an edge to @oakum/lib"
         );
-        assert_eq!(alias_edges[0].kind, DependencyKind::Optional);
+        assert_eq!(alias_edges[0].kind, DependencyKind::Npm(NpmKind::Optional));
     }
 
     #[test]
@@ -1435,7 +1439,7 @@ mod tests {
         beside_is_number(label, declared, catalog)
             .dependencies()
             .iter()
-            .map(|d| (d.kind, format!("{:?}", d.range)))
+            .map(|d| (d.kind.clone(), format!("{:?}", d.range)))
             .collect()
     }
 
@@ -1534,7 +1538,7 @@ mod tests {
                 [UnlinkedDependency {
                     on: "is-number".to_owned(),
                     declared_as: declared_as.to_owned(),
-                    kind: DependencyKind::Development,
+                    kind: NpmKind::Development,
                     range,
                 }],
                 "{label}"
@@ -1589,26 +1593,26 @@ mod tests {
                 "kept-ordinary",
                 r#""dependencies":{"is-number":"7.0.0"},"devDependencies":{"is-number":"workspace:*"}"#,
                 "",
-                DependencyKind::Normal,
+                DependencyKind::Npm(NpmKind::Normal),
             ),
             (
                 "kept-ordinary-over-dev",
                 r#""dependencies":{"is-number":"7.0.0"},"devDependencies":{"is-number":"6.0.0"}"#,
                 "",
-                DependencyKind::Normal,
+                DependencyKind::Npm(NpmKind::Normal),
             ),
             (
                 "kept-lone-peer",
                 r#""peerDependencies":{"is-number":"7.0.0"}"#,
                 "",
-                DependencyKind::Peer,
+                DependencyKind::Npm(NpmKind::Peer),
             ),
         ] {
             let package = beside_is_number(label, declared, yaml);
             let kinds: Vec<_> = package
                 .unlinked_dependencies()
                 .iter()
-                .map(|dependency| dependency.kind)
+                .map(|dependency| DependencyKind::Npm(dependency.kind))
                 .collect();
             assert_eq!(kinds, [kind], "{label}");
         }
@@ -1622,7 +1626,11 @@ mod tests {
             "",
         );
         assert_eq!(edges.len(), 1, "{edges:?}");
-        assert_eq!(edges[0].0, DependencyKind::Development, "{edges:?}");
+        assert_eq!(
+            edges[0].0,
+            DependencyKind::Npm(NpmKind::Development),
+            "{edges:?}"
+        );
     }
 
     #[test]
@@ -1642,7 +1650,7 @@ mod tests {
         ] {
             assert_eq!(
                 edges_on_is_number(label, declared, ""),
-                [(DependencyKind::Normal, format!("{range:?}"))],
+                [(DependencyKind::Npm(NpmKind::Normal), format!("{range:?}"))],
                 "{label}"
             );
         }

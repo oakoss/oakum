@@ -389,8 +389,8 @@ mod tests {
     use crate::plan::aggregate::{aggregate, BumpFile};
     use crate::plan::bump::BumpLevel;
     use crate::plan::workspace::{
-        BuildResolution, DeclaredRange, Dependency, DependencyKind, Ecosystem, Package, PackageId,
-        ResolvesDependenciesAt, Workspace,
+        BuildResolution, CargoKind, DeclaredRange, Dependency, DependencyKind, Ecosystem, Package,
+        PackageId, ResolvesDependenciesAt, Workspace,
     };
 
     fn cargo(name: &str) -> PackageId {
@@ -405,7 +405,6 @@ mod tests {
             on,
             kind,
             declared_as,
-            target: None,
             range,
         }
     }
@@ -443,7 +442,10 @@ mod tests {
             package(
                 cargo("cli"),
                 ResolvesDependenciesAt::Build(BuildResolution::BinaryTarget),
-                vec![edge(cargo("core"), DependencyKind::Normal)],
+                vec![edge(
+                    cargo("core"),
+                    DependencyKind::cargo(CargoKind::Normal),
+                )],
             ),
         ])
         .expect("workspace");
@@ -478,7 +480,10 @@ mod tests {
             package(
                 cargo("lib"),
                 ResolvesDependenciesAt::Install,
-                vec![edge(cargo("core"), DependencyKind::Normal)],
+                vec![edge(
+                    cargo("core"),
+                    DependencyKind::cargo(CargoKind::Normal),
+                )],
             ),
         ])
         .expect("workspace");
@@ -507,7 +512,10 @@ mod tests {
             package(
                 cargo("lib"),
                 ResolvesDependenciesAt::Install,
-                vec![edge(cargo("core"), DependencyKind::Normal)],
+                vec![edge(
+                    cargo("core"),
+                    DependencyKind::cargo(CargoKind::Normal),
+                )],
             ),
         ])
         .expect("workspace");
@@ -536,12 +544,18 @@ mod tests {
             package(
                 cargo("tool"),
                 ResolvesDependenciesAt::Install,
-                vec![edge(cargo("core"), DependencyKind::Development)],
+                vec![edge(
+                    cargo("core"),
+                    DependencyKind::cargo(CargoKind::Development),
+                )],
             ),
             package(
                 cargo("cli"),
                 ResolvesDependenciesAt::Build(BuildResolution::BinaryTarget),
-                vec![edge(cargo("core"), DependencyKind::Normal)],
+                vec![edge(
+                    cargo("core"),
+                    DependencyKind::cargo(CargoKind::Normal),
+                )],
             ),
         ])
         .expect("workspace");
@@ -591,7 +605,10 @@ mod tests {
             package(
                 cargo("cli"),
                 ResolvesDependenciesAt::Build(BuildResolution::BinaryTarget),
-                vec![edge(cargo("core"), DependencyKind::Normal)],
+                vec![edge(
+                    cargo("core"),
+                    DependencyKind::cargo(CargoKind::Normal),
+                )],
             ),
         ])
         .expect("workspace");
@@ -643,7 +660,10 @@ mod tests {
             package(
                 cargo("cli"),
                 ResolvesDependenciesAt::Build(BuildResolution::BinaryTarget),
-                vec![edge(cargo("core"), DependencyKind::Normal)],
+                vec![edge(
+                    cargo("core"),
+                    DependencyKind::cargo(CargoKind::Normal),
+                )],
             ),
         ])
         .expect("workspace");
@@ -682,7 +702,10 @@ mod tests {
             package(
                 cargo("cli"),
                 ResolvesDependenciesAt::Build(BuildResolution::BinaryTarget),
-                vec![edge(cargo("core"), DependencyKind::Normal)],
+                vec![edge(
+                    cargo("core"),
+                    DependencyKind::cargo(CargoKind::Normal),
+                )],
             ),
         ])
         .expect("workspace");
@@ -713,12 +736,15 @@ mod tests {
             package(
                 cargo("mid"),
                 ResolvesDependenciesAt::Build(BuildResolution::BinaryTarget),
-                vec![edge(cargo("core"), DependencyKind::Normal)],
+                vec![edge(
+                    cargo("core"),
+                    DependencyKind::cargo(CargoKind::Normal),
+                )],
             ),
             package(
                 cargo("app"),
                 ResolvesDependenciesAt::Build(BuildResolution::BinaryTarget),
-                vec![edge(cargo("mid"), DependencyKind::Normal)],
+                vec![edge(cargo("mid"), DependencyKind::cargo(CargoKind::Normal))],
             ),
         ])
         .expect("workspace");
@@ -756,19 +782,25 @@ mod tests {
             package(
                 cargo("left"),
                 ResolvesDependenciesAt::Build(BuildResolution::BinaryTarget),
-                vec![edge(cargo("core"), DependencyKind::Normal)],
+                vec![edge(
+                    cargo("core"),
+                    DependencyKind::cargo(CargoKind::Normal),
+                )],
             ),
             package(
                 cargo("right"),
                 ResolvesDependenciesAt::Build(BuildResolution::BinaryTarget),
-                vec![edge(cargo("core"), DependencyKind::Normal)],
+                vec![edge(
+                    cargo("core"),
+                    DependencyKind::cargo(CargoKind::Normal),
+                )],
             ),
             package(
                 cargo("app"),
                 ResolvesDependenciesAt::Build(BuildResolution::BinaryTarget),
                 vec![
-                    edge(cargo("left"), DependencyKind::Normal),
-                    edge(cargo("right"), DependencyKind::Normal),
+                    edge(cargo("left"), DependencyKind::cargo(CargoKind::Normal)),
+                    edge(cargo("right"), DependencyKind::cargo(CargoKind::Normal)),
                 ],
             ),
         ])
@@ -792,10 +824,10 @@ mod tests {
     fn an_edge_reads_its_trigger_at_the_raised_version() {
         // aaa and right both raise to 0.2.0: ^0.2.0 admits aaa's, =0.1.3
         // excludes right's, so app cascades from right alone.
-        let mut from_left = edge(cargo("aaa"), DependencyKind::Normal);
+        let mut from_left = edge(cargo("aaa"), DependencyKind::cargo(CargoKind::Normal));
         from_left.range =
             DeclaredRange::Plain(crate::plan::Bounds::from_cargo_text("^0.2.0").expect("range"));
-        let mut from_right = edge(cargo("right"), DependencyKind::Normal);
+        let mut from_right = edge(cargo("right"), DependencyKind::cargo(CargoKind::Normal));
         from_right.range =
             DeclaredRange::Plain(crate::plan::Bounds::from_cargo_text("=0.1.3").expect("range"));
         let workspace = Workspace::new([
@@ -803,12 +835,18 @@ mod tests {
             package(
                 cargo("aaa"),
                 ResolvesDependenciesAt::Build(BuildResolution::BinaryTarget),
-                vec![edge(cargo("core"), DependencyKind::Normal)],
+                vec![edge(
+                    cargo("core"),
+                    DependencyKind::cargo(CargoKind::Normal),
+                )],
             ),
             package(
                 cargo("right"),
                 ResolvesDependenciesAt::Build(BuildResolution::BinaryTarget),
-                vec![edge(cargo("core"), DependencyKind::Normal)],
+                vec![edge(
+                    cargo("core"),
+                    DependencyKind::cargo(CargoKind::Normal),
+                )],
             ),
             package(
                 cargo("app"),
@@ -843,7 +881,7 @@ mod tests {
 
     #[test]
     fn cascade_as_minor_raises_intent_and_its_dependents_read_the_raise() {
-        let mut leaf_edge = edge(cargo("aaa"), DependencyKind::Normal);
+        let mut leaf_edge = edge(cargo("aaa"), DependencyKind::cargo(CargoKind::Normal));
         leaf_edge.range =
             DeclaredRange::Plain(crate::plan::Bounds::from_cargo_text("^0.2.0").expect("range"));
         let workspace = Workspace::new([
@@ -851,7 +889,10 @@ mod tests {
             package(
                 cargo("aaa"),
                 ResolvesDependenciesAt::Build(BuildResolution::BinaryTarget),
-                vec![edge(cargo("core"), DependencyKind::Normal)],
+                vec![edge(
+                    cargo("core"),
+                    DependencyKind::cargo(CargoKind::Normal),
+                )],
             ),
             package(
                 cargo("leaf"),
@@ -886,7 +927,7 @@ mod tests {
 
     #[test]
     fn intent_is_not_raised_by_an_edge_the_final_version_satisfies() {
-        let mut leaf_edge = edge(cargo("aaa"), DependencyKind::Normal);
+        let mut leaf_edge = edge(cargo("aaa"), DependencyKind::cargo(CargoKind::Normal));
         leaf_edge.range =
             DeclaredRange::Plain(crate::plan::Bounds::from_cargo_text("^0.2.0").expect("range"));
         let workspace = Workspace::new([
@@ -894,7 +935,10 @@ mod tests {
             package(
                 cargo("aaa"),
                 ResolvesDependenciesAt::Build(BuildResolution::BinaryTarget),
-                vec![edge(cargo("core"), DependencyKind::Normal)],
+                vec![edge(
+                    cargo("core"),
+                    DependencyKind::cargo(CargoKind::Normal),
+                )],
             ),
             package(
                 cargo("leaf"),
@@ -933,12 +977,15 @@ mod tests {
             package(
                 cargo("aaa"),
                 ResolvesDependenciesAt::Build(BuildResolution::BinaryTarget),
-                vec![edge(cargo("core"), DependencyKind::Normal)],
+                vec![edge(
+                    cargo("core"),
+                    DependencyKind::cargo(CargoKind::Normal),
+                )],
             ),
             package(
                 cargo("leaf"),
                 ResolvesDependenciesAt::Install,
-                vec![edge(cargo("aaa"), DependencyKind::Normal)],
+                vec![edge(cargo("aaa"), DependencyKind::cargo(CargoKind::Normal))],
             ),
         ])
         .expect("workspace");
@@ -968,7 +1015,10 @@ mod tests {
             package(
                 cargo("cli"),
                 ResolvesDependenciesAt::Build(BuildResolution::BinaryTarget),
-                vec![edge(cargo("core"), DependencyKind::Normal)],
+                vec![edge(
+                    cargo("core"),
+                    DependencyKind::cargo(CargoKind::Normal),
+                )],
             ),
         ])
         .expect("workspace");
@@ -1045,12 +1095,15 @@ mod tests {
             package(
                 cargo("mid"),
                 ResolvesDependenciesAt::Build(BuildResolution::BinaryTarget),
-                vec![edge(cargo("core"), DependencyKind::Normal)],
+                vec![edge(
+                    cargo("core"),
+                    DependencyKind::cargo(CargoKind::Normal),
+                )],
             ),
             package(
                 cargo("leaf"),
                 ResolvesDependenciesAt::Build(BuildResolution::BinaryTarget),
-                vec![edge(cargo("mid"), DependencyKind::Normal)],
+                vec![edge(cargo("mid"), DependencyKind::cargo(CargoKind::Normal))],
             ),
         ])
         .expect("workspace");
@@ -1090,12 +1143,18 @@ mod tests {
             package(
                 cargo("mid"),
                 ResolvesDependenciesAt::Build(BuildResolution::BinaryTarget),
-                vec![edge(cargo("core"), DependencyKind::Normal)],
+                vec![edge(
+                    cargo("core"),
+                    DependencyKind::cargo(CargoKind::Normal),
+                )],
             ),
             package(
                 cargo("leaf"),
                 ResolvesDependenciesAt::Build(BuildResolution::BinaryTarget),
-                vec![edge(cargo("core"), DependencyKind::Normal)],
+                vec![edge(
+                    cargo("core"),
+                    DependencyKind::cargo(CargoKind::Normal),
+                )],
             ),
         ])
         .expect("workspace");
@@ -1125,19 +1184,25 @@ mod tests {
             package(
                 cargo("a"),
                 binary,
-                vec![edge(cargo("root"), DependencyKind::Normal)],
+                vec![edge(
+                    cargo("root"),
+                    DependencyKind::cargo(CargoKind::Normal),
+                )],
             ),
             package(
                 cargo("z"),
                 binary,
-                vec![edge(cargo("root"), DependencyKind::Normal)],
+                vec![edge(
+                    cargo("root"),
+                    DependencyKind::cargo(CargoKind::Normal),
+                )],
             ),
             package(
                 cargo("leaf"),
                 binary,
                 vec![
-                    edge(cargo("a"), DependencyKind::Normal),
-                    edge(cargo("z"), DependencyKind::Normal),
+                    edge(cargo("a"), DependencyKind::cargo(CargoKind::Normal)),
+                    edge(cargo("z"), DependencyKind::cargo(CargoKind::Normal)),
                 ],
             ),
         ])
@@ -1201,7 +1266,7 @@ mod tests {
 
     #[test]
     fn duplicate_and_self_edges_still_order_the_package() {
-        let mut build_edge = edge(cargo("core"), DependencyKind::Build);
+        let mut build_edge = edge(cargo("core"), DependencyKind::cargo(CargoKind::Build));
         build_edge.declared_as = String::from("core-build");
         let workspace = Workspace::new([
             package(cargo("core"), ResolvesDependenciesAt::Install, vec![]),
@@ -1209,9 +1274,9 @@ mod tests {
                 cargo("app"),
                 ResolvesDependenciesAt::Build(BuildResolution::BinaryTarget),
                 vec![
-                    edge(cargo("core"), DependencyKind::Normal),
+                    edge(cargo("core"), DependencyKind::cargo(CargoKind::Normal)),
                     build_edge,
-                    edge(cargo("app"), DependencyKind::Normal),
+                    edge(cargo("app"), DependencyKind::cargo(CargoKind::Normal)),
                 ],
             ),
         ])

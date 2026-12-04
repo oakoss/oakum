@@ -221,8 +221,8 @@ mod tests {
     use super::*;
     use crate::plan::bump::BumpLevel;
     use crate::plan::workspace::{
-        BuildResolution, DeclaredRange, Dependency, DependencyKind, Ecosystem, Package, PackageId,
-        ResolvesDependenciesAt, Workspace,
+        BuildResolution, CargoKind, DeclaredRange, Dependency, DependencyKind, Ecosystem, NpmKind,
+        Package, PackageId, ResolvesDependenciesAt, Workspace,
     };
 
     fn cargo(name: &str) -> PackageId {
@@ -247,7 +247,6 @@ mod tests {
             on,
             kind,
             declared_as,
-            target: None,
             range,
         }
     }
@@ -265,7 +264,10 @@ mod tests {
         let binary = package(
             cargo("cli"),
             ResolvesDependenciesAt::Build(BuildResolution::BinaryTarget),
-            vec![edge(cargo("core"), DependencyKind::Normal)],
+            vec![edge(
+                cargo("core"),
+                DependencyKind::cargo(CargoKind::Normal),
+            )],
         );
         let edge = &binary.dependencies()[0];
         assert_eq!(
@@ -281,7 +283,10 @@ mod tests {
         let bundled = package(
             cargo("plugin"),
             ResolvesDependenciesAt::Build(BuildResolution::Declared),
-            vec![edge(cargo("core"), DependencyKind::Normal)],
+            vec![edge(
+                cargo("core"),
+                DependencyKind::cargo(CargoKind::Normal),
+            )],
         );
         assert_eq!(
             cascade_decision(&bundled, &bundled.dependencies()[0]),
@@ -294,7 +299,10 @@ mod tests {
         let library = package(
             cargo("lib"),
             ResolvesDependenciesAt::Install,
-            vec![edge(cargo("core"), DependencyKind::Normal)],
+            vec![edge(
+                cargo("core"),
+                DependencyKind::cargo(CargoKind::Normal),
+            )],
         );
         assert_eq!(
             cascade_decision(&library, &library.dependencies()[0]),
@@ -305,7 +313,7 @@ mod tests {
 
     #[test]
     fn a_path_linked_edge_always_cascades_even_for_install_time() {
-        let mut dep = edge(cargo("core"), DependencyKind::Normal);
+        let mut dep = edge(cargo("core"), DependencyKind::cargo(CargoKind::Normal));
         dep.range = DeclaredRange::PathLinked;
         let library = package(cargo("lib"), ResolvesDependenciesAt::Install, vec![dep]);
         assert_eq!(
@@ -316,7 +324,7 @@ mod tests {
 
     #[test]
     fn always_cascading_dependents_includes_path_linked_install_libraries() {
-        let mut path = edge(cargo("core"), DependencyKind::Normal);
+        let mut path = edge(cargo("core"), DependencyKind::cargo(CargoKind::Normal));
         path.range = DeclaredRange::PathLinked;
         let workspace = Workspace::new([
             package(cargo("core"), ResolvesDependenciesAt::Install, vec![]),
@@ -335,7 +343,10 @@ mod tests {
         let library = package(
             cargo("lib"),
             ResolvesDependenciesAt::Install,
-            vec![edge(cargo("codegen"), DependencyKind::Build)],
+            vec![edge(
+                cargo("codegen"),
+                DependencyKind::cargo(CargoKind::Build),
+            )],
         );
         assert_eq!(
             cascade_decision(&library, &library.dependencies()[0]),
@@ -348,7 +359,10 @@ mod tests {
         let binary = package(
             cargo("cli"),
             ResolvesDependenciesAt::Build(BuildResolution::BinaryTarget),
-            vec![edge(cargo("config"), DependencyKind::Development)],
+            vec![edge(
+                cargo("config"),
+                DependencyKind::cargo(CargoKind::Development),
+            )],
         );
         assert_eq!(
             cascade_decision(&binary, &binary.dependencies()[0]),
@@ -362,7 +376,10 @@ mod tests {
         let bundled = package(
             cargo("plugin"),
             ResolvesDependenciesAt::Build(BuildResolution::Declared),
-            vec![edge(cargo("config"), DependencyKind::Development)],
+            vec![edge(
+                cargo("config"),
+                DependencyKind::cargo(CargoKind::Development),
+            )],
         );
         assert_eq!(
             cascade_decision(&bundled, &bundled.dependencies()[0]),
@@ -375,7 +392,10 @@ mod tests {
         let binary = package(
             cargo("cli"),
             ResolvesDependenciesAt::Build(BuildResolution::BinaryTarget),
-            vec![edge(cargo("codegen"), DependencyKind::Build)],
+            vec![edge(
+                cargo("codegen"),
+                DependencyKind::cargo(CargoKind::Build),
+            )],
         );
         assert_eq!(
             cascade_decision(&binary, &binary.dependencies()[0]),
@@ -385,11 +405,14 @@ mod tests {
 
     #[test]
     fn peer_and_optional_edges_follow_the_same_cascade_rules() {
-        for kind in [DependencyKind::Peer, DependencyKind::Optional] {
+        for kind in [
+            DependencyKind::Npm(NpmKind::Peer),
+            DependencyKind::Npm(NpmKind::Optional),
+        ] {
             let binary = package(
                 npm("cli"),
                 ResolvesDependenciesAt::Build(BuildResolution::BinaryTarget),
-                vec![edge(npm("host"), kind)],
+                vec![edge(npm("host"), kind.clone())],
             );
             assert_eq!(
                 cascade_decision(&binary, &binary.dependencies()[0]),
@@ -400,7 +423,7 @@ mod tests {
             let library = package(
                 npm("lib"),
                 ResolvesDependenciesAt::Install,
-                vec![edge(npm("host"), kind)],
+                vec![edge(npm("host"), kind.clone())],
             );
             assert_eq!(
                 cascade_decision(&library, &library.dependencies()[0]),
@@ -418,24 +441,24 @@ mod tests {
                 npm("plugin"),
                 ResolvesDependenciesAt::Build(BuildResolution::BinaryTarget),
                 vec![
-                    edge(npm("host"), DependencyKind::Peer),
-                    edge(npm("host"), DependencyKind::Optional),
+                    edge(npm("host"), DependencyKind::Npm(NpmKind::Peer)),
+                    edge(npm("host"), DependencyKind::Npm(NpmKind::Optional)),
                 ],
             ),
             package(
                 npm("lib"),
                 ResolvesDependenciesAt::Install,
-                vec![edge(npm("host"), DependencyKind::Normal)],
+                vec![edge(npm("host"), DependencyKind::Npm(NpmKind::Normal))],
             ),
             package(
                 npm("tool"),
                 ResolvesDependenciesAt::Build(BuildResolution::Declared),
-                vec![edge(npm("host"), DependencyKind::Normal)],
+                vec![edge(npm("host"), DependencyKind::Npm(NpmKind::Normal))],
             ),
             package(
                 npm("dev-only"),
                 ResolvesDependenciesAt::Build(BuildResolution::BinaryTarget),
-                vec![edge(npm("host"), DependencyKind::Development)],
+                vec![edge(npm("host"), DependencyKind::Npm(NpmKind::Development))],
             ),
         ])
         .expect("workspace");
@@ -452,7 +475,7 @@ mod tests {
         let workspace = Workspace::new([package(
             id.clone(),
             ResolvesDependenciesAt::Build(BuildResolution::BinaryTarget),
-            vec![edge(id.clone(), DependencyKind::Normal)],
+            vec![edge(id.clone(), DependencyKind::cargo(CargoKind::Normal))],
         )])
         .expect("self-edge workspace");
 
@@ -466,7 +489,10 @@ mod tests {
         let library = package(
             cargo("lib"),
             ResolvesDependenciesAt::Install,
-            vec![edge(cargo("core"), DependencyKind::Normal)],
+            vec![edge(
+                cargo("core"),
+                DependencyKind::cargo(CargoKind::Normal),
+            )],
         );
         let edge = &library.dependencies()[0];
         let at_tag = Version::new(0, 1, 3);
@@ -490,7 +516,7 @@ mod tests {
 
     #[test]
     fn open_pr_rewrite_must_not_suppress_cascade() {
-        let mut working = edge(cargo("core"), DependencyKind::Normal);
+        let mut working = edge(cargo("core"), DependencyKind::cargo(CargoKind::Normal));
         working.range =
             DeclaredRange::Plain(crate::plan::Bounds::from_cargo_text("^0.2.0").expect("range"));
         let published =
@@ -512,7 +538,7 @@ mod tests {
 
     #[test]
     fn working_tree_path_linked_does_not_bypass_published_range() {
-        let mut working = edge(cargo("core"), DependencyKind::Normal);
+        let mut working = edge(cargo("core"), DependencyKind::cargo(CargoKind::Normal));
         working.range = DeclaredRange::PathLinked;
         let published =
             DeclaredRange::Plain(crate::plan::Bounds::from_cargo_text("^0.1.3").expect("range"));
@@ -538,7 +564,10 @@ mod tests {
         let library = package(
             cargo("lib"),
             ResolvesDependenciesAt::Install,
-            vec![edge(cargo("core"), DependencyKind::Development)],
+            vec![edge(
+                cargo("core"),
+                DependencyKind::cargo(CargoKind::Development),
+            )],
         );
         let edge = &library.dependencies()[0];
         let at_tag = Version::new(0, 1, 3);
@@ -553,7 +582,7 @@ mod tests {
 
     #[test]
     fn caret_above_one_only_cascades_on_major() {
-        let mut dep = edge(cargo("core"), DependencyKind::Normal);
+        let mut dep = edge(cargo("core"), DependencyKind::cargo(CargoKind::Normal));
         dep.range =
             DeclaredRange::Plain(crate::plan::Bounds::from_cargo_text("^1.5.0").expect("range"));
         let library = package(cargo("lib"), ResolvesDependenciesAt::Install, vec![dep]);
@@ -578,7 +607,7 @@ mod tests {
 
     #[test]
     fn exact_tracking_cascades_on_any_bump() {
-        let mut dep = edge(npm("core"), DependencyKind::Normal);
+        let mut dep = edge(npm("core"), DependencyKind::Npm(NpmKind::Normal));
         dep.range = DeclaredRange::WorkspaceTracking(crate::plan::workspace::Tracking::Exact);
         let library = package(npm("lib"), ResolvesDependenciesAt::Install, vec![dep]);
         let edge = &library.dependencies()[0];
@@ -602,7 +631,7 @@ mod tests {
     #[test]
     fn tilde_and_caret_tracking_follow_published_expansion() {
         let at_tag = Version::new(1, 5, 0);
-        let mut tilde = edge(npm("core"), DependencyKind::Normal);
+        let mut tilde = edge(npm("core"), DependencyKind::Npm(NpmKind::Normal));
         tilde.range = DeclaredRange::WorkspaceTracking(crate::plan::workspace::Tracking::Tilde);
         let tilde_lib = package(npm("lib"), ResolvesDependenciesAt::Install, vec![tilde]);
         let tilde_edge = &tilde_lib.dependencies()[0];
@@ -621,7 +650,7 @@ mod tests {
             &Version::new(1, 6, 0)
         ));
 
-        let mut caret = edge(npm("core"), DependencyKind::Normal);
+        let mut caret = edge(npm("core"), DependencyKind::Npm(NpmKind::Normal));
         caret.range = DeclaredRange::WorkspaceTracking(crate::plan::workspace::Tracking::Caret);
         let caret_lib = package(npm("lib"), ResolvesDependenciesAt::Install, vec![caret]);
         let caret_edge = &caret_lib.dependencies()[0];
@@ -643,7 +672,7 @@ mod tests {
 
     #[test]
     fn exact_pin_cascades_on_any_bump() {
-        let mut dep = edge(npm("core"), DependencyKind::Normal);
+        let mut dep = edge(npm("core"), DependencyKind::Npm(NpmKind::Normal));
         dep.range =
             DeclaredRange::Plain(crate::plan::Bounds::from_npm_text("1.5.0").expect("range"));
         let library = package(npm("lib"), ResolvesDependenciesAt::Install, vec![dep]);
@@ -668,7 +697,7 @@ mod tests {
 
     #[test]
     fn tilde_cascades_on_minor_and_major() {
-        let mut dep = edge(cargo("core"), DependencyKind::Normal);
+        let mut dep = edge(cargo("core"), DependencyKind::cargo(CargoKind::Normal));
         dep.range =
             DeclaredRange::Plain(crate::plan::Bounds::from_cargo_text("~1.5.0").expect("range"));
         let library = package(cargo("lib"), ResolvesDependenciesAt::Install, vec![dep]);
@@ -703,7 +732,10 @@ mod tests {
         let binary = package(
             cargo("cli"),
             ResolvesDependenciesAt::Build(BuildResolution::BinaryTarget),
-            vec![edge(cargo("core"), DependencyKind::Normal)],
+            vec![edge(
+                cargo("core"),
+                DependencyKind::cargo(CargoKind::Normal),
+            )],
         );
         let edge = &binary.dependencies()[0];
         let at_tag = Version::new(0, 1, 3);
@@ -724,17 +756,26 @@ mod tests {
             package(
                 cargo("lib"),
                 ResolvesDependenciesAt::Install,
-                vec![edge(cargo("core"), DependencyKind::Normal)],
+                vec![edge(
+                    cargo("core"),
+                    DependencyKind::cargo(CargoKind::Normal),
+                )],
             ),
             package(
                 cargo("cli"),
                 ResolvesDependenciesAt::Build(BuildResolution::BinaryTarget),
-                vec![edge(cargo("core"), DependencyKind::Normal)],
+                vec![edge(
+                    cargo("core"),
+                    DependencyKind::cargo(CargoKind::Normal),
+                )],
             ),
             package(
                 cargo("tool"),
                 ResolvesDependenciesAt::Install,
-                vec![edge(cargo("core"), DependencyKind::Development)],
+                vec![edge(
+                    cargo("core"),
+                    DependencyKind::cargo(CargoKind::Development),
+                )],
             ),
         ])
         .expect("workspace");
@@ -766,7 +807,7 @@ mod tests {
 
     #[test]
     fn cascading_dependents_uses_published_range_lookup() {
-        let mut rewritten = edge(cargo("core"), DependencyKind::Normal);
+        let mut rewritten = edge(cargo("core"), DependencyKind::cargo(CargoKind::Normal));
         rewritten.range =
             DeclaredRange::Plain(crate::plan::Bounds::from_cargo_text("^0.2.0").expect("range"));
         let published =
@@ -806,7 +847,7 @@ mod tests {
 
     #[test]
     fn cascading_dependents_path_linked_uses_published_range_of() {
-        let mut path_linked = edge(cargo("core"), DependencyKind::Normal);
+        let mut path_linked = edge(cargo("core"), DependencyKind::cargo(CargoKind::Normal));
         path_linked.range = DeclaredRange::PathLinked;
         let published =
             DeclaredRange::Plain(crate::plan::Bounds::from_cargo_text("^0.1.3").expect("range"));
@@ -850,7 +891,10 @@ mod tests {
             package(
                 cargo("lib"),
                 ResolvesDependenciesAt::Install,
-                vec![edge(cargo("core"), DependencyKind::Normal)],
+                vec![edge(
+                    cargo("core"),
+                    DependencyKind::cargo(CargoKind::Normal),
+                )],
             ),
         ])
         .expect("workspace");
@@ -875,7 +919,10 @@ mod tests {
             package(
                 cargo("cli"),
                 ResolvesDependenciesAt::Build(BuildResolution::BinaryTarget),
-                vec![edge(cargo("core"), DependencyKind::Normal)],
+                vec![edge(
+                    cargo("core"),
+                    DependencyKind::cargo(CargoKind::Normal),
+                )],
             ),
         ])
         .expect("workspace");
@@ -895,7 +942,7 @@ mod tests {
 
     #[test]
     fn catalog_range_is_not_waived_at_the_gate() {
-        let mut dep = edge(npm("core"), DependencyKind::Normal);
+        let mut dep = edge(npm("core"), DependencyKind::Npm(NpmKind::Normal));
         dep.range = DeclaredRange::Catalog {
             name: None,
             bounds: crate::plan::Bounds::from_npm_text("^0.1.3").expect("range"),
@@ -926,7 +973,7 @@ mod tests {
         let workspace = Workspace::new([package(
             id.clone(),
             ResolvesDependenciesAt::Install,
-            vec![edge(id.clone(), DependencyKind::Normal)],
+            vec![edge(id.clone(), DependencyKind::cargo(CargoKind::Normal))],
         )])
         .expect("self-edge workspace");
 
@@ -944,10 +991,10 @@ mod tests {
 
     #[test]
     fn cascading_dependents_lists_install_libraries_once() {
-        let mut peer = edge(npm("host"), DependencyKind::Peer);
+        let mut peer = edge(npm("host"), DependencyKind::Npm(NpmKind::Peer));
         peer.range =
             DeclaredRange::Plain(crate::plan::Bounds::from_npm_text("^0.1.3").expect("range"));
-        let mut optional = edge(npm("host"), DependencyKind::Optional);
+        let mut optional = edge(npm("host"), DependencyKind::Npm(NpmKind::Optional));
         optional.range =
             DeclaredRange::Plain(crate::plan::Bounds::from_npm_text("^0.1.3").expect("range"));
         let workspace = Workspace::new([

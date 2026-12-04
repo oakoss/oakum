@@ -155,11 +155,7 @@ impl Unlinked {
             other => (other.to_string(), None),
         };
         Self {
-            table: dependency
-                .kind
-                .section(dependent.ecosystem)
-                .unwrap_or_default()
-                .to_owned(),
+            table: dependency.kind.section().to_owned(),
             dependent: PackageRef::from(dependent),
             declared_as: dependency.declared_as.clone(),
             on: dependency.on.clone(),
@@ -1142,8 +1138,8 @@ impl From<&ChangeSource> for ReleaseSource {
 mod tests {
     use super::*;
     use crate::plan::{
-        aggregate, compose, compose_with, Bounds, BuildResolution, BumpFile, BumpLevel, CascadeAs,
-        DeclaredRange, Dependency, DependencyKind, Ecosystem, Package, PackageId,
+        aggregate, compose, compose_with, Bounds, BuildResolution, BumpFile, BumpLevel, CargoKind,
+        CascadeAs, DeclaredRange, Dependency, DependencyKind, Ecosystem, Package, PackageId,
         ResolvesDependenciesAt, Versioning, Workspace,
     };
     use semver::Version;
@@ -1768,9 +1764,8 @@ mod tests {
         let declared_as = on.name.clone();
         Dependency {
             on,
-            kind: DependencyKind::Normal,
+            kind: DependencyKind::cargo(CargoKind::Normal),
             declared_as,
-            target: None,
             range: DeclaredRange::Plain(Bounds::from_cargo_text("^0.1.0").expect("range")),
         }
     }

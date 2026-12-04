@@ -257,8 +257,8 @@ fn knope_feature_ids(workspace: &Workspace, files: &[BumpFile]) -> BTreeSet<Pack
 mod tests {
     use super::*;
     use oakum::plan::{
-        compose, CascadeAs, DeclaredRange, Dependency, DependencyKind, Ecosystem, Package,
-        ResolvesDependenciesAt,
+        compose, CargoKind, CascadeAs, DeclaredRange, Dependency, DependencyKind, Ecosystem,
+        Package, ResolvesDependenciesAt,
     };
 
     fn cargo_pkg(name: &str, version: Version) -> Package {
@@ -275,9 +275,8 @@ mod tests {
         let declared_as = on.name.clone();
         Dependency {
             on,
-            kind: DependencyKind::Normal,
+            kind: DependencyKind::cargo(CargoKind::Normal),
             declared_as,
-            target: None,
             range: DeclaredRange::PathLinked,
         }
     }

@@ -16,8 +16,8 @@ use oakum::plan::bump::{BumpLevel, Versioning};
 use oakum::plan::cascade::CascadeAs;
 use oakum::plan::compose::{ChangeSource, Plan};
 use oakum::plan::workspace::{
-    BuildResolution, DeclaredRange, Dependency, DependencyKind, Ecosystem, Package, PackageId,
-    ResolvesDependenciesAt, Tracking, Workspace,
+    BuildResolution, CargoKind, DeclaredRange, Dependency, DependencyKind, Ecosystem, NpmKind,
+    Package, PackageId, ResolvesDependenciesAt, Tracking, Workspace,
 };
 use oakum::plan::Bounds;
 use semver::Version;
@@ -290,13 +290,24 @@ enum FixtureDependencyKind {
 }
 
 impl FixtureDependencyKind {
-    fn into_kind(self) -> DependencyKind {
-        match self {
-            Self::Normal => DependencyKind::Normal,
-            Self::Peer => DependencyKind::Peer,
-            Self::Optional => DependencyKind::Optional,
-            Self::Build => DependencyKind::Build,
-            Self::Development => DependencyKind::Development,
+    /// `None` for a kind or target the dependent's ecosystem cannot declare.
+    fn into_kind(self, ecosystem: Ecosystem, target: Option<&str>) -> Option<DependencyKind> {
+        let cargo = |kind| {
+            Some(DependencyKind::Cargo {
+                kind,
+                target: target.map(String::from),
+            })
+        };
+        let npm = |kind| target.is_none().then_some(DependencyKind::Npm(kind));
+        match (ecosystem, self) {
+            (Ecosystem::Cargo, Self::Normal) => cargo(CargoKind::Normal),
+            (Ecosystem::Cargo, Self::Build) => cargo(CargoKind::Build),
+            (Ecosystem::Cargo, Self::Development) => cargo(CargoKind::Development),
+            (Ecosystem::Npm, Self::Normal) => npm(NpmKind::Normal),
+            (Ecosystem::Npm, Self::Peer) => npm(NpmKind::Peer),
+            (Ecosystem::Npm, Self::Optional) => npm(NpmKind::Optional),
+            (Ecosystem::Npm, Self::Development) => npm(NpmKind::Development),
+            (Ecosystem::Cargo, Self::Peer | Self::Optional) | (Ecosystem::Npm, Self::Build) => None,
         }
     }
 }
@@ -364,11 +375,19 @@ fn load_workspace(path: &Path) -> Result<Workspace, String> {
                     let on = PackageId::new(dep.ecosystem.into_ecosystem(), dep.on.clone());
                     let declared_as = dep.declared_as.unwrap_or_else(|| dep.on.clone());
                     let range = parse_range(ecosystem, dep.range, &pkg.name, &dep.on)?;
+                    let kind = dep
+                        .kind
+                        .into_kind(ecosystem, dep.target.as_deref())
+                        .ok_or_else(|| {
+                            format!(
+                                "{}: {} cannot declare {}'s kind or target",
+                                pkg.name, ecosystem, dep.on
+                            )
+                        })?;
                     Ok(Dependency {
                         on,
-                        kind: dep.kind.into_kind(),
+                        kind,
                         declared_as,
-                        target: dep.target,
                         range,
                     })
                 })
@@ -512,6 +531,23 @@ fn snapshot_plan(plan: &Plan) -> ExpectedPlan {
             })
             .collect(),
     }
+}
+
+#[test]
+fn a_fixture_kind_its_ecosystem_cannot_declare_is_refused() {
+    use FixtureDependencyKind::{Build, Normal, Optional, Peer};
+
+    assert_eq!(Peer.into_kind(Ecosystem::Cargo, None), None);
+    assert_eq!(Optional.into_kind(Ecosystem::Cargo, None), None);
+    assert_eq!(Build.into_kind(Ecosystem::Npm, None), None);
+    assert_eq!(Normal.into_kind(Ecosystem::Npm, Some("cfg(unix)")), None);
+    assert_eq!(
+        Normal.into_kind(Ecosystem::Cargo, Some("cfg(unix)")),
+        Some(DependencyKind::Cargo {
+            kind: CargoKind::Normal,
+            target: Some(String::from("cfg(unix)")),
+        })
+    );
 }
 
 fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<T, String> {

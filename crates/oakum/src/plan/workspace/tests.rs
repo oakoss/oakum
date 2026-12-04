@@ -46,7 +46,6 @@ fn edge(on: PackageId, kind: DependencyKind) -> Dependency {
         on,
         kind,
         declared_as,
-        target: None,
         range,
     }
 }
@@ -134,7 +133,10 @@ fn discovery_paths_survive_a_package_rebuild() {
 fn an_edge_onto_a_package_outside_the_workspace_is_refused_by_name() {
     let error = Workspace::new([package(
         cargo("cli"),
-        vec![edge(cargo("core"), DependencyKind::Normal)],
+        vec![edge(
+            cargo("core"),
+            DependencyKind::cargo(CargoKind::Normal),
+        )],
     )])
     .expect_err("an unresolvable edge should not build a workspace");
 
@@ -182,7 +184,10 @@ fn an_edge_across_ecosystems_is_refused() {
         package(cargo("core"), vec![]),
         package(
             npm("cli"),
-            vec![edge(cargo("core"), DependencyKind::Normal)],
+            vec![edge(
+                cargo("core"),
+                DependencyKind::cargo(CargoKind::Normal),
+            )],
         ),
     ])
     .expect_err("a cross-ecosystem edge should be refused");
@@ -208,7 +213,10 @@ fn dependents_does_not_match_across_ecosystems() {
         package(cargo("shared"), vec![]),
         package(
             cargo("cli"),
-            vec![edge(cargo("shared"), DependencyKind::Normal)],
+            vec![edge(
+                cargo("shared"),
+                DependencyKind::cargo(CargoKind::Normal),
+            )],
         ),
     ])
     .expect("workspace should build");
@@ -229,7 +237,10 @@ fn a_development_edge_stays_in_the_graph_and_out_of_the_cascade_set() {
         package(cargo("config"), vec![]),
         package(
             cargo("cli"),
-            vec![edge(cargo("config"), DependencyKind::Development)],
+            vec![edge(
+                cargo("config"),
+                DependencyKind::cargo(CargoKind::Development),
+            )],
         ),
     ])
     .expect("a development edge should build a workspace");
@@ -250,36 +261,14 @@ fn a_development_edge_stays_in_the_graph_and_out_of_the_cascade_set() {
 #[test]
 fn every_kind_lands_on_the_side_adr_0008_puts_it() {
     for kind in [
-        DependencyKind::Normal,
-        DependencyKind::Peer,
-        DependencyKind::Optional,
-        DependencyKind::Build,
+        DependencyKind::cargo(CargoKind::Normal),
+        DependencyKind::Npm(NpmKind::Peer),
+        DependencyKind::Npm(NpmKind::Optional),
+        DependencyKind::cargo(CargoKind::Build),
     ] {
         assert!(kind.is_runtime(), "{kind:?} should cascade");
     }
-    assert!(!DependencyKind::Development.is_runtime());
-}
-
-/// The table `version` writes through. Three of the ten pairings are nothing;
-/// see [`DependencyKind::section`] for why Cargo has no optional section.
-#[test]
-fn every_kind_maps_to_the_section_its_ecosystem_writes() {
-    use DependencyKind::{Build, Development, Normal, Optional, Peer};
-
-    for (ecosystem, kind, section) in [
-        (Ecosystem::Npm, Normal, Some("dependencies")),
-        (Ecosystem::Npm, Peer, Some("peerDependencies")),
-        (Ecosystem::Npm, Optional, Some("optionalDependencies")),
-        (Ecosystem::Npm, Development, Some("devDependencies")),
-        (Ecosystem::Npm, Build, None),
-        (Ecosystem::Cargo, Normal, Some("dependencies")),
-        (Ecosystem::Cargo, Build, Some("build-dependencies")),
-        (Ecosystem::Cargo, Development, Some("dev-dependencies")),
-        (Ecosystem::Cargo, Peer, None),
-        (Ecosystem::Cargo, Optional, None),
-    ] {
-        assert_eq!(kind.section(ecosystem), section, "{ecosystem} {kind:?}");
-    }
+    assert!(!DependencyKind::cargo(CargoKind::Development).is_runtime());
 }
 
 /// A kind its ecosystem has no section for would be written back nowhere.
@@ -289,7 +278,7 @@ fn a_kind_the_ecosystem_has_no_section_for_is_refused() {
         package(cargo("core"), vec![]),
         package(
             cargo("cli"),
-            vec![edge(cargo("core"), DependencyKind::Peer)],
+            vec![edge(cargo("core"), DependencyKind::Npm(NpmKind::Peer))],
         ),
     ])
     .expect_err("a Cargo peer dependency should be refused");
@@ -303,7 +292,7 @@ fn a_kind_the_ecosystem_has_no_section_for_is_refused() {
         WorkspaceError::KindNotInEcosystem {
             dependent: cargo("cli"),
             dependency: cargo("core"),
-            kind: DependencyKind::Peer,
+            kind: DependencyKind::Npm(NpmKind::Peer),
         }
     );
 }
@@ -317,8 +306,8 @@ fn a_package_declared_in_two_sections_yields_one_edge_each() {
         package(
             npm("plugin"),
             vec![
-                edge(npm("host"), DependencyKind::Peer),
-                edge(npm("host"), DependencyKind::Development),
+                edge(npm("host"), DependencyKind::Npm(NpmKind::Peer)),
+                edge(npm("host"), DependencyKind::Npm(NpmKind::Development)),
             ],
         ),
     ])
@@ -326,11 +315,14 @@ fn a_package_declared_in_two_sections_yields_one_edge_each() {
 
     let kinds: Vec<DependencyKind> = workspace
         .dependents(&npm("host"))
-        .map(|(_, dependency)| dependency.kind)
+        .map(|(_, dependency)| dependency.kind.clone())
         .collect();
     assert_eq!(
         kinds,
-        vec![DependencyKind::Peer, DependencyKind::Development]
+        vec![
+            DependencyKind::Npm(NpmKind::Peer),
+            DependencyKind::Npm(NpmKind::Development)
+        ]
     );
     assert_eq!(workspace.runtime_dependents(&npm("host")).count(), 1);
 }
@@ -340,14 +332,17 @@ fn a_package_declared_in_two_sections_yields_one_edge_each() {
 /// the cascade fires.
 #[test]
 fn one_dependency_declared_twice_under_one_key_is_refused() {
-    let mut tighter = edge(cargo("core"), DependencyKind::Normal);
+    let mut tighter = edge(cargo("core"), DependencyKind::cargo(CargoKind::Normal));
     tighter.range = plain_cargo("=1.0.0");
 
     let error = Workspace::new([
         package(cargo("core"), vec![]),
         package(
             cargo("cli"),
-            vec![edge(cargo("core"), DependencyKind::Normal), tighter],
+            vec![
+                edge(cargo("core"), DependencyKind::cargo(CargoKind::Normal)),
+                tighter,
+            ],
         ),
     ])
     .expect_err("two ranges for one entry should be refused");
@@ -371,9 +366,9 @@ fn one_dependency_declared_twice_under_one_key_is_refused() {
 /// broken alias resolver produces.
 #[test]
 fn two_packages_under_one_key_is_refused() {
-    let mut collides = edge(cargo("utils"), DependencyKind::Normal);
+    let mut collides = edge(cargo("utils"), DependencyKind::cargo(CargoKind::Normal));
     collides.declared_as = "shared".to_string();
-    let mut first = edge(cargo("core"), DependencyKind::Normal);
+    let mut first = edge(cargo("core"), DependencyKind::cargo(CargoKind::Normal));
     first.declared_as = "shared".to_string();
 
     let error = Workspace::new([
@@ -400,14 +395,17 @@ fn two_packages_under_one_key_is_refused() {
 /// not refuse it. See `docs/research/cargo-metadata-edge-shapes.md`.
 #[test]
 fn a_renamed_edge_alongside_the_plain_one_is_not_a_duplicate() {
-    let mut renamed = edge(cargo("core"), DependencyKind::Normal);
+    let mut renamed = edge(cargo("core"), DependencyKind::cargo(CargoKind::Normal));
     renamed.declared_as = "core_alias".to_string();
 
     let workspace = Workspace::new([
         package(cargo("core"), vec![]),
         package(
             cargo("cli"),
-            vec![edge(cargo("core"), DependencyKind::Normal), renamed],
+            vec![
+                edge(cargo("core"), DependencyKind::cargo(CargoKind::Normal)),
+                renamed,
+            ],
         ),
     ])
     .expect("a rename beside the plain entry should build a workspace");
@@ -420,10 +418,12 @@ fn a_renamed_edge_alongside_the_plain_one_is_not_a_duplicate() {
 /// every other field. Keying without the target refuses that legal manifest.
 #[test]
 fn one_key_in_two_target_tables_is_not_a_duplicate() {
-    let mut unix = edge(cargo("core"), DependencyKind::Normal);
-    unix.target = Some("cfg(unix)".to_string());
-    let mut windows = edge(cargo("core"), DependencyKind::Normal);
-    windows.target = Some("cfg(windows)".to_string());
+    let targeted = |target: &str| DependencyKind::Cargo {
+        kind: CargoKind::Normal,
+        target: Some(target.to_string()),
+    };
+    let unix = edge(cargo("core"), targeted("cfg(unix)"));
+    let mut windows = edge(cargo("core"), targeted("cfg(windows)"));
     windows.range = plain_cargo("=1.0.0");
 
     let workspace = Workspace::new([
@@ -458,7 +458,7 @@ fn a_range_protocol_the_ecosystem_does_not_have_is_refused() {
         ),
         (catalog_npm(None, "^1.0.0"), RangeProtocol::Catalog, ""),
     ] {
-        let mut dependency = edge(cargo("core"), DependencyKind::Normal);
+        let mut dependency = edge(cargo("core"), DependencyKind::cargo(CargoKind::Normal));
         dependency.range = range;
 
         let error = Workspace::new([
@@ -508,7 +508,7 @@ fn a_range_protocol_the_ecosystem_does_not_have_is_refused() {
         Workspace::new([
             package(npm("core"), vec![]),
             package(npm("cli"), {
-                let mut d = edge(npm("core"), DependencyKind::Normal);
+                let mut d = edge(npm("core"), DependencyKind::Npm(NpmKind::Normal));
                 d.range = range;
                 vec![d]
             }),
@@ -521,14 +521,23 @@ fn a_range_protocol_the_ecosystem_does_not_have_is_refused() {
 /// alone is allowed: Cargo accepts `path = "."` under `[dev-dependencies]`.
 #[test]
 fn a_multi_package_cycle_is_refused_and_a_self_edge_is_not() {
-    for kind in [DependencyKind::Normal, DependencyKind::Development] {
-        Workspace::new([package(cargo("core"), vec![edge(cargo("core"), kind)])])
-            .unwrap_or_else(|e| panic!("a {kind} self-edge should build: {e}"));
+    for kind in [
+        DependencyKind::cargo(CargoKind::Normal),
+        DependencyKind::cargo(CargoKind::Development),
+    ] {
+        Workspace::new([package(
+            cargo("core"),
+            vec![edge(cargo("core"), kind.clone())],
+        )])
+        .unwrap_or_else(|e| panic!("a {kind} self-edge should build: {e}"));
     }
 
-    for kind in [DependencyKind::Normal, DependencyKind::Development] {
+    for kind in [
+        DependencyKind::cargo(CargoKind::Normal),
+        DependencyKind::cargo(CargoKind::Development),
+    ] {
         let error = Workspace::new([
-            package(cargo("a"), vec![edge(cargo("b"), kind)]),
+            package(cargo("a"), vec![edge(cargo("b"), kind.clone())]),
             package(cargo("b"), vec![edge(cargo("a"), kind)]),
         ])
         .expect_err("a two-node cycle should refuse");
@@ -552,7 +561,10 @@ fn a_multi_package_cycle_is_refused_and_a_self_edge_is_not() {
     // Self-edge still appears in runtime_dependents; callers must not loop.
     let workspace = Workspace::new([package(
         cargo("core"),
-        vec![edge(cargo("core"), DependencyKind::Normal)],
+        vec![edge(
+            cargo("core"),
+            DependencyKind::cargo(CargoKind::Normal),
+        )],
     )])
     .expect("workspace should build");
     let reached: Vec<&PackageId> = workspace
@@ -570,14 +582,14 @@ fn a_development_cycle_is_refused_like_a_runtime_one() {
             npm("eslint-plugin-treekeeper"),
             vec![edge(
                 npm("eslint-plugin-node-specifier"),
-                DependencyKind::Development,
+                DependencyKind::Npm(NpmKind::Development),
             )],
         ),
         package(
             npm("eslint-plugin-node-specifier"),
             vec![edge(
                 npm("eslint-plugin-treekeeper"),
-                DependencyKind::Development,
+                DependencyKind::Npm(NpmKind::Development),
             )],
         ),
     ])
@@ -595,11 +607,20 @@ fn a_development_cycle_is_refused_like_a_runtime_one() {
 #[test]
 fn a_three_node_cycle_names_every_package() {
     let error = Workspace::new([
-        package(cargo("a"), vec![edge(cargo("b"), DependencyKind::Normal)]),
-        package(cargo("b"), vec![edge(cargo("c"), DependencyKind::Build)]),
+        package(
+            cargo("a"),
+            vec![edge(cargo("b"), DependencyKind::cargo(CargoKind::Normal))],
+        ),
+        package(
+            cargo("b"),
+            vec![edge(cargo("c"), DependencyKind::cargo(CargoKind::Build))],
+        ),
         package(
             cargo("c"),
-            vec![edge(cargo("a"), DependencyKind::Development)],
+            vec![edge(
+                cargo("a"),
+                DependencyKind::cargo(CargoKind::Development),
+            )],
         ),
     ])
     .expect_err("a three-node mixed-kind cycle should refuse");
@@ -622,11 +643,14 @@ fn an_unknown_dependency_is_reported_before_a_cycle() {
         package(
             cargo("a"),
             vec![
-                edge(cargo("b"), DependencyKind::Normal),
-                edge(cargo("absent"), DependencyKind::Normal),
+                edge(cargo("b"), DependencyKind::cargo(CargoKind::Normal)),
+                edge(cargo("absent"), DependencyKind::cargo(CargoKind::Normal)),
             ],
         ),
-        package(cargo("b"), vec![edge(cargo("a"), DependencyKind::Normal)]),
+        package(
+            cargo("b"),
+            vec![edge(cargo("a"), DependencyKind::cargo(CargoKind::Normal))],
+        ),
     ])
     .expect_err("unknown dependency should win over the a↔b cycle");
 
@@ -642,10 +666,16 @@ fn an_unknown_dependency_is_reported_before_a_cycle() {
 #[test]
 fn a_mixed_kind_two_node_cycle_is_refused() {
     let error = Workspace::new([
-        package(cargo("a"), vec![edge(cargo("b"), DependencyKind::Normal)]),
+        package(
+            cargo("a"),
+            vec![edge(cargo("b"), DependencyKind::cargo(CargoKind::Normal))],
+        ),
         package(
             cargo("b"),
-            vec![edge(cargo("a"), DependencyKind::Development)],
+            vec![edge(
+                cargo("a"),
+                DependencyKind::cargo(CargoKind::Development),
+            )],
         ),
     ])
     .expect_err("runtime↔development between the same pair is still a cycle");
@@ -659,11 +689,14 @@ fn a_self_edge_does_not_hide_a_multi_package_cycle() {
         package(
             cargo("a"),
             vec![
-                edge(cargo("a"), DependencyKind::Development),
-                edge(cargo("b"), DependencyKind::Normal),
+                edge(cargo("a"), DependencyKind::cargo(CargoKind::Development)),
+                edge(cargo("b"), DependencyKind::cargo(CargoKind::Normal)),
             ],
         ),
-        package(cargo("b"), vec![edge(cargo("a"), DependencyKind::Normal)]),
+        package(
+            cargo("b"),
+            vec![edge(cargo("a"), DependencyKind::cargo(CargoKind::Normal))],
+        ),
     ])
     .expect_err("self-edge plus a↔b must still refuse");
 
@@ -680,12 +713,18 @@ fn a_diamond_is_not_a_cycle() {
         package(
             cargo("a"),
             vec![
-                edge(cargo("b"), DependencyKind::Normal),
-                edge(cargo("c"), DependencyKind::Normal),
+                edge(cargo("b"), DependencyKind::cargo(CargoKind::Normal)),
+                edge(cargo("c"), DependencyKind::cargo(CargoKind::Normal)),
             ],
         ),
-        package(cargo("b"), vec![edge(cargo("d"), DependencyKind::Normal)]),
-        package(cargo("c"), vec![edge(cargo("d"), DependencyKind::Normal)]),
+        package(
+            cargo("b"),
+            vec![edge(cargo("d"), DependencyKind::cargo(CargoKind::Normal))],
+        ),
+        package(
+            cargo("c"),
+            vec![edge(cargo("d"), DependencyKind::cargo(CargoKind::Normal))],
+        ),
         package(cargo("d"), vec![]),
     ])
     .expect("a diamond DAG should build");
@@ -703,7 +742,7 @@ fn a_diamond_is_not_a_cycle() {
 #[test]
 fn a_two_fault_edge_reports_the_fault_that_explains_the_other() {
     let keyed = |on: PackageId| {
-        let mut dependency = edge(on, DependencyKind::Normal);
+        let mut dependency = edge(on, DependencyKind::cargo(CargoKind::Normal));
         dependency.declared_as = "shared".to_string();
         dependency
     };
@@ -713,7 +752,7 @@ fn a_two_fault_edge_reports_the_fault_that_explains_the_other() {
     assert!(matches!(
         Workspace::new([package(
             npm("cli"),
-            vec![edge(cargo("core"), DependencyKind::Build)]
+            vec![edge(cargo("core"), DependencyKind::cargo(CargoKind::Build))]
         )]),
         Err(WorkspaceError::CrossEcosystemDependency { .. })
     ));
@@ -722,7 +761,7 @@ fn a_two_fault_edge_reports_the_fault_that_explains_the_other() {
     assert!(matches!(
         Workspace::new([package(
             cargo("cli"),
-            vec![edge(cargo("absent"), DependencyKind::Peer)]
+            vec![edge(cargo("absent"), DependencyKind::Npm(NpmKind::Peer))]
         )]),
         Err(WorkspaceError::KindNotInEcosystem { .. })
     ));
@@ -742,28 +781,33 @@ fn a_two_fault_edge_reports_the_fault_that_explains_the_other() {
 
     // Cross-ecosystem outranks the missing target table, which is the same
     // ordering the section check gets and for the same reason.
-    let mut targeted = edge(cargo("core"), DependencyKind::Normal);
-    targeted.target = Some("cfg(windows)".to_string());
+    let targeted = edge(
+        cargo("core"),
+        DependencyKind::Cargo {
+            kind: CargoKind::Normal,
+            target: Some("cfg(windows)".to_string()),
+        },
+    );
     assert!(matches!(
         Workspace::new([package(npm("cli"), vec![targeted])]),
         Err(WorkspaceError::CrossEcosystemDependency { .. })
     ));
 
-    // No-such-section outranks the range protocol: an edge with no section to
-    // live in is not yet a question about how its range is spelled.
-    let mut sectionless = edge(cargo("core"), DependencyKind::Peer);
-    sectionless.range = DeclaredRange::WorkspaceTracking(Tracking::Caret);
+    // Another ecosystem's kind outranks the range protocol: an edge with no
+    // section to live in is not yet a question about how its range is spelled.
+    let mut wrong_kind = edge(cargo("core"), DependencyKind::Npm(NpmKind::Peer));
+    wrong_kind.range = DeclaredRange::WorkspaceTracking(Tracking::Caret);
     assert!(matches!(
         Workspace::new([
             package(cargo("core"), vec![]),
-            package(cargo("cli"), vec![sectionless]),
+            package(cargo("cli"), vec![wrong_kind]),
         ]),
         Err(WorkspaceError::KindNotInEcosystem { .. })
     ));
 
     // Cross-ecosystem outranks it too — and this ordering also keeps the
     // message honest, since it renders the dependent's ecosystem.
-    let mut crossed = edge(npm("core"), DependencyKind::Normal);
+    let mut crossed = edge(npm("core"), DependencyKind::cargo(CargoKind::Normal));
     crossed.range = DeclaredRange::WorkspaceTracking(Tracking::Caret);
     assert!(matches!(
         Workspace::new([
@@ -773,62 +817,13 @@ fn a_two_fault_edge_reports_the_fault_that_explains_the_other() {
         Err(WorkspaceError::CrossEcosystemDependency { .. })
     ));
 
-    // No-such-section outranks the missing target table: an edge with no
-    // section to live in is not yet a question about which table holds it.
-    let mut sectionless = edge(npm("core"), DependencyKind::Build);
-    sectionless.target = Some("cfg(windows)".to_string());
-    assert!(matches!(
-        Workspace::new([
-            package(npm("core"), vec![]),
-            package(npm("cli"), vec![sectionless]),
-        ]),
-        Err(WorkspaceError::KindNotInEcosystem { .. })
-    ));
-
     // An unusable range protocol outranks unresolvable, on the same reasoning.
-    let mut protocol_on_absent = edge(cargo("absent"), DependencyKind::Normal);
+    let mut protocol_on_absent = edge(cargo("absent"), DependencyKind::cargo(CargoKind::Normal));
     protocol_on_absent.range = DeclaredRange::WorkspaceTracking(Tracking::Caret);
     assert!(matches!(
         Workspace::new([package(cargo("cli"), vec![protocol_on_absent])]),
         Err(WorkspaceError::RangeNotInEcosystem { .. })
     ));
-
-    // And the missing target table outranks unresolvable: an npm edge cannot
-    // carry one whether or not the package it names exists.
-    let mut absent = edge(npm("absent"), DependencyKind::Normal);
-    absent.target = Some("cfg(windows)".to_string());
-    assert!(matches!(
-        Workspace::new([package(npm("cli"), vec![absent])]),
-        Err(WorkspaceError::TargetNotInEcosystem { .. })
-    ));
-}
-
-/// npm has no target tables, so an edge carrying one is a discovery fault —
-/// and it widens the uniqueness key, letting two ranges through for one
-/// `package.json` entry.
-#[test]
-fn an_npm_edge_carrying_a_target_is_refused() {
-    let mut targeted = edge(npm("core"), DependencyKind::Normal);
-    targeted.target = Some("cfg(windows)".to_string());
-
-    let error = Workspace::new([
-        package(npm("core"), vec![]),
-        package(npm("cli"), vec![targeted]),
-    ])
-    .expect_err("an npm target should be refused");
-
-    assert_eq!(
-        error.to_string(),
-        "cli (npm) declares core (npm) under target `cfg(windows)`, which npm has no tables for"
-    );
-    assert_eq!(
-        error,
-        WorkspaceError::TargetNotInEcosystem {
-            dependent: npm("cli"),
-            dependency: npm("core"),
-            target: "cfg(windows)".to_string(),
-        }
-    );
 }
 
 /// The section is derived, so a duplicate outside the default one has to name
@@ -840,8 +835,8 @@ fn a_duplicate_names_the_section_and_target_table_it_fired_in() {
         package(
             npm("cli"),
             vec![
-                edge(npm("core"), DependencyKind::Development),
-                edge(npm("core"), DependencyKind::Development),
+                edge(npm("core"), DependencyKind::Npm(NpmKind::Development)),
+                edge(npm("core"), DependencyKind::Npm(NpmKind::Development)),
             ],
         ),
     ])
@@ -851,8 +846,13 @@ fn a_duplicate_names_the_section_and_target_table_it_fired_in() {
         "cli (npm) declares `core` more than once in devDependencies"
     );
 
-    let mut windows = edge(cargo("core"), DependencyKind::Normal);
-    windows.target = Some("cfg(windows)".to_string());
+    let windows = edge(
+        cargo("core"),
+        DependencyKind::Cargo {
+            kind: CargoKind::Normal,
+            target: Some("cfg(windows)".to_string()),
+        },
+    );
     let in_target = Workspace::new([
         package(cargo("core"), vec![]),
         package(cargo("cli"), vec![windows.clone(), windows]),
@@ -871,11 +871,11 @@ fn a_duplicate_names_the_section_and_target_table_it_fired_in() {
 #[test]
 fn every_kind_renders_its_own_word() {
     for (kind, word) in [
-        (DependencyKind::Normal, "normal"),
-        (DependencyKind::Peer, "peer"),
-        (DependencyKind::Optional, "optional"),
-        (DependencyKind::Build, "build"),
-        (DependencyKind::Development, "development"),
+        (DependencyKind::cargo(CargoKind::Normal), "normal"),
+        (DependencyKind::Npm(NpmKind::Peer), "peer"),
+        (DependencyKind::Npm(NpmKind::Optional), "optional"),
+        (DependencyKind::cargo(CargoKind::Build), "build"),
+        (DependencyKind::cargo(CargoKind::Development), "development"),
     ] {
         assert_eq!(kind.to_string(), word);
     }
@@ -883,7 +883,7 @@ fn every_kind_renders_its_own_word() {
     let cargo_optional = WorkspaceError::KindNotInEcosystem {
         dependent: cargo("cli"),
         dependency: cargo("core"),
-        kind: DependencyKind::Optional,
+        kind: DependencyKind::Npm(NpmKind::Optional),
     }
     .to_string();
     assert!(
@@ -894,7 +894,7 @@ fn every_kind_renders_its_own_word() {
     let npm_optional = WorkspaceError::KindNotInEcosystem {
         dependent: npm("cli"),
         dependency: npm("core"),
-        kind: DependencyKind::Optional,
+        kind: DependencyKind::Npm(NpmKind::Optional),
     }
     .to_string();
     assert!(
@@ -905,7 +905,7 @@ fn every_kind_renders_its_own_word() {
     let npm_build = WorkspaceError::KindNotInEcosystem {
         dependent: npm("cli"),
         dependency: npm("core"),
-        kind: DependencyKind::Build,
+        kind: DependencyKind::cargo(CargoKind::Build),
     }
     .to_string();
     assert_eq!(
@@ -1046,7 +1046,7 @@ fn workspace_and_catalog_admit_through_their_carried_req() {
 
 #[test]
 fn path_linked_on_cargo_builds_a_workspace() {
-    let mut path = edge(cargo("core"), DependencyKind::Normal);
+    let mut path = edge(cargo("core"), DependencyKind::cargo(CargoKind::Normal));
     path.range = DeclaredRange::PathLinked;
     let workspace = Workspace::new([
         package(cargo("core"), vec![]),
@@ -1110,7 +1110,7 @@ fn bare_version_at_declared_range_keeps_ecosystem_meaning() {
 
 #[test]
 fn a_range_shape_the_ecosystem_cannot_express_is_refused() {
-    let mut path_on_npm = edge(npm("core"), DependencyKind::Normal);
+    let mut path_on_npm = edge(npm("core"), DependencyKind::Npm(NpmKind::Normal));
     path_on_npm.range = DeclaredRange::PathLinked;
     assert_eq!(
         Workspace::new([
@@ -1124,7 +1124,7 @@ fn a_range_shape_the_ecosystem_cannot_express_is_refused() {
         }
     );
 
-    let mut npm_bounds_on_cargo = edge(cargo("core"), DependencyKind::Normal);
+    let mut npm_bounds_on_cargo = edge(cargo("core"), DependencyKind::cargo(CargoKind::Normal));
     npm_bounds_on_cargo.range = plain_npm("^1.0.0");
     assert_eq!(
         Workspace::new([
@@ -1138,7 +1138,7 @@ fn a_range_shape_the_ecosystem_cannot_express_is_refused() {
         }
     );
 
-    let mut cargo_bounds_on_npm = edge(npm("core"), DependencyKind::Normal);
+    let mut cargo_bounds_on_npm = edge(npm("core"), DependencyKind::Npm(NpmKind::Normal));
     cargo_bounds_on_npm.range = plain_cargo("^1.0.0");
     assert_eq!(
         Workspace::new([
@@ -1160,7 +1160,7 @@ fn a_range_shape_the_ecosystem_cannot_express_is_refused() {
             bounds: cargo_bounds,
         },
     ] {
-        let mut edge = edge(npm("core"), DependencyKind::Normal);
+        let mut edge = edge(npm("core"), DependencyKind::Npm(NpmKind::Normal));
         edge.range = range;
         assert_eq!(
             Workspace::new([
@@ -1229,4 +1229,77 @@ fn a_package_keeps_the_version_and_resolution_it_was_built_with() {
 fn both_ecosystems_render_their_own_name() {
     assert_eq!(npm("x").to_string(), "x (npm)");
     assert_eq!(cargo("x").to_string(), "x (cargo)");
+}
+
+/// Each kind a manifest can declare, in sort order within its ecosystem: its
+/// section (the `table` in `status --json`), whether it cascades, and the word
+/// `check --explain` prints.
+const DECLARABLE_KINDS: [(Ecosystem, &str, &str, bool); 7] = [
+    (Ecosystem::Npm, "normal", "dependencies", true),
+    (Ecosystem::Npm, "peer", "peerDependencies", true),
+    (Ecosystem::Npm, "optional", "optionalDependencies", true),
+    (Ecosystem::Npm, "development", "devDependencies", false),
+    (Ecosystem::Cargo, "normal", "dependencies", true),
+    (Ecosystem::Cargo, "build", "build-dependencies", true),
+    (Ecosystem::Cargo, "development", "dev-dependencies", false),
+];
+
+/// The section, cascade flag and word the vocabulary gives `kind` in
+/// `ecosystem`, with a value that sorts as the kind does.
+fn kind_facts(ecosystem: Ecosystem, kind: &str) -> (&'static str, bool, String, KindOrder) {
+    let (kind, order) = match (ecosystem, kind) {
+        (Ecosystem::Cargo, "normal") => (CargoKind::Normal, None),
+        (Ecosystem::Cargo, "build") => (CargoKind::Build, None),
+        (Ecosystem::Cargo, "development") => (CargoKind::Development, None),
+        (Ecosystem::Npm, kind) => {
+            let kind = match kind {
+                "normal" => NpmKind::Normal,
+                "peer" => NpmKind::Peer,
+                "optional" => NpmKind::Optional,
+                "development" => NpmKind::Development,
+                other => panic!("npm has no kind named {other}"),
+            };
+            let typed = DependencyKind::Npm(kind);
+            return (
+                typed.section(),
+                typed.is_runtime(),
+                typed.to_string(),
+                (None, Some(kind)),
+            );
+        }
+        (Ecosystem::Cargo, other) => panic!("cargo has no kind named {other}"),
+    };
+    let typed = DependencyKind::cargo(kind);
+    let order: KindOrder = (Some(kind), order);
+    (
+        typed.section(),
+        typed.is_runtime(),
+        typed.to_string(),
+        order,
+    )
+}
+
+/// A kind's place among its ecosystem's kinds.
+type KindOrder = (Option<CargoKind>, Option<NpmKind>);
+
+#[test]
+fn every_declarable_kind_keeps_its_section_cascade_word_and_order() {
+    let mut previous: Option<(Ecosystem, KindOrder)> = None;
+    for (ecosystem, name, section, runtime) in DECLARABLE_KINDS {
+        let (observed_section, observed_runtime, word, kind) = kind_facts(ecosystem, name);
+        assert_eq!(
+            (observed_section, observed_runtime, word.as_str()),
+            (section, runtime, name),
+            "{name} ({ecosystem})"
+        );
+        if let Some((last_ecosystem, last)) = previous {
+            if last_ecosystem == ecosystem {
+                assert!(
+                    last < kind,
+                    "{name} ({ecosystem}) sorts after the kind before it"
+                );
+            }
+        }
+        previous = Some((ecosystem, kind));
+    }
 }

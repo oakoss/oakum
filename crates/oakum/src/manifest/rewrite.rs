@@ -8,7 +8,9 @@
 use semver::Version;
 use toml_edit::{DocumentMut, Item};
 
-use crate::plan::workspace::{DeclaredRange, Dependency, Ecosystem};
+use crate::plan::workspace::{
+    CargoKind, DeclaredRange, Dependency, DependencyKind, Ecosystem, NpmKind,
+};
 
 use super::cargo_dep::{
     dependency_entry, item_workspace_true, workspace_entry, EntryMiss, WorkspaceMiss,
@@ -49,12 +51,17 @@ pub fn rewrite_dependency(
     dep: &Dependency,
     new_version: &Version,
 ) -> Result<Option<String>, RewriteError> {
+    debug_assert_eq!(
+        dep.kind.ecosystem(),
+        ecosystem,
+        "Workspace::new refuses a kind from another ecosystem"
+    );
     let Some(new_range) = dep.range.retargeted_text(new_version) else {
         return Ok(None);
     };
-    match ecosystem {
-        Ecosystem::Cargo => rewrite_cargo(text, dep, &new_range),
-        Ecosystem::Npm => rewrite_npm(text, dep, &new_range),
+    match &dep.kind {
+        DependencyKind::Cargo { .. } => rewrite_cargo(text, dep, &new_range),
+        DependencyKind::Npm(kind) => rewrite_npm(text, dep, *kind, &new_range),
     }
 }
 
@@ -119,19 +126,17 @@ fn rewrite_cargo(
     if !cargo_inherit_home(item).rewrites_member() {
         return Ok(None);
     }
-    set_cargo_version(item, new_range, &cargo_pin_path(dep)?)?;
+    set_cargo_version(item, new_range, &cargo_pin_path(dep))?;
     Ok(Some(emit_toml(&doc, text)))
 }
 
 fn rewrite_npm(
     text: &str,
     dep: &Dependency,
+    kind: NpmKind,
     new_range: &str,
 ) -> Result<Option<String>, RewriteError> {
-    let section = dep
-        .kind
-        .section(Ecosystem::Npm)
-        .ok_or(RewriteError::NoSection)?;
+    let section = kind.section();
     let path = [section, dep.declared_as.as_str()];
     let current = match crate::manifest::json::json_string(text, &path) {
         Ok(value) => value,
@@ -175,16 +180,23 @@ fn cargo_dep_item<'a>(
     doc: &'a mut DocumentMut,
     dep: &Dependency,
 ) -> Result<&'a mut Item, RewriteError> {
-    let path = cargo_pin_path(dep)?;
-    dependency_entry(doc, dep.kind, dep.target.as_deref(), &dep.declared_as).map_err(|miss| {
-        match miss {
-            EntryMiss::KindHasNoSection => RewriteError::NoSection,
-            EntryMiss::TargetTable | EntryMiss::TargetPredicate | EntryMiss::SectionTable => {
-                RewriteError::MissingSection
-            }
-            EntryMiss::Key => RewriteError::MissingKey { path },
+    let path = cargo_pin_path(dep);
+    let (kind, target) = cargo_kind(dep);
+    dependency_entry(doc, kind, target, &dep.declared_as).map_err(|miss| match miss {
+        EntryMiss::TargetTable | EntryMiss::TargetPredicate | EntryMiss::SectionTable => {
+            RewriteError::MissingSection
         }
+        EntryMiss::Key => RewriteError::MissingKey { path },
     })
+}
+
+fn cargo_kind(dep: &Dependency) -> (CargoKind, Option<&str>) {
+    match &dep.kind {
+        DependencyKind::Cargo { kind, target } => (*kind, target.as_deref()),
+        DependencyKind::Npm(_) => {
+            unreachable!("Workspace::new refuses an npm kind on a Cargo package")
+        }
+    }
 }
 
 fn workspace_dep_item<'a>(
@@ -216,15 +228,13 @@ fn version_workspace_true(item: &Item) -> bool {
     item.get("version").is_some_and(item_workspace_true)
 }
 
-fn cargo_pin_path(dep: &Dependency) -> Result<String, RewriteError> {
-    let section = dep
-        .kind
-        .section(Ecosystem::Cargo)
-        .ok_or(RewriteError::NoSection)?;
-    Ok(match dep.target.as_deref() {
+fn cargo_pin_path(dep: &Dependency) -> String {
+    let (kind, target) = cargo_kind(dep);
+    let section = kind.section();
+    match target {
         Some(target) => format!("target/{target}/{section}/{}", dep.declared_as),
         None => format!("{section}/{}", dep.declared_as),
-    })
+    }
 }
 
 fn workspace_pin_path(declared_as: &str) -> String {
@@ -280,7 +290,6 @@ fn same_requirement(existing: &str, new_range: &str) -> bool {
 pub enum RewriteError {
     Toml(toml_edit::TomlError),
     Json(JsonEditError),
-    NoSection,
     MissingSection,
     MissingKey { path: String },
     Inherited { path: String },
@@ -302,7 +311,6 @@ impl core::fmt::Display for RewriteError {
         match self {
             Self::Toml(err) => write!(f, "{err}"),
             Self::Json(err) => write!(f, "{err}"),
-            Self::NoSection => f.write_str("this dependency kind has no section in this ecosystem"),
             Self::MissingSection => f.write_str("manifest is missing the dependency section"),
             Self::MissingKey { path } => write!(f, "dependency `{path}` is missing"),
             Self::Inherited { path } => {
@@ -321,8 +329,7 @@ impl std::error::Error for RewriteError {
         match self {
             Self::Toml(err) => Some(err),
             Self::Json(err) => Some(err),
-            Self::NoSection
-            | Self::MissingSection
+            Self::MissingSection
             | Self::MissingKey { .. }
             | Self::Inherited { .. }
             | Self::NotString { .. } => None,
@@ -336,7 +343,8 @@ mod tests {
 
     use crate::plan::bounds::Bounds;
     use crate::plan::workspace::{
-        DeclaredRange, Dependency, DependencyKind, Ecosystem, PackageId, Tracking,
+        CargoKind, DeclaredRange, Dependency, DependencyKind, Ecosystem, NpmKind, PackageId,
+        Tracking,
     };
 
     use super::{
@@ -344,12 +352,18 @@ mod tests {
         rewrite_workspace_dependency, CargoInheritHome,
     };
 
+    fn unix_normal() -> DependencyKind {
+        DependencyKind::Cargo {
+            kind: CargoKind::Normal,
+            target: Some("cfg(unix)".into()),
+        }
+    }
+
     fn cargo_dep(kind: DependencyKind, name: &str, range: &str) -> Dependency {
         Dependency {
             on: PackageId::new(Ecosystem::Cargo, name),
             kind,
             declared_as: name.to_owned(),
-            target: None,
             range: DeclaredRange::Plain(Bounds::from_cargo_text(range).expect("range")),
         }
     }
@@ -359,7 +373,6 @@ mod tests {
             on: PackageId::new(Ecosystem::Npm, name),
             kind,
             declared_as: name.to_owned(),
-            target: None,
             range,
         }
     }
@@ -374,7 +387,7 @@ mod tests {
         let out = rewrite_dependency(
             Ecosystem::Cargo,
             src,
-            &cargo_dep(DependencyKind::Normal, "core", "^0.1.0"),
+            &cargo_dep(DependencyKind::cargo(CargoKind::Normal), "core", "^0.1.0"),
             &v("0.2.0"),
         )
         .expect("rewrite")
@@ -391,7 +404,7 @@ mod tests {
             let out = rewrite_dependency(
                 Ecosystem::Cargo,
                 src,
-                &cargo_dep(DependencyKind::Normal, "core", "< 2.0.0"),
+                &cargo_dep(DependencyKind::cargo(CargoKind::Normal), "core", "< 2.0.0"),
                 &v("1.1.0"),
             )
             .expect("rewrite");
@@ -402,8 +415,7 @@ mod tests {
     #[test]
     fn cargo_target_table_is_rewritten() {
         let src = "[target.'cfg(unix)'.dependencies]\ncore = \"^0.1.0\"\n";
-        let mut dep = cargo_dep(DependencyKind::Normal, "core", "^0.1.0");
-        dep.target = Some("cfg(unix)".into());
+        let dep = cargo_dep(unix_normal(), "core", "^0.1.0");
         let out = rewrite_dependency(Ecosystem::Cargo, src, &dep, &v("0.2.0"))
             .expect("rewrite")
             .expect("changed");
@@ -419,7 +431,11 @@ mod tests {
         let out = rewrite_dependency(
             Ecosystem::Cargo,
             src,
-            &cargo_dep(DependencyKind::Development, "core", "^0.1.0"),
+            &cargo_dep(
+                DependencyKind::cargo(CargoKind::Development),
+                "core",
+                "^0.1.0",
+            ),
             &v("0.2.0"),
         )
         .expect("rewrite")
@@ -433,7 +449,11 @@ mod tests {
         let out = rewrite_dependency(
             Ecosystem::Cargo,
             src,
-            &cargo_dep(DependencyKind::Development, "core", "^0.1.0"),
+            &cargo_dep(
+                DependencyKind::cargo(CargoKind::Development),
+                "core",
+                "^0.1.0",
+            ),
             &v("0.2.0"),
         )
         .expect("rewrite")
@@ -447,7 +467,7 @@ mod tests {
         let out = rewrite_dependency(
             Ecosystem::Cargo,
             src,
-            &cargo_dep(DependencyKind::Build, "core", "^0.1.0"),
+            &cargo_dep(DependencyKind::cargo(CargoKind::Build), "core", "^0.1.0"),
             &v("0.2.0"),
         )
         .expect("rewrite")
@@ -461,7 +481,7 @@ mod tests {
         let out = rewrite_dependency(
             Ecosystem::Cargo,
             src,
-            &cargo_dep(DependencyKind::Normal, "core", "^0.1.0"),
+            &cargo_dep(DependencyKind::cargo(CargoKind::Normal), "core", "^0.1.0"),
             &v("0.2.0"),
         )
         .expect("rewrite")
@@ -591,7 +611,7 @@ mod tests {
     fn cargo_inherit_home_names_workspace_member_and_both() {
         let inherit = cargo_dependency_home(
             "[dependencies]\ncore = { workspace = true }\n",
-            &cargo_dep(DependencyKind::Normal, "core", "^0.1.0"),
+            &cargo_dep(DependencyKind::cargo(CargoKind::Normal), "core", "^0.1.0"),
         )
         .expect("parse");
         assert_eq!(inherit, CargoInheritHome::WorkspaceTable);
@@ -600,7 +620,7 @@ mod tests {
 
         let pin = cargo_dependency_home(
             "[dependencies]\ncore = \"^0.1.0\"\n",
-            &cargo_dep(DependencyKind::Normal, "core", "^0.1.0"),
+            &cargo_dep(DependencyKind::cargo(CargoKind::Normal), "core", "^0.1.0"),
         )
         .expect("parse");
         assert_eq!(pin, CargoInheritHome::MemberKey);
@@ -609,7 +629,7 @@ mod tests {
 
         let both = cargo_dependency_home(
             "[dependencies]\ncore = { workspace = true, version = \"^0.1.0\" }\n",
-            &cargo_dep(DependencyKind::Normal, "core", "^0.1.0"),
+            &cargo_dep(DependencyKind::cargo(CargoKind::Normal), "core", "^0.1.0"),
         )
         .expect("parse");
         assert_eq!(both, CargoInheritHome::Both);
@@ -623,7 +643,7 @@ mod tests {
         let out = rewrite_dependency(
             Ecosystem::Cargo,
             src,
-            &cargo_dep(DependencyKind::Normal, "core", "^0.1.0"),
+            &cargo_dep(DependencyKind::cargo(CargoKind::Normal), "core", "^0.1.0"),
             &v("0.2.0"),
         )
         .expect("rewrite");
@@ -636,7 +656,7 @@ mod tests {
         let out = rewrite_dependency(
             Ecosystem::Cargo,
             src,
-            &cargo_dep(DependencyKind::Normal, "core", "^0.1.0"),
+            &cargo_dep(DependencyKind::cargo(CargoKind::Normal), "core", "^0.1.0"),
             &v("0.2.0"),
         )
         .expect("rewrite")
@@ -651,7 +671,7 @@ mod tests {
     fn npm_catalog_protocol_is_left_alone() {
         let src = "{\n  \"dependencies\": {\n    \"core\": \"catalog:\"\n  }\n}\n";
         let dep = npm_dep(
-            DependencyKind::Normal,
+            DependencyKind::Npm(NpmKind::Normal),
             "core",
             DeclaredRange::Catalog {
                 name: None,
@@ -671,7 +691,7 @@ mod tests {
         ] {
             let src = format!("{{\n  \"dependencies\": {{\n    \"core\": \"{spec}\"\n  }}\n}}\n");
             let dep = npm_dep(
-                DependencyKind::Normal,
+                DependencyKind::Npm(NpmKind::Normal),
                 "core",
                 DeclaredRange::WorkspaceTracking(tracking),
             );
@@ -684,7 +704,7 @@ mod tests {
     fn npm_dev_edge_is_rewritten() {
         let src = "{\n  \"devDependencies\": {\n    \"core\": \"^0.1.0\"\n  }\n}\n";
         let dep = npm_dep(
-            DependencyKind::Development,
+            DependencyKind::Npm(NpmKind::Development),
             "core",
             DeclaredRange::Plain(Bounds::from_npm_text("^0.1.3").expect("npm")),
         );
@@ -701,7 +721,7 @@ mod tests {
     fn npm_peer_edge_is_rewritten() {
         let src = "{\n  \"peerDependencies\": {\n    \"core\": \"^0.1.0\"\n  }\n}\n";
         let dep = npm_dep(
-            DependencyKind::Peer,
+            DependencyKind::Npm(NpmKind::Peer),
             "core",
             DeclaredRange::Plain(Bounds::from_npm_text("^0.1.0").expect("npm")),
         );
@@ -718,7 +738,7 @@ mod tests {
     fn npm_optional_edge_is_rewritten() {
         let src = "{\n  \"optionalDependencies\": {\n    \"core\": \"^0.1.0\"\n  }\n}\n";
         let dep = npm_dep(
-            DependencyKind::Optional,
+            DependencyKind::Npm(NpmKind::Optional),
             "core",
             DeclaredRange::Plain(Bounds::from_npm_text("^0.1.0").expect("npm")),
         );
@@ -735,7 +755,7 @@ mod tests {
     fn npm_workspace_prefix_survives() {
         let src = "{\n  \"dependencies\": {\n    \"core\": \"workspace:^0.1.3\"\n  }\n}\n";
         let dep = npm_dep(
-            DependencyKind::Normal,
+            DependencyKind::Npm(NpmKind::Normal),
             "core",
             DeclaredRange::Workspace(Bounds::from_npm_text("^0.1.3").expect("npm")),
         );
@@ -752,7 +772,7 @@ mod tests {
     fn npm_alias_keeps_protocol_and_target() {
         let src = "{\n  \"dependencies\": {\n    \"core-alias\": \"npm:core@^1.2.3\"\n  }\n}\n";
         let mut dep = npm_dep(
-            DependencyKind::Normal,
+            DependencyKind::Npm(NpmKind::Normal),
             "core",
             DeclaredRange::Plain(Bounds::from_npm_text("^1.2.3").expect("npm")),
         );
@@ -772,7 +792,7 @@ mod tests {
         let err = rewrite_dependency(
             Ecosystem::Cargo,
             src,
-            &cargo_dep(DependencyKind::Normal, "core", "^0.1.0"),
+            &cargo_dep(DependencyKind::cargo(CargoKind::Normal), "core", "^0.1.0"),
             &v("0.2.0"),
         )
         .expect_err("kind");
@@ -786,7 +806,7 @@ mod tests {
     fn npm_number_is_not_a_string() {
         let src = "{\n  \"dependencies\": {\n    \"core\": 1\n  }\n}\n";
         let dep = npm_dep(
-            DependencyKind::Normal,
+            DependencyKind::Npm(NpmKind::Normal),
             "core",
             DeclaredRange::Plain(Bounds::from_npm_text("^0.1.0").expect("npm")),
         );
@@ -807,7 +827,7 @@ mod tests {
         let err = rewrite_dependency(
             Ecosystem::Cargo,
             src,
-            &cargo_dep(DependencyKind::Normal, "core", "^0.1.0"),
+            &cargo_dep(DependencyKind::cargo(CargoKind::Normal), "core", "^0.1.0"),
             &v("0.2.0"),
         )
         .expect_err("path-only");
@@ -824,7 +844,7 @@ mod tests {
         let err = rewrite_dependency(
             Ecosystem::Cargo,
             src,
-            &cargo_dep(DependencyKind::Normal, "core", "^0.1.0"),
+            &cargo_dep(DependencyKind::cargo(CargoKind::Normal), "core", "^0.1.0"),
             &v("0.2.0"),
         )
         .expect_err("missing");
@@ -838,8 +858,7 @@ mod tests {
     #[test]
     fn cargo_target_missing_key_is_an_error() {
         let src = "[target.'cfg(unix)'.dependencies]\nother = \"^0.1.0\"\n";
-        let mut dep = cargo_dep(DependencyKind::Normal, "core", "^0.1.0");
-        dep.target = Some("cfg(unix)".into());
+        let dep = cargo_dep(unix_normal(), "core", "^0.1.0");
         let err =
             rewrite_dependency(Ecosystem::Cargo, src, &dep, &v("0.2.0")).expect_err("missing");
         assert!(matches!(
@@ -858,7 +877,7 @@ mod tests {
         let out = rewrite_dependency(
             Ecosystem::Cargo,
             src,
-            &cargo_dep(DependencyKind::Normal, "core", "^0.1.0"),
+            &cargo_dep(DependencyKind::cargo(CargoKind::Normal), "core", "^0.1.0"),
             &v("0.2.0"),
         )
         .expect("rewrite");
@@ -869,7 +888,7 @@ mod tests {
     fn npm_missing_key_is_an_error() {
         let src = "{\n  \"dependencies\": {\n    \"other\": \"^0.1.0\"\n  }\n}\n";
         let dep = npm_dep(
-            DependencyKind::Normal,
+            DependencyKind::Npm(NpmKind::Normal),
             "core",
             DeclaredRange::Plain(Bounds::from_npm_text("^0.1.0").expect("npm")),
         );
@@ -885,7 +904,7 @@ mod tests {
     fn npm_missing_section_is_an_error() {
         let src = "{\n  \"name\": \"app\"\n}\n";
         let dep = npm_dep(
-            DependencyKind::Normal,
+            DependencyKind::Npm(NpmKind::Normal),
             "core",
             DeclaredRange::Plain(Bounds::from_npm_text("^0.1.0").expect("npm")),
         );
@@ -897,7 +916,7 @@ mod tests {
     fn npm_same_key_protocol_is_kept() {
         let src = "{\n  \"dependencies\": {\n    \"core\": \"npm:core@^1.2.3\"\n  }\n}\n";
         let dep = npm_dep(
-            DependencyKind::Normal,
+            DependencyKind::Npm(NpmKind::Normal),
             "core",
             DeclaredRange::Plain(Bounds::from_npm_text("^1.2.3").expect("npm")),
         );
@@ -914,7 +933,7 @@ mod tests {
     fn npm_same_key_workspace_name_is_kept() {
         let src = "{\n  \"dependencies\": {\n    \"core\": \"workspace:core@^1.2.3\"\n  }\n}\n";
         let dep = npm_dep(
-            DependencyKind::Normal,
+            DependencyKind::Npm(NpmKind::Normal),
             "core",
             DeclaredRange::Workspace(Bounds::from_npm_text("^1.2.3").expect("npm")),
         );
@@ -932,7 +951,7 @@ mod tests {
         let src =
             "{\n  \"dependencies\": {\n    \"core-alias\": \"workspace:core@^1.2.3\"\n  }\n}\n";
         let mut dep = npm_dep(
-            DependencyKind::Normal,
+            DependencyKind::Npm(NpmKind::Normal),
             "core",
             DeclaredRange::Workspace(Bounds::from_npm_text("^1.2.3").expect("npm")),
         );
@@ -951,17 +970,17 @@ mod tests {
         let src = "{\n  \"dependencies\": {\n    \"core\": \"^0.1.0\",\n    \"lib\": \"^0.1.0\",\n    \"other\": \"^0.1.0\"\n  }\n}\n";
         let deps = [
             npm_dep(
-                DependencyKind::Normal,
+                DependencyKind::Npm(NpmKind::Normal),
                 "core",
                 DeclaredRange::Plain(Bounds::from_npm_text("^0.1.0").expect("npm")),
             ),
             npm_dep(
-                DependencyKind::Normal,
+                DependencyKind::Npm(NpmKind::Normal),
                 "lib",
                 DeclaredRange::Plain(Bounds::from_npm_text("^0.1.0").expect("npm")),
             ),
             npm_dep(
-                DependencyKind::Normal,
+                DependencyKind::Npm(NpmKind::Normal),
                 "other",
                 DeclaredRange::Plain(Bounds::from_npm_text("^0.1.0").expect("npm")),
             ),

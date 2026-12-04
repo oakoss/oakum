@@ -203,8 +203,8 @@ mod tests {
 
     use cap_std::fs::Dir;
     use oakum::plan::{
-        Bounds, DeclaredRange, Dependency, DependencyKind, Ecosystem, Package, PackageId,
-        ResolvesDependenciesAt, Workspace,
+        Bounds, CargoKind, DeclaredRange, Dependency, DependencyKind, Ecosystem, NpmKind, Package,
+        PackageId, ResolvesDependenciesAt, Workspace,
     };
     use semver::Version;
 
@@ -280,9 +280,8 @@ mod tests {
                     "crates/app",
                     vec![Dependency {
                         on: cargo("core"),
-                        kind: DependencyKind::Normal,
+                        kind: DependencyKind::cargo(CargoKind::Normal),
                         declared_as: "core".into(),
-                        target: None,
                         range: DeclaredRange::Plain(
                             Bounds::from_cargo_text("^0.1.0").expect("range"),
                         ),
@@ -375,9 +374,8 @@ mod tests {
                     "crates/app",
                     vec![Dependency {
                         on: cargo("core"),
-                        kind: DependencyKind::Normal,
+                        kind: DependencyKind::cargo(CargoKind::Normal),
                         declared_as: "core".into(),
-                        target: None,
                         range: DeclaredRange::Plain(
                             Bounds::from_cargo_text("^0.1.0").expect("range"),
                         ),
@@ -426,9 +424,8 @@ mod tests {
                 "crates/app",
                 vec![Dependency {
                     on: cargo("core"),
-                    kind: DependencyKind::Normal,
+                    kind: DependencyKind::cargo(CargoKind::Normal),
                     declared_as: "core".into(),
-                    target: None,
                     range: DeclaredRange::Plain(Bounds::from_cargo_text("^0.1.0").expect("range")),
                 }],
             ),
@@ -481,9 +478,8 @@ mod tests {
                     "rust/crates/app",
                     vec![Dependency {
                         on: cargo("core"),
-                        kind: DependencyKind::Normal,
+                        kind: DependencyKind::cargo(CargoKind::Normal),
                         declared_as: "core".into(),
-                        target: None,
                         range: DeclaredRange::Plain(
                             Bounds::from_cargo_text("^0.1.0").expect("range"),
                         ),
@@ -535,9 +531,8 @@ mod tests {
                     "packages/app",
                     vec![Dependency {
                         on: npm("core"),
-                        kind: DependencyKind::Normal,
+                        kind: DependencyKind::Npm(NpmKind::Normal),
                         declared_as: "core".into(),
-                        target: None,
                         range: DeclaredRange::Catalog {
                             name: None,
                             bounds: Bounds::from_npm_text("^0.1.0").expect("range"),
@@ -587,9 +582,8 @@ mod tests {
                     "js/packages/app",
                     vec![Dependency {
                         on: npm("core"),
-                        kind: DependencyKind::Normal,
+                        kind: DependencyKind::Npm(NpmKind::Normal),
                         declared_as: "core".into(),
-                        target: None,
                         range: DeclaredRange::Catalog {
                             name: None,
                             bounds: Bounds::from_npm_text("^0.1.0").expect("range"),
@@ -632,9 +626,8 @@ mod tests {
                     "",
                     vec![Dependency {
                         on: npm("core"),
-                        kind: DependencyKind::Normal,
+                        kind: DependencyKind::Npm(NpmKind::Normal),
                         declared_as: "core".into(),
-                        target: None,
                         range: DeclaredRange::Catalog {
                             name: Some("pinned".into()),
                             bounds: Bounds::from_npm_text("1.0.0").expect("range"),
@@ -664,9 +657,8 @@ mod tests {
     fn cargo_core_dep() -> Dependency {
         Dependency {
             on: cargo("core"),
-            kind: DependencyKind::Normal,
+            kind: DependencyKind::cargo(CargoKind::Normal),
             declared_as: "core".into(),
-            target: None,
             range: DeclaredRange::Plain(Bounds::from_cargo_text("^0.1.0").expect("range")),
         }
     }
@@ -674,9 +666,8 @@ mod tests {
     fn npm_catalog_dep() -> Dependency {
         Dependency {
             on: npm("core"),
-            kind: DependencyKind::Normal,
+            kind: DependencyKind::Npm(NpmKind::Normal),
             declared_as: "core".into(),
-            target: None,
             range: DeclaredRange::Catalog {
                 name: None,
                 bounds: Bounds::from_npm_text("^0.1.0").expect("range"),
@@ -1264,7 +1255,7 @@ mod tests {
         .unwrap();
 
         let mut dep = cargo_core_dep();
-        dep.kind = DependencyKind::Development;
+        dep.kind = DependencyKind::cargo(CargoKind::Development);
         let workspace = workspace_with(
             [
                 pkg(cargo("core"), "crates/core", vec![]),
@@ -1382,9 +1373,8 @@ mod tests {
                     "",
                     vec![Dependency {
                         on: npm("core"),
-                        kind: DependencyKind::Normal,
+                        kind: DependencyKind::Npm(NpmKind::Normal),
                         declared_as: "core".into(),
-                        target: None,
                         range: DeclaredRange::Catalog {
                             name: Some("pinned".into()),
                             bounds: Bounds::from_npm_text("1.0.0").expect("range"),

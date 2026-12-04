@@ -7,11 +7,11 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use super::workspace::{DependencyKind, ExternalDependency};
+use super::workspace::{CargoKind, ExternalDependency};
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct EntryKey {
-    kind: DependencyKind,
+    kind: CargoKind,
     target: Option<String>,
     declared_as: String,
 }
@@ -110,7 +110,7 @@ pub fn declaration_changes(
     diff_entries(
         &index(base),
         &index(head),
-        |key| key.kind == DependencyKind::Development,
+        |key| key.kind == CargoKind::Development,
         same_declaration,
         |before, after| {
             before.name == after.name && before.declaration.optional == after.declaration.optional
@@ -177,7 +177,7 @@ mod tests {
 
     const CRATES_IO: &str = "registry+https://github.com/rust-lang/crates.io-index";
 
-    fn dep(declared_as: &str, kind: DependencyKind, req: &str) -> ExternalDependency {
+    fn dep(declared_as: &str, kind: CargoKind, req: &str) -> ExternalDependency {
         ExternalDependency {
             name: declared_as.to_owned(),
             declared_as: declared_as.to_owned(),
@@ -190,7 +190,7 @@ mod tests {
     }
 
     fn rusqlite(req: &str) -> ExternalDependency {
-        dep("rusqlite", DependencyKind::Normal, req)
+        dep("rusqlite", CargoKind::Normal, req)
     }
 
     fn changes(base: &[ExternalDependency], head: &[ExternalDependency]) -> DeclarationChanges {
@@ -251,7 +251,7 @@ mod tests {
 
     #[test]
     fn any_development_change_is_development_only() {
-        let insta = |req: &str| dep("insta", DependencyKind::Development, req);
+        let insta = |req: &str| dep("insta", CargoKind::Development, req);
         for (base, head) in [
             (Vec::from([insta("^1.40")]), Vec::from([insta("^1.41")])),
             (Vec::new(), Vec::from([insta("^1.40")])),
@@ -270,8 +270,8 @@ mod tests {
     #[test]
     fn a_name_moving_from_dev_to_runtime_needs_intent() {
         let got = changes(
-            &[dep("insta", DependencyKind::Development, "^1")],
-            &[dep("insta", DependencyKind::Normal, "^1")],
+            &[dep("insta", CargoKind::Development, "^1")],
+            &[dep("insta", CargoKind::Normal, "^1")],
         );
         assert!(got.needs_intent && got.development, "{got:?}");
     }
@@ -279,19 +279,13 @@ mod tests {
     #[test]
     fn the_same_key_under_another_target_is_another_entry() {
         let windows = |req: &str| {
-            let mut d = dep("winapi", DependencyKind::Normal, req);
+            let mut d = dep("winapi", CargoKind::Normal, req);
             d.declaration.target = Some(String::from("cfg(windows)"));
             d
         };
         let got = changes(
-            &[
-                windows("^0.3"),
-                dep("winapi", DependencyKind::Normal, "^0.3"),
-            ],
-            &[
-                windows("^0.4"),
-                dep("winapi", DependencyKind::Normal, "^0.3"),
-            ],
+            &[windows("^0.3"), dep("winapi", CargoKind::Normal, "^0.3")],
+            &[windows("^0.4"), dep("winapi", CargoKind::Normal, "^0.3")],
         );
         assert_eq!(got.moved.len(), 1, "{got:?}");
         assert_eq!(
@@ -302,7 +296,7 @@ mod tests {
 
     #[test]
     fn an_entry_naming_a_member_is_not_read() {
-        let core = |req: &str| dep("core", DependencyKind::Normal, req);
+        let core = |req: &str| dep("core", CargoKind::Normal, req);
         assert_eq!(
             changes(&[core("^1")], &[core("^2")]),
             DeclarationChanges::default()
@@ -338,7 +332,7 @@ mod tests {
                 path: Some(dir.to_owned()),
                 ..Declaration::default()
             },
-            ..dep("vendored", DependencyKind::Normal, "*")
+            ..dep("vendored", CargoKind::Normal, "*")
         };
         assert_eq!(changes(&[at("vendor/a")], &[at("vendor/b")]).moved.len(), 1);
     }

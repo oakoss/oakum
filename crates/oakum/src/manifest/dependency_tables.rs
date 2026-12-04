@@ -9,7 +9,7 @@ use toml::{Table, Value as Toml};
 use super::catalog_file::{catalog_target, CatalogFile, CatalogTarget};
 use super::npm_spec::split_name_version;
 use crate::plan::dependency_update::diff_entries;
-use crate::plan::{DeclarationChanges, DependencyKind, Ecosystem, Outside};
+use crate::plan::{DeclarationChanges, Ecosystem, NpmKind, Outside};
 
 const CARGO_TABLES: [&str; 5] = [
     "dependencies",
@@ -182,7 +182,7 @@ pub struct NpmSide<'a> {
 /// Both ranges resolved through the catalog.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NpmMoved {
-    pub kind: DependencyKind,
+    pub kind: NpmKind,
     pub declared_as: String,
     pub before: String,
     pub after: String,
@@ -215,7 +215,7 @@ pub fn npm_declaration_changes(
                 .map(|(key, entry)| (key.clone(), entry.clone()))
                 .collect()
         };
-    let development = |(kind, _): &EntryKey| *kind == DependencyKind::Development;
+    let development = |(kind, _): &EntryKey| *kind == NpmKind::Development;
     let mut changes = diff_entries(
         &split(&base, false),
         &split(&head, false),
@@ -242,7 +242,7 @@ pub fn npm_declaration_changes(
     Ok(changes)
 }
 
-type EntryKey = (DependencyKind, String);
+type EntryKey = (NpmKind, String);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct NpmEntry {
@@ -304,10 +304,10 @@ fn npm_entries(
     normal.retain(|dep, _| !optional.contains_key(dep));
     let mut entries = BTreeMap::new();
     for (kind, specs) in [
-        (DependencyKind::Normal, normal),
-        (DependencyKind::Optional, optional),
-        (DependencyKind::Peer, table("peerDependencies")?),
-        (DependencyKind::Development, table("devDependencies")?),
+        (NpmKind::Normal, normal),
+        (NpmKind::Optional, optional),
+        (NpmKind::Peer, table("peerDependencies")?),
+        (NpmKind::Development, table("devDependencies")?),
     ] {
         for (dep, spec) in specs {
             let spec = spec.trim();
@@ -641,7 +641,7 @@ winapi = "0.3"
             got,
             DeclarationChanges::<NpmMoved> {
                 moved: vec![NpmMoved {
-                    kind: DependencyKind::Normal,
+                    kind: NpmKind::Normal,
                     declared_as: String::from("react"),
                     before: String::from("^18.2.0"),
                     after: String::from("^19.0.0"),
