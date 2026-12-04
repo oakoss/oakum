@@ -157,7 +157,7 @@ pub(super) const CONSUME_CLAIM: &str = "left by an `oakum version` that did not 
 /// Consume leftovers in `.changeset/` mean a `version` did not finish, and
 /// planning again could apply its bump files a second time. Write leftovers
 /// are `check`'s to report.
-pub(super) fn refuse_interrupted_consume(dir: &Dir) -> Result<(), Box<dyn std::error::Error>> {
+pub(super) fn refuse_interrupted_consume(dir: &Dir) -> Result<(), CliError> {
     let left: Vec<String> = stray_staging_files(dir, CHANGESET_DIR)?
         .into_iter()
         .filter(|path| is_consume_leftover(file_name(path)))
@@ -178,7 +178,7 @@ pub(super) fn refuse_interrupted_consume(dir: &Dir) -> Result<(), Box<dyn std::e
     if let Some(rest) = left.len().checked_sub(LEFT_SHOWN).filter(|rest| *rest > 0) {
         let _ = write!(message, "\n  … {rest} more");
     }
-    Err(Box::new(CliError::new(message)))
+    Err(CliError::new(message))
 }
 
 /// A kill mid-consume can leave thousands; the advice must stay on screen.

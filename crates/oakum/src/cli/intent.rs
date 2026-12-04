@@ -36,15 +36,16 @@ pub(super) struct PlanIntentArgs {
 }
 
 /// Hidden until `status`/`check` land; ADR-0029 plan intent for integration tests.
-pub(super) fn run(args: &PlanIntentArgs) -> Result<(), Box<dyn std::error::Error>> {
+pub(super) fn run(args: &PlanIntentArgs) -> Result<(), CliError> {
     let repo = repository::discover()?;
     let config = load_config(&repo)?;
     let workspace = discover_validated(&repo, &config)?;
     let git = Git::at_repository(&repo)?;
     let files = load_plan_bump_files(&git, &repo, &workspace, &config, args.from.as_deref())?;
     let report: Vec<PlanIntentReportFile> = files.iter().map(PlanIntentReportFile::from).collect();
-    deliver_out(&serde_json::to_string_pretty(&report)?)
-        .map_err(|err| CliError::undelivered("report", &err))?;
+    let report =
+        serde_json::to_string_pretty(&report).map_err(|err| CliError::new(err.to_string()))?;
+    deliver_out(&report).map_err(|err| CliError::undelivered("report", &err))?;
     Ok(())
 }
 
@@ -467,18 +468,15 @@ fn ranges_since(
     Ok((CommitRanges::new(bases), awaiting_tag))
 }
 
-fn load_change_files(
-    repo: &Repository,
-    workspace: &Workspace,
-) -> Result<Vec<BumpFile>, Box<dyn std::error::Error>> {
+fn load_change_files(repo: &Repository, workspace: &Workspace) -> Result<Vec<BumpFile>, CliError> {
     let dir = repo.dir();
     match dir.symlink_metadata(".changeset") {
         Ok(_) => {}
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(err) => {
-            return Err(Box::new(CliError::new(format!(
+            return Err(CliError::new(format!(
                 "failed to inspect `.changeset`: {err}"
-            ))));
+            )));
         }
     }
     let changeset = resolve_capability_path(dir, repo.path(), Path::new(".changeset"))?;
@@ -509,23 +507,23 @@ fn load_change_files(
             Ok(meta) if meta.is_file() => {}
             Ok(_) => continue,
             Err(err) if err.kind() == io::ErrorKind::NotFound => {
-                return Err(Box::new(CliError::new(format!(
+                return Err(CliError::new(format!(
                     "failed to read `{}`: file disappeared",
                     repo_path_display(&relative)
-                ))));
+                )));
             }
             Err(err) => {
-                return Err(Box::new(CliError::new(format!(
+                return Err(CliError::new(format!(
                     "failed to inspect `{}`: {err}",
                     repo_path_display(&relative)
-                ))));
+                )));
             }
         }
         let Some(body) = read_text(dir, &relative)? else {
-            return Err(Box::new(CliError::new(format!(
+            return Err(CliError::new(format!(
                 "failed to read `{}`: file disappeared",
                 repo_path_display(&relative)
-            ))));
+            )));
         };
         pairs.push((String::from(name), body));
     }

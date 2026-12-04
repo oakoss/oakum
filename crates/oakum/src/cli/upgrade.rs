@@ -16,12 +16,12 @@ use super::repository;
 use super::CliError;
 use super::{say_err, say_out};
 
-pub(super) fn run() -> Result<(), Box<dyn std::error::Error>> {
+pub(super) fn run() -> Result<(), CliError> {
     let repo = repository::discover()?;
     let Some(source) = read_config_source(&repo)? else {
-        return Err(Box::new(CliError::new(
+        return Err(CliError::new(
             "nothing to upgrade: `.changeset/_config.toml` does not exist (`oakum init` creates it)",
-        )));
+        ));
     };
     // A missing pin lets upgrade run, but the run must not read as checked against one.
     if let Some(owed) = install_pin::gate(&repo, PinPolicy::Upgrade)? {

@@ -213,33 +213,28 @@ where
 {
     let cli = Cli::parse_from(args);
     match cli.command {
-        Commands::Add(args) => add::run(args).map_err(CliError::from_boxed),
+        Commands::Add(args) => add::run(args),
         Commands::Check(args) => preconditions::run(&args),
         Commands::TagDrift => preconditions::run_tags_only(),
-        Commands::Generate(args) => generate::run(&args).map_err(CliError::from_boxed),
-        Commands::Init(args) => init::run(&args).map_err(CliError::from_boxed),
-        Commands::Workflow(args) => workflow::run(&args).map_err(CliError::from_boxed),
-        Commands::Migrate(args) => migrate::run(&args).map_err(CliError::from_boxed),
-        Commands::PlanIntent(args) => intent::run(&args).map_err(CliError::from_boxed),
+        Commands::Generate(args) => generate::run(&args),
+        Commands::Init(args) => init::run(&args),
+        Commands::Workflow(args) => workflow::run(&args),
+        Commands::Migrate(args) => migrate::run(&args),
+        Commands::PlanIntent(args) => intent::run(&args),
         Commands::DetectReleaseTools => detect_tools::run(),
-        Commands::Status(args) => status::run(&args).map_err(CliError::from_boxed),
+        Commands::Status(args) => status::run(&args),
         Commands::ReachableTags => tags::run(),
-        Commands::Upgrade => upgrade::run().map_err(CliError::from_boxed),
-        Commands::Version(args) => version::run(&args).map_err(CliError::from_boxed),
+        Commands::Upgrade => upgrade::run(),
+        Commands::Version(args) => version::run(&args),
         Commands::Release(args) => release::run(&args),
         Commands::Ci(args) => ci::run(&args),
     }
 }
 
-pub(super) fn binary_version() -> Result<semver::Version, Box<dyn std::error::Error>> {
+pub(super) fn binary_version() -> Result<semver::Version, CliError> {
     env!("CARGO_PKG_VERSION")
         .parse::<semver::Version>()
-        .map_err(|err| {
-            Box::new(CliError::new(format!(
-                "this binary reports a non-semver version: {err}"
-            )))
-            .into()
-        })
+        .map_err(|err| CliError::new(format!("this binary reports a non-semver version: {err}")))
 }
 
 /// The one implementation lives in the library, which builds the same sentence
@@ -421,6 +416,12 @@ impl std::error::Error for CliError {}
 impl From<Box<dyn std::error::Error>> for CliError {
     fn from(err: Box<dyn std::error::Error>) -> Self {
         Self::from_boxed(err)
+    }
+}
+
+impl From<std::io::Error> for CliError {
+    fn from(err: std::io::Error) -> Self {
+        Self::new(err.to_string())
     }
 }
 

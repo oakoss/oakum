@@ -38,7 +38,7 @@ impl Repository {
 
 /// Git children call this at spawn so a replacement after `Git::at_repository`
 /// cannot split git I/O onto a different tree.
-pub(super) fn confirm_ambient(dir: &Dir, path: &Path) -> Result<(), Box<dyn std::error::Error>> {
+pub(super) fn confirm_ambient(dir: &Dir, path: &Path) -> Result<(), CliError> {
     let held = dir.dir_metadata().map_err(|err| {
         CliError::new(format!(
             "failed to inspect the repository capability: {err}"
@@ -51,10 +51,10 @@ pub(super) fn confirm_ambient(dir: &Dir, path: &Path) -> Result<(), Box<dyn std:
         ))
     })?;
     if !same_identity(&held, &ambient) {
-        return Err(Box::new(CliError::new(format!(
+        return Err(CliError::new(format!(
             "repository root is no longer the directory originally opened ({})",
             path.display()
-        ))));
+        )));
     }
     Ok(())
 }

@@ -130,7 +130,7 @@ impl LoadedConfig {
         repo: &Repository,
         inner: OakumConfig,
         text: &str,
-    ) -> Result<Self, Box<dyn std::error::Error>> {
+    ) -> Result<Self, CliError> {
         contain_template_sources(repo, &inner)?;
         warn_deprecated_keys(&inner);
         Ok(Self {
@@ -247,7 +247,7 @@ fn note_config_read() {
 }
 
 /// Missing `.changeset/_config.toml` → both intent mechanisms on.
-pub(super) fn load_config(repo: &Repository) -> Result<LoadedConfig, Box<dyn std::error::Error>> {
+pub(super) fn load_config(repo: &Repository) -> Result<LoadedConfig, CliError> {
     #[cfg(debug_assertions)]
     note_config_read();
     let Some(mut file) = open_config(repo.dir(), repo.path())? else {
@@ -294,7 +294,7 @@ pub(super) fn require_config(config: &LoadedConfig) -> Result<(), CliError> {
 pub(super) fn contain_template_sources(
     repo: &Repository,
     inner: &OakumConfig,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), CliError> {
     for (key, source) in inner.template_sources() {
         super::template::load_template_body(repo.dir(), repo.path(), source)
             .map_err(|err| config_error(format!("{key}: {err}")))?;
@@ -302,7 +302,7 @@ pub(super) fn contain_template_sources(
     Ok(())
 }
 
-fn open_config(dir: &Dir, repo_path: &Path) -> Result<Option<File>, Box<dyn std::error::Error>> {
+fn open_config(dir: &Dir, repo_path: &Path) -> Result<Option<File>, CliError> {
     open_config_before_open(dir, repo_path, || {})
 }
 
@@ -332,9 +332,7 @@ impl ConfigSource {
     }
 }
 
-pub(super) fn read_config_source(
-    repo: &Repository,
-) -> Result<Option<ConfigSource>, Box<dyn std::error::Error>> {
+pub(super) fn read_config_source(repo: &Repository) -> Result<Option<ConfigSource>, CliError> {
     let dir = repo.dir();
     let repo_path = repo.path();
     let Some(mut file) = open_config(dir, repo_path)? else {
@@ -360,10 +358,10 @@ pub(super) fn resolve_sibling_write_target(
     repo: &Repository,
     changeset_path: &Path,
     file_name: &str,
-) -> Result<PathBuf, Box<dyn std::error::Error>> {
+) -> Result<PathBuf, CliError> {
     let literal = changeset_path.join(file_name);
     match repo.dir().symlink_metadata(&literal) {
-        Ok(_) => resolve_capability_path(repo.dir(), repo.path(), &literal),
+        Ok(_) => Ok(resolve_capability_path(repo.dir(), repo.path(), &literal)?),
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(literal),
         Err(err) => Err(config_error(format!(
             "failed to inspect `.changeset/{file_name}` within the repository: {err}"
@@ -375,7 +373,7 @@ fn open_config_before_open(
     dir: &Dir,
     repo_path: &Path,
     before_open: impl FnOnce(),
-) -> Result<Option<File>, Box<dyn std::error::Error>> {
+) -> Result<Option<File>, CliError> {
     let changeset_link = Path::new(".changeset");
     match dir.symlink_metadata(changeset_link) {
         Ok(_) => {}
@@ -430,8 +428,8 @@ fn open_config_before_open(
     Ok(Some(file))
 }
 
-fn config_error(message: impl Into<String>) -> Box<dyn std::error::Error> {
-    Box::new(CliError::new(message))
+fn config_error(message: impl Into<String>) -> CliError {
+    CliError::new(message)
 }
 
 #[cfg(test)]

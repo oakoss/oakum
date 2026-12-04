@@ -486,16 +486,11 @@ pub(super) fn carried_private_packages(configs: &[SourceConfig]) -> PrivatePacka
         .fold(PrivatePackages::default(), PrivatePackages::union)
 }
 
-fn parse_source_config(
-    file: &'static str,
-    body: &str,
-) -> Result<SourceConfig, Box<dyn std::error::Error>> {
+fn parse_source_config(file: &'static str, body: &str) -> Result<SourceConfig, CliError> {
     let value: serde_json::Value = serde_json::from_str(body)
         .map_err(|err| CliError::new(format!("`{file}` is not valid JSON: {err}")))?;
     let Some(object) = value.as_object() else {
-        return Err(Box::new(CliError::new(format!(
-            "`{file}` is not a JSON object"
-        ))));
+        return Err(CliError::new(format!("`{file}` is not a JSON object")));
     };
     let private_packages = object
         .get(PRIVATE_PACKAGES)
@@ -527,7 +522,7 @@ fn parse_source_config(
 fn parse_private_packages(
     file: &'static str,
     value: &serde_json::Value,
-) -> Result<PrivatePackages, Box<dyn std::error::Error>> {
+) -> Result<PrivatePackages, CliError> {
     // Changesets accepts a bare boolean here and expands it to both axes; its
     // schema is `object | boolean` and its normalizer reads a missing value as
     // false.
@@ -538,9 +533,9 @@ fn parse_private_packages(
         });
     }
     let Some(object) = value.as_object() else {
-        return Err(Box::new(CliError::new(format!(
+        return Err(CliError::new(format!(
             "`{PRIVATE_PACKAGES}` in `{file}` is neither an object nor a boolean"
-        ))));
+        )));
     };
     Ok(PrivatePackages {
         version: axis(file, object, "version")?,
@@ -552,16 +547,16 @@ fn axis(
     file: &'static str,
     object: &serde_json::Map<String, serde_json::Value>,
     name: &str,
-) -> Result<bool, Box<dyn std::error::Error>> {
+) -> Result<bool, CliError> {
     // A missing key is the source tool's own default; an explicit `null` is a
     // value that is not a boolean, and migrating it as `false` would turn a
     // malformed setting into a silent opt-out.
     match object.get(name) {
         None => Ok(false),
         Some(serde_json::Value::Bool(on)) => Ok(*on),
-        Some(other) => Err(Box::new(CliError::new(format!(
+        Some(other) => Err(CliError::new(format!(
             "`{PRIVATE_PACKAGES}.{name}` in `{file}` is `{other}`, not a boolean"
-        )))),
+        ))),
     }
 }
 
