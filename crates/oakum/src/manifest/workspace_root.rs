@@ -851,11 +851,13 @@ mod tests {
     use semver::{Version, VersionReq};
 
     use super::*;
-    use crate::plan::{DeclaredRange, Dependency, DependencyKind, Package, ResolvesDependenciesAt};
+    use crate::plan::{
+        CargoKind, DeclaredRange, Dependency, DependencyKind, Package, ResolvesDependenciesAt,
+    };
 
     const CRATES_IO: &str = "registry+https://github.com/rust-lang/crates.io-index";
 
-    fn external(name: &str, kind: DependencyKind, inherited: bool) -> ExternalDependency {
+    fn external(name: &str, kind: CargoKind, inherited: bool) -> ExternalDependency {
         ExternalDependency {
             name: name.to_owned(),
             declared_as: name.to_owned(),
@@ -883,14 +885,14 @@ mod tests {
             package("cli"),
             package("store")
                 .with_external_dependencies(vec![
-                    external("rusqlite", DependencyKind::Normal, true),
-                    external("tempfile", DependencyKind::Development, true),
-                    external("log", DependencyKind::Normal, false),
+                    external("rusqlite", CargoKind::Normal, true),
+                    external("tempfile", CargoKind::Development, true),
+                    external("log", CargoKind::Normal, false),
                     ExternalDependency {
                         source: Some(String::from(
                             "git+https://example.invalid/g.git?branch=main",
                         )),
-                        ..external("gitdep", DependencyKind::Build, false)
+                        ..external("gitdep", CargoKind::Build, false)
                     },
                 ])
                 .with_inherited_fields(BTreeSet::from([String::from("edition")]))
@@ -1289,7 +1291,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
         };
         let helper = ExternalDependency {
             source: None,
-            ..external("helper", DependencyKind::Normal, false)
+            ..external("helper", CargoKind::Normal, false)
         };
         let workspace = Workspace::new([Package::new(
             PackageId::new(Ecosystem::Cargo, "cli"),
@@ -1359,11 +1361,11 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
             member("cli").with_external_dependencies(vec![ExternalDependency {
                 source: None,
                 req: VersionReq::parse("0.2").expect("req"),
-                ..external("helper", DependencyKind::Normal, false)
+                ..external("helper", CargoKind::Normal, false)
             }]),
             member("helper").with_external_dependencies(vec![ExternalDependency {
                 req: VersionReq::parse("0.3").expect("req"),
-                ..external("log", DependencyKind::Normal, false)
+                ..external("log", CargoKind::Normal, false)
             }]),
         ])
         .expect("workspace")
@@ -1495,11 +1497,11 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
                 package.clone().with_external_dependencies(vec![
                     ExternalDependency {
                         source: None,
-                        ..external("helper", DependencyKind::Normal, false)
+                        ..external("helper", CargoKind::Normal, false)
                     },
                     ExternalDependency {
                         source: None,
-                        ..external("wrap", DependencyKind::Normal, false)
+                        ..external("wrap", CargoKind::Normal, false)
                     },
                 ])
             } else {
@@ -1647,7 +1649,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
         };
         let workspace = store_declaring(vec![ExternalDependency {
             req: VersionReq::parse("0.31").expect("req"),
-            ..external("rusqlite", DependencyKind::Normal, true)
+            ..external("rusqlite", CargoKind::Normal, true)
         }]);
         let changes = lock_changes_in(&workspace, &lock("aaaa"), &lock("bbbb"));
         assert_eq!(reasons(&changes, &store()), ["Cargo.lock: rusqlite"]);
@@ -1664,10 +1666,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
     /// `app` declares `helper = "0.1"` from a registry, `[patch]`ed to the
     /// member `helper` with no graph edge, as from a named registry; `helper`
     /// declares `log` and `wrap` as `helper_kind`.
-    fn patched_helper_workspace(
-        app_also: Vec<Dependency>,
-        helper_kind: DependencyKind,
-    ) -> Workspace {
+    fn patched_helper_workspace(app_also: Vec<Dependency>, helper_kind: CargoKind) -> Workspace {
         let member = |id: PackageId, dependencies: Vec<Dependency>| {
             Package::new(
                 id,
@@ -1680,7 +1679,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
         Workspace::new([
             member(app(), app_also).with_external_dependencies(vec![ExternalDependency {
                 req: VersionReq::parse("0.1").expect("req"),
-                ..external("helper", DependencyKind::Normal, false)
+                ..external("helper", CargoKind::Normal, false)
             }]),
             member(helper(), Vec::new()).with_external_dependencies(vec![
                 external("log", helper_kind, false),
@@ -1705,7 +1704,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
     #[test]
     fn a_member_patched_in_for_a_registry_declaration_carries_a_lock_change_on() {
         let changes = lock_changes_in(
-            &patched_helper_workspace(Vec::new(), DependencyKind::Normal),
+            &patched_helper_workspace(Vec::new(), CargoKind::Normal),
             &patched_helper_lock("0.4.34"),
             &patched_helper_lock("0.4.35"),
         );
@@ -1738,14 +1737,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
             .with_external_dependencies(external)
         };
         let workspace = Workspace::new([
-            member(
-                app(),
-                vec![external("wrapper", DependencyKind::Normal, false)],
-            ),
-            member(
-                helper(),
-                vec![external("log", DependencyKind::Normal, false)],
-            ),
+            member(app(), vec![external("wrapper", CargoKind::Normal, false)]),
+            member(helper(), vec![external("log", CargoKind::Normal, false)]),
         ])
         .expect("workspace");
         let changes = lock_changes_in(&workspace, &lock("0.4.34"), &lock("0.4.35"));
@@ -1767,7 +1760,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
             )
         };
         let changes = lock_changes_in(
-            &patched_helper_workspace(Vec::new(), DependencyKind::Normal),
+            &patched_helper_workspace(Vec::new(), CargoKind::Normal),
             &lock("0.4.34"),
             &lock("0.4.35"),
         );
@@ -1790,7 +1783,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
             )
         };
         let changes = lock_changes_in(
-            &patched_helper_workspace(Vec::new(), DependencyKind::Normal),
+            &patched_helper_workspace(Vec::new(), CargoKind::Normal),
             &lock("0.3.9"),
             &lock("0.4.21"),
         );
@@ -1801,7 +1794,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
     #[test]
     fn a_patched_member_that_ships_nothing_carries_nothing_on() {
         let changes = lock_changes_in(
-            &patched_helper_workspace(Vec::new(), DependencyKind::Development),
+            &patched_helper_workspace(Vec::new(), CargoKind::Development),
             &patched_helper_lock("0.4.34"),
             &patched_helper_lock("0.4.35"),
         );
@@ -1836,15 +1829,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
             member(
                 app(),
                 Vec::new(),
-                vec![external("middle", DependencyKind::Normal, false)],
+                vec![external("middle", CargoKind::Normal, false)],
             ),
             member(
                 middle.clone(),
                 vec![Dependency {
                     on: helper(),
-                    kind: DependencyKind::Normal,
+                    kind: DependencyKind::cargo(CargoKind::Normal),
                     declared_as: String::from("helper"),
-                    target: None,
                     range: DeclaredRange::PathLinked,
                 }],
                 Vec::new(),
@@ -1852,7 +1844,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
             member(
                 helper(),
                 Vec::new(),
-                vec![external("log", DependencyKind::Normal, false)],
+                vec![external("log", CargoKind::Normal, false)],
             ),
         ])
         .expect("workspace");
@@ -1867,13 +1859,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
     fn a_member_on_a_path_edge_is_not_reached_through_the_lock_too() {
         let path_edge = Dependency {
             on: helper(),
-            kind: DependencyKind::Normal,
+            kind: DependencyKind::cargo(CargoKind::Normal),
             declared_as: String::from("helper-path"),
-            target: None,
             range: DeclaredRange::PathLinked,
         };
         let changes = lock_changes_in(
-            &patched_helper_workspace(vec![path_edge], DependencyKind::Normal),
+            &patched_helper_workspace(vec![path_edge], CargoKind::Normal),
             &patched_helper_lock("0.4.34"),
             &patched_helper_lock("0.4.35"),
         );
@@ -1895,11 +1886,11 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
             )
         };
         let workspace = store_declaring(vec![
-            external("rand", DependencyKind::Normal, false),
+            external("rand", CargoKind::Normal, false),
             ExternalDependency {
                 declared_as: String::from("rand-git"),
                 source: Some(GIT.to_owned()),
-                ..external("rand", DependencyKind::Development, false)
+                ..external("rand", CargoKind::Development, false)
             },
         ]);
         let changes = lock_changes_in(&workspace, &lock("0.8.5", "aaaa"), &lock("0.8.5", "bbbb"));
@@ -1924,12 +1915,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
         let workspace = store_declaring(vec![
             ExternalDependency {
                 req: VersionReq::parse("0.8").expect("req"),
-                ..external("rand", DependencyKind::Normal, false)
+                ..external("rand", CargoKind::Normal, false)
             },
             ExternalDependency {
                 declared_as: String::from("rand09"),
                 req: VersionReq::parse("0.9").expect("req"),
-                ..external("rand", DependencyKind::Development, false)
+                ..external("rand", CargoKind::Development, false)
             },
         ]);
         let changes = lock_changes_in(&workspace, &lock("0.8.5", "0.9.1"), &lock("0.8.5", "0.9.2"));
@@ -1955,13 +1946,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
         let workspace = store_declaring(vec![
             ExternalDependency {
                 source: Some(String::from("git+https://example.invalid/rand.git")),
-                ..external("rand", DependencyKind::Normal, false)
+                ..external("rand", CargoKind::Normal, false)
             },
             ExternalDependency {
                 declared_as: String::from("rand09"),
                 source: None,
                 req: VersionReq::parse("0.9").expect("req"),
-                ..external("rand", DependencyKind::Development, false)
+                ..external("rand", CargoKind::Development, false)
             },
         ]);
         let changes = lock_changes_in(&workspace, &lock("0.4.34"), &lock("0.4.35"));
@@ -1985,12 +1976,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
         let workspace = store_declaring(vec![
             ExternalDependency {
                 req: VersionReq::parse("0.8").expect("req"),
-                ..external("rand", DependencyKind::Normal, false)
+                ..external("rand", CargoKind::Normal, false)
             },
             ExternalDependency {
                 declared_as: String::from("rand09"),
                 req: VersionReq::parse("0.9").expect("req"),
-                ..external("rand", DependencyKind::Development, false)
+                ..external("rand", CargoKind::Development, false)
             },
         ]);
         let changes = lock_changes_in(&workspace, &lock("0.4.34"), &lock("0.4.35"));
@@ -2013,11 +2004,11 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
         let alias = |req: &str| ExternalDependency {
             declared_as: String::from("rand_alias"),
             req: VersionReq::parse(req).expect("req"),
-            ..external("rand", DependencyKind::Development, true)
+            ..external("rand", CargoKind::Development, true)
         };
         let runtime = ExternalDependency {
             req: VersionReq::parse("0.8").expect("req"),
-            ..external("rand", DependencyKind::Normal, false)
+            ..external("rand", CargoKind::Normal, false)
         };
         let workspace = store_declaring(vec![runtime.clone(), alias("0.10")]);
         let at_base = store_at_base(&workspace, vec![runtime, alias("0.9")]);

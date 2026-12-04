@@ -5,7 +5,9 @@
 use semver::Version;
 
 use crate::plan::bounds::Bounds;
-use crate::plan::workspace::{DeclaredRange, Dependency, DependencyKind, Ecosystem, PackageId};
+use crate::plan::workspace::{
+    CargoKind, DeclaredRange, Dependency, DependencyKind, Ecosystem, NpmKind, PackageId,
+};
 
 use super::cargo_lock::{retarget_cargo_lock, CargoLockBump};
 use super::catalog::rewrite_catalog_yaml;
@@ -45,9 +47,8 @@ const PNPM_CATALOG_DEFAULT_CRLF: &str = include_str!("fixtures/pnpm-catalog-defa
 fn cargo_dep(name: &str, range: &str) -> Dependency {
     Dependency {
         on: PackageId::new(Ecosystem::Cargo, name),
-        kind: DependencyKind::Normal,
+        kind: DependencyKind::cargo(CargoKind::Normal),
         declared_as: name.to_owned(),
-        target: None,
         range: DeclaredRange::Plain(Bounds::from_cargo_text(range).expect("range")),
     }
 }
@@ -55,9 +56,8 @@ fn cargo_dep(name: &str, range: &str) -> Dependency {
 fn npm_dep(name: &str, range: &str) -> Dependency {
     Dependency {
         on: PackageId::new(Ecosystem::Npm, name),
-        kind: DependencyKind::Normal,
+        kind: DependencyKind::Npm(NpmKind::Normal),
         declared_as: name.to_owned(),
-        target: None,
         range: DeclaredRange::Plain(Bounds::from_npm_text(range).expect("range")),
     }
 }

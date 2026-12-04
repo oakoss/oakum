@@ -17,8 +17,9 @@ use crate::manifest::{
     workspace_entry_declares_version, EntryMiss, MemberVersion, WorkspaceMiss,
 };
 use crate::plan::{
-    Bounds, BuildResolution, Declaration, DeclaredRange, Dependency, DependencyKind, Ecosystem,
-    ExternalDependency, Package, PackageId, PathCrate, ResolvesDependenciesAt, Workspace,
+    Bounds, BuildResolution, CargoKind, Declaration, DeclaredRange, Dependency, DependencyKind,
+    Ecosystem, ExternalDependency, Package, PackageId, PathCrate, ResolvesDependenciesAt,
+    Workspace,
 };
 
 /// Discover the Cargo workspace visible from `manifest_dir`.
@@ -440,7 +441,7 @@ fn map_package(
         let declared_as = declared_as(dep);
         // A kind cargo adds later must not fail a discovery that succeeds
         // today; it counts as Normal.
-        let kind = dependency_kind(package, dep).unwrap_or(DependencyKind::Normal);
+        let kind = dependency_kind(package, dep).unwrap_or(CargoKind::Normal);
         // An entry the manifest walk cannot find counts as inherited, so a
         // root change reaches it rather than passing it over.
         let inherited = dependency_entry(&mut manifest, kind, dep.target.as_deref(), &declared_as)
@@ -593,9 +594,11 @@ fn map_dependency(
 
     Ok(Dependency {
         on: PackageId::new(Ecosystem::Cargo, dep.name.clone()),
-        kind,
+        kind: DependencyKind::Cargo {
+            kind,
+            target: dep.target.clone(),
+        },
         declared_as,
-        target: dep.target.clone(),
         range,
     })
 }
@@ -603,11 +606,11 @@ fn map_dependency(
 fn dependency_kind(
     dependent: &MetaPackage,
     dep: &MetaDependency,
-) -> Result<DependencyKind, DiscoverError> {
+) -> Result<CargoKind, DiscoverError> {
     match dep.kind.as_deref() {
-        None => Ok(DependencyKind::Normal),
-        Some("dev") => Ok(DependencyKind::Development),
-        Some("build") => Ok(DependencyKind::Build),
+        None => Ok(CargoKind::Normal),
+        Some("dev") => Ok(CargoKind::Development),
+        Some("build") => Ok(CargoKind::Build),
         Some(other) => Err(DiscoverError::UnknownDependencyKind {
             package: dependent.name.clone(),
             dependency: dep.name.clone(),
@@ -624,7 +627,7 @@ fn declared_range(
     dependent: &MetaPackage,
     dep: &MetaDependency,
     declared_as: &str,
-    kind: DependencyKind,
+    kind: CargoKind,
     workspace_root: &Path,
 ) -> Result<DeclaredRange, DiscoverError> {
     // An authored `version = "*"` and none at all (a path, or a `[patch]`ed
@@ -659,24 +662,19 @@ fn dependency_declares_version(
     manifest_path: &Path,
     workspace_root: &Path,
     declared_as: &str,
-    kind: DependencyKind,
+    kind: CargoKind,
     target: Option<&str>,
     package_name: &str,
     dependency_name: &str,
 ) -> Result<bool, DiscoverError> {
     let mut doc = read_manifest(manifest_path)?;
-    let section = kind.section(Ecosystem::Cargo).unwrap_or_default();
+    let section = kind.section();
     let predicate = target.unwrap_or_default();
     let toml_error = |message: String| DiscoverError::Toml {
         path: manifest_path.to_path_buf(),
         message,
     };
     let entry = dependency_entry(&mut doc, kind, target, declared_as).map_err(|miss| match miss {
-        EntryMiss::KindHasNoSection => DiscoverError::UnknownDependencyKind {
-            package: package_name.to_owned(),
-            dependency: dependency_name.to_owned(),
-            kind: format!("{kind}"),
-        },
         EntryMiss::TargetTable => toml_error(format!(
             "{package_name}: metadata listed target {predicate:?} for {declared_as}, but manifest has no [target]"
         )),
@@ -1078,7 +1076,7 @@ mod tests {
         let normal = cli
             .dependencies()
             .iter()
-            .find(|d| d.on.name == "core" && d.kind == DependencyKind::Normal)
+            .find(|d| d.on.name == "core" && d.kind == DependencyKind::cargo(CargoKind::Normal))
             .expect("normal");
         assert!(matches!(normal.range, DeclaredRange::Plain(_)));
         let tool = workspace
@@ -1087,7 +1085,7 @@ mod tests {
         let dev = tool
             .dependencies()
             .iter()
-            .find(|d| d.kind == DependencyKind::Development)
+            .find(|d| d.kind == DependencyKind::cargo(CargoKind::Development))
             .expect("dev");
         assert_eq!(dev.on.name, "core");
     }
@@ -1121,12 +1119,7 @@ mod tests {
         assert!(!patch_applies("crates-io", None));
     }
 
-    fn external(
-        name: &str,
-        declared_as: &str,
-        kind: DependencyKind,
-        req: &str,
-    ) -> ExternalDependency {
+    fn external(name: &str, declared_as: &str, kind: CargoKind, req: &str) -> ExternalDependency {
         ExternalDependency {
             name: name.to_owned(),
             declared_as: declared_as.to_owned(),
@@ -1165,12 +1158,12 @@ mod tests {
                         optional: true,
                         ..Declaration::default()
                     },
-                    ..external("anyhow", "anyhow", DependencyKind::Normal, "^1")
+                    ..external("anyhow", "anyhow", CargoKind::Normal, "^1")
                 },
-                external("cc", "cc", DependencyKind::Build, "^1"),
+                external("cc", "cc", CargoKind::Build, "^1"),
                 ExternalDependency {
                     source: Some(String::from("git+https://example.invalid/foo.git")),
-                    ..external("foo", "gitdep", DependencyKind::Normal, "*")
+                    ..external("foo", "gitdep", CargoKind::Normal, "*")
                 },
                 ExternalDependency {
                     source: None,
@@ -1179,28 +1172,23 @@ mod tests {
                         path: Some(String::from("helper")),
                         ..Declaration::default()
                     },
-                    ..external("helper", "helper", DependencyKind::Normal, "*")
+                    ..external("helper", "helper", CargoKind::Normal, "*")
                 },
-                inherited(external(
-                    "serde",
-                    "serde",
-                    DependencyKind::Development,
-                    "^1"
-                )),
+                inherited(external("serde", "serde", CargoKind::Development, "^1")),
                 ExternalDependency {
                     declaration: Declaration {
                         features: BTreeSet::from([String::from("std")]),
                         default_features: false,
                         ..Declaration::default()
                     },
-                    ..external("serde_json", "json", DependencyKind::Normal, "^1")
+                    ..external("serde_json", "json", CargoKind::Normal, "^1")
                 },
                 ExternalDependency {
                     declaration: Declaration {
                         target: Some(String::from("cfg(windows)")),
                         ..Declaration::default()
                     },
-                    ..external("winapi", "winapi", DependencyKind::Normal, "^0.3")
+                    ..external("winapi", "winapi", CargoKind::Normal, "^0.3")
                 },
             ]
         );
@@ -1212,12 +1200,7 @@ mod tests {
                     features: BTreeSet::from([String::from("bundled")]),
                     ..Declaration::default()
                 },
-                ..inherited(external(
-                    "rusqlite",
-                    "rusqlite",
-                    DependencyKind::Normal,
-                    "^0.31"
-                ))
+                ..inherited(external("rusqlite", "rusqlite", CargoKind::Normal, "^0.31"))
             }]
         );
         let fields = |name: &str| {
@@ -1258,7 +1241,7 @@ mod tests {
             .iter()
             .find(|dep| dep.name == "cc")
             .expect("cc");
-        assert_eq!(cc.kind, DependencyKind::Normal);
+        assert_eq!(cc.kind, CargoKind::Normal);
     }
 
     #[test]

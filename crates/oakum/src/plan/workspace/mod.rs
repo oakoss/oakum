@@ -57,13 +57,6 @@ impl Ecosystem {
             Self::Cargo => false,
         }
     }
-
-    const fn has_target_tables(self) -> bool {
-        match self {
-            Self::Npm => false,
-            Self::Cargo => true,
-        }
-    }
 }
 
 impl fmt::Display for Ecosystem {
@@ -105,48 +98,135 @@ impl fmt::Display for PackageId {
     }
 }
 
-/// The manifest section an edge was declared in, kept rather than reduced to
-/// whether it cascades.
+/// A section of `Cargo.toml` a dependency can be declared under.
 ///
-/// ADR-0008 decides which kinds are eligible, but the section survives into the
-/// plan because `version` rewrites a range in the section it came from.
+/// Cargo's optional dependencies are `optional = true` entries in
+/// `[dependencies]` rather than a section of their own, so they are `Normal`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum DependencyKind {
+pub enum CargoKind {
     Normal,
-    Peer,
-    Optional,
     Build,
     Development,
 }
 
-impl DependencyKind {
-    /// The manifest section this kind is declared under, or `None` where the
-    /// ecosystem has no such section — `Peer` and `Optional` are npm shapes,
-    /// `Build` is a Cargo one.
-    ///
-    /// Cargo's optional dependencies are `optional = true` entries in
-    /// `[dependencies]` rather than a section of their own, so a Cargo optional
-    /// dependency is [`DependencyKind::Normal`].
+impl CargoKind {
     #[must_use]
-    pub const fn section(self, ecosystem: Ecosystem) -> Option<&'static str> {
-        match (ecosystem, self) {
-            (Ecosystem::Npm | Ecosystem::Cargo, Self::Normal) => Some("dependencies"),
-            (Ecosystem::Npm, Self::Peer) => Some("peerDependencies"),
-            (Ecosystem::Npm, Self::Optional) => Some("optionalDependencies"),
-            (Ecosystem::Npm, Self::Development) => Some("devDependencies"),
-            (Ecosystem::Cargo, Self::Build) => Some("build-dependencies"),
-            (Ecosystem::Cargo, Self::Development) => Some("dev-dependencies"),
-            (Ecosystem::Npm, Self::Build) | (Ecosystem::Cargo, Self::Peer | Self::Optional) => None,
+    pub const fn section(self) -> &'static str {
+        match self {
+            Self::Normal => "dependencies",
+            Self::Build => "build-dependencies",
+            Self::Development => "dev-dependencies",
         }
     }
 
-    /// Whether releasing the dependency can change what the dependent ships.
-    ///
     /// `Build` is the three-way line in Cargo that no surveyed tool draws: a
     /// build script cannot see `[dependencies]` and needs `[build-dependencies]`
     /// to do its work, so a change there can change the compiled output.
     /// release-please merges all three kinds; knope does not handle
     /// `build-dependencies` at all (ADR-0008).
+    #[must_use]
+    pub const fn is_runtime(self) -> bool {
+        !matches!(self, Self::Development)
+    }
+}
+
+impl fmt::Display for CargoKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Normal => "normal",
+            Self::Build => "build",
+            Self::Development => "development",
+        })
+    }
+}
+
+/// A section of `package.json` a dependency can be declared under.
+///
+/// Variant order is the order npm entries sort in where they are keyed by kind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum NpmKind {
+    Normal,
+    Peer,
+    Optional,
+    Development,
+}
+
+impl NpmKind {
+    #[must_use]
+    pub const fn section(self) -> &'static str {
+        match self {
+            Self::Normal => "dependencies",
+            Self::Peer => "peerDependencies",
+            Self::Optional => "optionalDependencies",
+            Self::Development => "devDependencies",
+        }
+    }
+
+    #[must_use]
+    pub const fn is_runtime(self) -> bool {
+        !matches!(self, Self::Development)
+    }
+}
+
+impl fmt::Display for NpmKind {
+    /// Callers phrase around these rather than prefixing an article:
+    /// `optional` is the one that would need "an".
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Normal => "normal",
+            Self::Peer => "peer",
+            Self::Optional => "optional",
+            Self::Development => "development",
+        })
+    }
+}
+
+/// The manifest section an edge was declared in, kept rather than reduced to
+/// whether it cascades.
+///
+/// ADR-0008 decides which kinds are eligible, but the section survives into the
+/// plan because `version` rewrites a range in the section it came from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DependencyKind {
+    Cargo {
+        kind: CargoKind,
+        /// Cargo's target predicate, as `cargo metadata` reports it —
+        /// `cfg(windows)` for a `[target.'cfg(windows)'.dependencies]` entry,
+        /// `None` for an unconditional one.
+        ///
+        /// One package can be declared under one key in several target tables
+        /// with a different range in each — see
+        /// `docs/research/cargo-metadata-edge-shapes.md`. Without this they are
+        /// indistinguishable, and a rewrite edits whichever table it finds first.
+        target: Option<String>,
+    },
+    Npm(NpmKind),
+}
+
+impl DependencyKind {
+    /// An unconditional Cargo kind.
+    #[must_use]
+    pub const fn cargo(kind: CargoKind) -> Self {
+        Self::Cargo { kind, target: None }
+    }
+
+    #[must_use]
+    pub const fn ecosystem(&self) -> Ecosystem {
+        match self {
+            Self::Cargo { .. } => Ecosystem::Cargo,
+            Self::Npm(_) => Ecosystem::Npm,
+        }
+    }
+
+    #[must_use]
+    pub const fn section(&self) -> &'static str {
+        match self {
+            Self::Cargo { kind, .. } => kind.section(),
+            Self::Npm(kind) => kind.section(),
+        }
+    }
+
+    /// Whether releasing the dependency can change what the dependent ships.
     ///
     /// False does not mean absent. Development edges stay in the graph and their
     /// ranges are rewritten whenever the dependent is released for some other
@@ -154,26 +234,29 @@ impl DependencyKind {
     /// The graph is larger than the cascade set, and this is the only thing that
     /// separates them.
     #[must_use]
-    pub const fn is_runtime(self) -> bool {
+    pub const fn is_runtime(&self) -> bool {
         match self {
-            Self::Normal | Self::Peer | Self::Optional | Self::Build => true,
-            Self::Development => false,
+            Self::Cargo { kind, .. } => kind.is_runtime(),
+            Self::Npm(kind) => kind.is_runtime(),
+        }
+    }
+
+    #[must_use]
+    pub fn target(&self) -> Option<&str> {
+        match self {
+            Self::Cargo { target, .. } => target.as_deref(),
+            Self::Npm(_) => None,
         }
     }
 }
 
 impl fmt::Display for DependencyKind {
-    /// For the messages about a kind whose ecosystem has no section to name.
-    /// Callers phrase around these rather than prefixing an article: `optional`
-    /// is the one reachable kind that would need "an".
+    /// The kind's word, without its target.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Normal => "normal",
-            Self::Peer => "peer",
-            Self::Optional => "optional",
-            Self::Build => "build",
-            Self::Development => "development",
-        })
+        match self {
+            Self::Cargo { kind, .. } => kind.fmt(f),
+            Self::Npm(kind) => kind.fmt(f),
+        }
     }
 }
 
@@ -200,15 +283,6 @@ pub struct Dependency {
     /// `"alias": "npm:real@^1.0.0"`. A renamed edge rewritten by name lands on
     /// the wrong entry, or on none.
     pub declared_as: String,
-    /// Cargo's target predicate, as `cargo metadata` reports it — `cfg(windows)`
-    /// for a `[target.'cfg(windows)'.dependencies]` entry, `None` for an
-    /// unconditional one. Always `None` for npm, which has no equivalent.
-    ///
-    /// One package can be declared under one key in several target tables with a
-    /// different range in each — see `docs/research/cargo-metadata-edge-shapes.md`.
-    /// Without this they are indistinguishable, and a rewrite edits whichever
-    /// table it finds first.
-    pub target: Option<String>,
     pub range: DeclaredRange,
 }
 
@@ -219,7 +293,7 @@ pub struct UnlinkedDependency {
     pub on: String,
     /// The manifest key, which differs from `on` under an `npm:` alias.
     pub declared_as: String,
-    pub kind: DependencyKind,
+    pub kind: NpmKind,
     pub range: DeclaredRange,
 }
 
@@ -233,7 +307,7 @@ pub struct ExternalDependency {
     pub name: String,
     /// The manifest (and `[workspace.dependencies]`) key; the alias under a rename.
     pub declared_as: String,
-    pub kind: DependencyKind,
+    pub kind: CargoKind,
     /// Cargo's source id (`registry+…`, `git+…?branch=…`) as declared;
     /// `Cargo.lock` appends `#<commit>` to a git one. `None` for a path crate.
     pub source: Option<String>,
@@ -248,7 +322,7 @@ pub struct ExternalDependency {
 /// as `cargo metadata` reports it after `workspace = true` inheritance.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Declaration {
-    /// As [`Dependency::target`].
+    /// As [`DependencyKind::Cargo`]'s `target`.
     pub target: Option<String>,
     /// The features asked for, without the defaults.
     pub features: BTreeSet<String>,
@@ -279,7 +353,7 @@ pub struct PathCrate {
     pub name: String,
     /// Repository-relative, no trailing slash.
     pub dir: String,
-    pub kind: DependencyKind,
+    pub kind: CargoKind,
 }
 
 /// When a package's dependency versions stop being re-resolvable, which is what
@@ -557,8 +631,7 @@ impl Workspace {
     /// edge that is any of the following:
     ///
     /// - onto a package in another ecosystem
-    /// - declared under a section its ecosystem does not have
-    /// - carrying a target predicate its ecosystem does not have
+    /// - declared with another ecosystem's kind
     /// - written with a range protocol its ecosystem does not have
     /// - carrying bounds (or a path-linked shape) its ecosystem cannot express
     /// - onto a package the workspace does not contain
@@ -598,22 +671,14 @@ impl Workspace {
                         dependency: dependency.on.clone(),
                     });
                 }
-                let Some(section) = dependency.kind.section(id.ecosystem) else {
+                if dependency.kind.ecosystem() != id.ecosystem {
                     return Err(WorkspaceError::KindNotInEcosystem {
                         dependent: id.clone(),
                         dependency: dependency.on.clone(),
-                        kind: dependency.kind,
+                        kind: dependency.kind.clone(),
                     });
-                };
-                if let Some(target) = &dependency.target {
-                    if !id.ecosystem.has_target_tables() {
-                        return Err(WorkspaceError::TargetNotInEcosystem {
-                            dependent: id.clone(),
-                            dependency: dependency.on.clone(),
-                            target: target.clone(),
-                        });
-                    }
                 }
+                let section = dependency.kind.section();
                 if let Some(protocol) = dependency.range.protocol() {
                     if !id.ecosystem.has_range_protocols() {
                         return Err(WorkspaceError::RangeNotInEcosystem {
@@ -639,7 +704,7 @@ impl Workspace {
                 // of: a key is unique within a section and target table whatever
                 // it resolves to, so keying on the package would let two of them
                 // share one line.
-                if !seen.insert((section, &dependency.declared_as, &dependency.target)) {
+                if !seen.insert((section, &dependency.declared_as, dependency.kind.target())) {
                     return Err(WorkspaceError::DuplicateEdge {
                         dependent: id.clone(),
                         declared_as: dependency.declared_as.clone(),
@@ -647,7 +712,7 @@ impl Workspace {
                         // The only way to reach this with a target set is a
                         // duplicate inside one target table, which is the case
                         // the bare section name describes wrongly.
-                        target: dependency.target.clone(),
+                        target: dependency.kind.target().map(String::from),
                     });
                 }
             }

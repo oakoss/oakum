@@ -47,7 +47,7 @@ pub use update_level::{
     NoteChange, NoteLine, UpdateReach,
 };
 pub use workspace::{
-    BuildResolution, Declaration, DeclaredRange, Dependency, DependencyKind, Ecosystem,
-    ExternalDependency, Package, PackageId, PathCrate, RangeProtocol, ResolvesDependenciesAt,
-    Tracking, UnlinkedDependency, Workspace, WorkspaceError,
+    BuildResolution, CargoKind, Declaration, DeclaredRange, Dependency, DependencyKind, Ecosystem,
+    ExternalDependency, NpmKind, Package, PackageId, PathCrate, RangeProtocol,
+    ResolvesDependenciesAt, Tracking, UnlinkedDependency, Workspace, WorkspaceError,
 };

@@ -733,9 +733,7 @@ fn plan_pnpm_lock_write(
             if let DeclaredRange::Catalog { name, .. } = &dep.range {
                 catalog_refs.push((name.clone(), dep.declared_as.clone(), importer.clone()));
             }
-            if let Some(section) = dep.kind.section(Ecosystem::Npm) {
-                edges.push((section, dep.declared_as.clone()));
-            }
+            edges.push((dep.kind.section(), dep.declared_as.clone()));
         }
         if edges.is_empty() {
             continue;

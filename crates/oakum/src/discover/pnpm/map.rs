@@ -11,8 +11,8 @@ use serde::Deserialize;
 use super::super::DiscoverError;
 use crate::manifest::{split_name_version, CatalogFile};
 use crate::plan::{
-    Bounds, BuildResolution, DeclaredRange, Dependency, DependencyKind, Ecosystem, Package,
-    PackageId, ResolvesDependenciesAt, Tracking, UnlinkedDependency, Workspace,
+    Bounds, BuildResolution, DeclaredRange, Dependency, DependencyKind, Ecosystem, NpmKind,
+    Package, PackageId, ResolvesDependenciesAt, Tracking, UnlinkedDependency, Workspace,
 };
 
 /// The workspace `members` make, each `(name, version, at, manifest)`;
@@ -78,10 +78,10 @@ fn map_package(
     let mut dependencies = Vec::new();
     let mut unlinked = Vec::new();
     for (kind, deps) in [
-        (DependencyKind::Normal, &effective_dependencies),
-        (DependencyKind::Peer, &manifest.peer_dependencies),
-        (DependencyKind::Optional, &manifest.optional_dependencies),
-        (DependencyKind::Development, &manifest.dev_dependencies),
+        (NpmKind::Normal, &effective_dependencies),
+        (NpmKind::Peer, &manifest.peer_dependencies),
+        (NpmKind::Optional, &manifest.optional_dependencies),
+        (NpmKind::Development, &manifest.dev_dependencies),
     ] {
         for (declared_as, range_text) in deps {
             let trimmed = range_text.trim();
@@ -104,9 +104,8 @@ fn map_package(
                 }
                 dependencies.push(Dependency {
                     on: PackageId::new(Ecosystem::Npm, on_name),
-                    kind,
+                    kind: DependencyKind::Npm(kind),
                     declared_as: declared_as.to_owned(),
-                    target: None,
                     range,
                 });
                 continue;
@@ -165,15 +164,15 @@ pub(super) fn npm_ships_library(manifest: &PackageManifest) -> bool {
 
 /// pnpm installs one declaration per key: optional over ordinary over dev,
 /// and a peer only where no other section names it. Measured with pnpm 12.16.1.
-fn set_aside(manifest: &PackageManifest, kind: DependencyKind, key: &str) -> bool {
+fn set_aside(manifest: &PackageManifest, kind: NpmKind, key: &str) -> bool {
     let optional = manifest.optional_dependencies.contains_key(key);
     let ordinary = manifest.dependencies.contains_key(key);
     let dev = manifest.dev_dependencies.contains_key(key);
     match kind {
-        DependencyKind::Optional | DependencyKind::Build => false,
-        DependencyKind::Normal => optional,
-        DependencyKind::Development => optional || ordinary,
-        DependencyKind::Peer => optional || ordinary || dev,
+        NpmKind::Optional => false,
+        NpmKind::Normal => optional,
+        NpmKind::Development => optional || ordinary,
+        NpmKind::Peer => optional || ordinary || dev,
     }
 }
 
@@ -227,14 +226,13 @@ fn map_dependency(
     declared_as: &str,
     on_name: &str,
     range_text: &str,
-    kind: DependencyKind,
+    kind: NpmKind,
 ) -> Result<Dependency, DiscoverError> {
     let range = parse_npm_declared_range(package, declared_as, range_text)?;
     Ok(Dependency {
         on: PackageId::new(Ecosystem::Npm, on_name.to_owned()),
-        kind,
+        kind: DependencyKind::Npm(kind),
         declared_as: declared_as.to_owned(),
-        target: None,
         range,
     })
 }

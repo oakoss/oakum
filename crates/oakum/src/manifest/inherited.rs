@@ -330,8 +330,8 @@ mod tests {
         InheritedRewrites, InheritedSources,
     };
     use crate::plan::{
-        Bounds, DeclaredRange, Dependency, DependencyKind, Ecosystem, Package, PackageId,
-        ResolvesDependenciesAt, Tracking, Workspace,
+        Bounds, CargoKind, DeclaredRange, Dependency, DependencyKind, Ecosystem, NpmKind, Package,
+        PackageId, ResolvesDependenciesAt, Tracking, Workspace,
     };
     use semver::Version;
     use std::collections::BTreeMap;
@@ -372,9 +372,8 @@ mod tests {
     fn cargo_plain(name: &str, range: &str) -> Dependency {
         Dependency {
             on: cargo(name),
-            kind: DependencyKind::Normal,
+            kind: DependencyKind::cargo(CargoKind::Normal),
             declared_as: name.to_owned(),
-            target: None,
             range: DeclaredRange::Plain(Bounds::from_cargo_text(range).expect("range")),
         }
     }
@@ -382,9 +381,8 @@ mod tests {
     fn catalog(name: Option<&str>, package: &str, range: &str) -> Dependency {
         Dependency {
             on: npm(package),
-            kind: DependencyKind::Normal,
+            kind: DependencyKind::Npm(NpmKind::Normal),
             declared_as: package.to_owned(),
-            target: None,
             range: DeclaredRange::Catalog {
                 name: name.map(str::to_owned),
                 bounds: Bounds::from_npm_text(range).expect("range"),
@@ -505,7 +503,7 @@ mod tests {
     #[test]
     fn cargo_dev_inherit_rewrites_workspace_table() {
         let mut dep = cargo_plain("core", "^0.1.0");
-        dep.kind = DependencyKind::Development;
+        dep.kind = DependencyKind::cargo(CargoKind::Development);
         let workspace = Workspace::new([pkg(cargo("core"), vec![]), pkg(cargo("app"), vec![dep])])
             .expect("workspace");
         let member = "[dev-dependencies]\ncore = { workspace = true }\n";
@@ -598,7 +596,7 @@ mod tests {
     fn conflicting_catalog_ranges_are_an_error() {
         let app = catalog(None, "core", "^0.1.0");
         let mut cli = catalog(None, "core", "~0.1.0");
-        cli.kind = DependencyKind::Development;
+        cli.kind = DependencyKind::Npm(NpmKind::Development);
         let workspace = Workspace::new([
             pkg(npm("core"), vec![]),
             pkg(npm("app"), vec![app]),
@@ -705,9 +703,8 @@ mod tests {
     fn workspace_tracking_is_not_a_catalog_pin() {
         let dep = Dependency {
             on: npm("core"),
-            kind: DependencyKind::Normal,
+            kind: DependencyKind::Npm(NpmKind::Normal),
             declared_as: "core".into(),
-            target: None,
             range: DeclaredRange::WorkspaceTracking(Tracking::Exact),
         };
         let workspace = Workspace::new([pkg(npm("core"), vec![]), pkg(npm("app"), vec![dep])])
@@ -839,9 +836,8 @@ mod tests {
         };
         let npm_plain = Dependency {
             on: npm("ui"),
-            kind: DependencyKind::Normal,
+            kind: DependencyKind::Npm(NpmKind::Normal),
             declared_as: "ui".into(),
-            target: None,
             range: DeclaredRange::Plain(Bounds::from_npm_text("^0.1.0").expect("range")),
         };
         let workspace = Workspace::new([
@@ -870,7 +866,10 @@ mod tests {
     #[test]
     fn cargo_target_inherit_rewrites_workspace_table() {
         let mut dep = cargo_plain("core", "^0.1.0");
-        dep.target = Some("cfg(unix)".into());
+        dep.kind = DependencyKind::Cargo {
+            kind: CargoKind::Normal,
+            target: Some("cfg(unix)".into()),
+        };
         let workspace = Workspace::new([pkg(cargo("core"), vec![]), pkg(cargo("app"), vec![dep])])
             .expect("workspace");
         let member = "[target.'cfg(unix)'.dependencies]\ncore = { workspace = true }\n";

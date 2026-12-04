@@ -3,12 +3,11 @@
 
 use toml_edit::{DocumentMut, Item};
 
-use crate::plan::{DependencyKind, Ecosystem};
+use crate::plan::CargoKind;
 
 /// Which step of the walk to a member's dependency entry found nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum EntryMiss {
-    KindHasNoSection,
     TargetTable,
     TargetPredicate,
     SectionTable,
@@ -27,13 +26,11 @@ pub(crate) enum WorkspaceMiss {
 /// `[target.<target>]` when the edge carries one.
 pub(crate) fn dependency_entry<'d>(
     doc: &'d mut DocumentMut,
-    kind: DependencyKind,
+    kind: CargoKind,
     target: Option<&str>,
     declared_as: &str,
 ) -> Result<&'d mut Item, EntryMiss> {
-    let section = kind
-        .section(Ecosystem::Cargo)
-        .ok_or(EntryMiss::KindHasNoSection)?;
+    let section = kind.section();
     let root = doc.as_item_mut();
     let deps = match target {
         Some(predicate) => {
@@ -147,7 +144,7 @@ mod tests {
 
     fn entry(
         text: &str,
-        kind: DependencyKind,
+        kind: CargoKind,
         target: Option<&str>,
     ) -> Result<MemberVersion, EntryMiss> {
         let mut doc: DocumentMut = text.parse().expect("toml");
@@ -156,7 +153,7 @@ mod tests {
 
     #[test]
     fn each_entry_shape_reads_as_its_version_kind() {
-        let normal = DependencyKind::Normal;
+        let normal = CargoKind::Normal;
         for (text, read) in [
             ("[dependencies]\ncore = \"1\"\n", MemberVersion::Declared),
             (
@@ -188,10 +185,9 @@ mod tests {
 
     #[test]
     fn each_missing_step_is_named() {
-        let normal = DependencyKind::Normal;
+        let normal = CargoKind::Normal;
         let unix = Some("cfg(unix)");
         for (text, kind, target, miss) in [
-            ("", DependencyKind::Peer, None, EntryMiss::KindHasNoSection),
             ("[dependencies]\n", normal, unix, EntryMiss::TargetTable),
             (
                 "[target.other.dependencies]\n",
@@ -238,17 +234,17 @@ mod tests {
         for (text, kind, target) in [
             (
                 "[dev_dependencies]\ncore = { path = \"x\" }\n",
-                DependencyKind::Development,
+                CargoKind::Development,
                 None,
             ),
             (
                 "[build_dependencies]\ncore = { path = \"x\" }\n",
-                DependencyKind::Build,
+                CargoKind::Build,
                 None,
             ),
             (
                 "[target.'cfg(unix)'.dev_dependencies]\ncore = { path = \"x\" }\n",
-                DependencyKind::Development,
+                CargoKind::Development,
                 unix,
             ),
         ] {

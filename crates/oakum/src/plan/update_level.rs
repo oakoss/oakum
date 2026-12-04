@@ -20,7 +20,7 @@ use semver::{Op, Version, VersionReq};
 use super::bump::BumpLevel;
 use super::dependency_update::Moved;
 use super::workspace::{
-    BuildResolution, Declaration, DependencyKind, Ecosystem, Package, ResolvesDependenciesAt,
+    BuildResolution, Declaration, Ecosystem, NpmKind, Package, ResolvesDependenciesAt,
 };
 
 /// `[low, high)`; no `high` is unbounded.
@@ -263,11 +263,11 @@ fn merged(mut intervals: Vec<Interval>) -> Vec<Interval> {
 /// Whether moving from `before` to `after` is compatible: for a peer range,
 /// the new range accepts every version the old one did; otherwise that, or
 /// the new lowest version falls within the caret range of the old one's.
-fn compatible(kind: DependencyKind, before: &[Interval], after: &[Interval]) -> bool {
+fn compatible(peer: bool, before: &[Interval], after: &[Interval]) -> bool {
     let accepts_all = before
         .iter()
         .all(|old| after.iter().any(|new| new.covers(old)));
-    if accepts_all || kind == DependencyKind::Peer {
+    if accepts_all || peer {
         return accepts_all;
     }
     let lowest = |side: &[Interval]| side.iter().map(|interval| interval.low.clone()).min();
@@ -286,7 +286,7 @@ fn compatible(kind: DependencyKind, before: &[Interval], after: &[Interval]) -> 
 #[must_use]
 pub fn cargo_requirement_compatible(before: &VersionReq, after: &VersionReq) -> bool {
     match (cargo_intervals(before), cargo_intervals(after)) {
-        (Some(before), Some(after)) => compatible(DependencyKind::Normal, &before, &after),
+        (Some(before), Some(after)) => compatible(false, &before, &after),
         _ => false,
     }
 }
@@ -295,9 +295,9 @@ pub fn cargo_requirement_compatible(before: &VersionReq, after: &VersionReq) -> 
 /// compatible. A range with no lowest version, such as a dist-tag or a URL,
 /// is not.
 #[must_use]
-pub fn npm_range_compatible(kind: DependencyKind, before: &str, after: &str) -> bool {
+pub fn npm_range_compatible(kind: NpmKind, before: &str, after: &str) -> bool {
     match (npm_intervals(before), npm_intervals(after)) {
-        (Some(before), Some(after)) => compatible(kind, &before, &after),
+        (Some(before), Some(after)) => compatible(kind == NpmKind::Peer, &before, &after),
         _ => false,
     }
 }
@@ -329,7 +329,7 @@ pub fn cargo_move_level(moved: &Moved) -> BumpLevel {
 
 /// The level a moved npm entry of `kind` adds to a library.
 #[must_use]
-pub fn npm_move_level(kind: DependencyKind, before: &str, after: &str) -> BumpLevel {
+pub fn npm_move_level(kind: NpmKind, before: &str, after: &str) -> BumpLevel {
     if npm_range_compatible(kind, before, after) {
         BumpLevel::Patch
     } else {
@@ -504,7 +504,7 @@ mod tests {
 
     #[test]
     fn an_npm_range_is_read_as_npm_writes_it() {
-        let normal = DependencyKind::Normal;
+        let normal = NpmKind::Normal;
         for (before, after) in [
             ("^1.2.0", "^1.5.0"),
             ("^1.5.0", "^1.2.0"),
@@ -541,7 +541,7 @@ mod tests {
 
     #[test]
     fn a_peer_range_is_compatible_only_when_it_accepts_every_old_version() {
-        let peer = DependencyKind::Peer;
+        let peer = NpmKind::Peer;
         assert!(npm_range_compatible(peer, "^1", "^1 || ^2"));
         assert!(npm_range_compatible(peer, "^1.5.0", "^1.2.0"));
         assert!(npm_range_compatible(peer, ">=1 <3", "^1 || ^2"));
@@ -595,7 +595,7 @@ mod tests {
         let entry = |req: &str, source: Option<&str>| super::super::workspace::ExternalDependency {
             name: "serde".into(),
             declared_as: "serde".into(),
-            kind: DependencyKind::Normal,
+            kind: super::super::workspace::CargoKind::Normal,
             source: source.map(Into::into),
             req: VersionReq::parse(req).expect("req"),
             inherited: false,

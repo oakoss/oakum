@@ -232,9 +232,9 @@ where
     let identity = |decision, published_range, action| ExplainEntry::Edge {
         trigger: trigger.id().clone(),
         dependent: dependent.id().clone(),
-        kind: edge.kind,
+        kind: edge.kind.clone(),
         declared_as: edge.declared_as.clone(),
-        target: edge.target.clone(),
+        target: edge.kind.target().map(String::from),
         decision,
         published_range,
         action,
@@ -292,8 +292,8 @@ mod tests {
     use crate::plan::bump::{BumpLevel, Versioning};
     use crate::plan::compose::{compose, compose_managed, compose_with};
     use crate::plan::workspace::{
-        BuildResolution, DeclaredRange, Dependency, DependencyKind, Ecosystem, Package, PackageId,
-        ResolvesDependenciesAt, Workspace,
+        BuildResolution, CargoKind, DeclaredRange, Dependency, DependencyKind, Ecosystem, Package,
+        PackageId, ResolvesDependenciesAt, Workspace,
     };
 
     fn cargo(name: &str) -> PackageId {
@@ -308,7 +308,6 @@ mod tests {
             on,
             kind,
             declared_as,
-            target: None,
             range,
         }
     }
@@ -388,7 +387,10 @@ mod tests {
             package(
                 cargo("lib"),
                 ResolvesDependenciesAt::Install,
-                vec![edge(cargo("core"), DependencyKind::Normal)],
+                vec![edge(
+                    cargo("core"),
+                    DependencyKind::cargo(CargoKind::Normal),
+                )],
             ),
         ])
         .expect("workspace");
@@ -423,7 +425,10 @@ mod tests {
             package(
                 cargo("cli"),
                 ResolvesDependenciesAt::Build(BuildResolution::BinaryTarget),
-                vec![edge(cargo("core"), DependencyKind::Normal)],
+                vec![edge(
+                    cargo("core"),
+                    DependencyKind::cargo(CargoKind::Normal),
+                )],
             ),
         ])
         .expect("workspace");
@@ -458,7 +463,10 @@ mod tests {
             package(
                 cargo("tool"),
                 ResolvesDependenciesAt::Install,
-                vec![edge(cargo("core"), DependencyKind::Development)],
+                vec![edge(
+                    cargo("core"),
+                    DependencyKind::cargo(CargoKind::Development),
+                )],
             ),
         ])
         .expect("workspace");
@@ -494,7 +502,10 @@ mod tests {
             package(
                 cargo("cli"),
                 ResolvesDependenciesAt::Build(BuildResolution::BinaryTarget),
-                vec![edge(cargo("core"), DependencyKind::Normal)],
+                vec![edge(
+                    cargo("core"),
+                    DependencyKind::cargo(CargoKind::Normal),
+                )],
             ),
         ])
         .expect("workspace");
@@ -529,7 +540,10 @@ mod tests {
             package(
                 cargo("lib"),
                 ResolvesDependenciesAt::Install,
-                vec![edge(cargo("core"), DependencyKind::Normal)],
+                vec![edge(
+                    cargo("core"),
+                    DependencyKind::cargo(CargoKind::Normal),
+                )],
             ),
         ])
         .expect("workspace");
@@ -566,7 +580,10 @@ mod tests {
             package(
                 cargo("lib"),
                 ResolvesDependenciesAt::Install,
-                vec![edge(cargo("core"), DependencyKind::Normal)],
+                vec![edge(
+                    cargo("core"),
+                    DependencyKind::cargo(CargoKind::Normal),
+                )],
             ),
         ])
         .expect("workspace");
@@ -616,7 +633,10 @@ mod tests {
             package(
                 cargo("lib"),
                 ResolvesDependenciesAt::Install,
-                vec![edge(cargo("core"), DependencyKind::Normal)],
+                vec![edge(
+                    cargo("core"),
+                    DependencyKind::cargo(CargoKind::Normal),
+                )],
             ),
         ])
         .expect("workspace");
@@ -645,7 +665,10 @@ mod tests {
             package(
                 cargo("cli"),
                 ResolvesDependenciesAt::Build(BuildResolution::BinaryTarget),
-                vec![edge(cargo("core"), DependencyKind::Normal)],
+                vec![edge(
+                    cargo("core"),
+                    DependencyKind::cargo(CargoKind::Normal),
+                )],
             ),
         ])
         .expect("workspace");
@@ -686,7 +709,7 @@ mod tests {
 
     #[test]
     fn working_tree_path_linked_uses_published_plain_for_gate() {
-        let mut dep = edge(cargo("core"), DependencyKind::Normal);
+        let mut dep = edge(cargo("core"), DependencyKind::cargo(CargoKind::Normal));
         dep.range = DeclaredRange::PathLinked;
         let workspace = Workspace::new([
             package(cargo("core"), ResolvesDependenciesAt::Install, vec![]),
@@ -758,7 +781,7 @@ mod tests {
         let unnamed_text = ExplainEntry::Edge {
             trigger: cargo("core"),
             dependent: cargo("lib"),
-            kind: DependencyKind::Normal,
+            kind: DependencyKind::cargo(CargoKind::Normal),
             declared_as: String::from("core"),
             target: None,
             decision: CascadeDecision::IfRangeUnsatisfied,
@@ -774,7 +797,7 @@ mod tests {
         let named_text = ExplainEntry::Edge {
             trigger: cargo("core"),
             dependent: cargo("lib"),
-            kind: DependencyKind::Normal,
+            kind: DependencyKind::cargo(CargoKind::Normal),
             declared_as: String::from("core"),
             target: None,
             decision: CascadeDecision::IfRangeUnsatisfied,
@@ -795,7 +818,10 @@ mod tests {
             package(
                 cargo("cli"),
                 ResolvesDependenciesAt::Build(BuildResolution::BinaryTarget),
-                vec![edge(cargo("core"), DependencyKind::Normal)],
+                vec![edge(
+                    cargo("core"),
+                    DependencyKind::cargo(CargoKind::Normal),
+                )],
             ),
         ])
         .expect("workspace");
@@ -821,7 +847,7 @@ mod tests {
         let workspace = Workspace::new([package(
             id.clone(),
             ResolvesDependenciesAt::Install,
-            vec![edge(id.clone(), DependencyKind::Normal)],
+            vec![edge(id.clone(), DependencyKind::cargo(CargoKind::Normal))],
         )])
         .expect("workspace");
 
@@ -834,14 +860,22 @@ mod tests {
 
     #[test]
     fn multi_edge_entries_carry_manifest_identity() {
-        let mut targeted = edge(cargo("core"), DependencyKind::Normal);
-        targeted.target = Some(String::from("cfg(windows)"));
+        let targeted = edge(
+            cargo("core"),
+            DependencyKind::Cargo {
+                kind: CargoKind::Normal,
+                target: Some(String::from("cfg(windows)")),
+            },
+        );
         let workspace = Workspace::new([
             package(cargo("core"), ResolvesDependenciesAt::Install, vec![]),
             package(
                 cargo("plugin"),
                 ResolvesDependenciesAt::Install,
-                vec![targeted, edge(cargo("core"), DependencyKind::Development)],
+                vec![
+                    targeted,
+                    edge(cargo("core"), DependencyKind::cargo(CargoKind::Development)),
+                ],
             ),
         ])
         .expect("workspace");
@@ -856,18 +890,25 @@ mod tests {
                     target,
                     action,
                     ..
-                } => Some((*kind, target.as_deref(), action)),
+                } => Some((kind.clone(), target.as_deref(), action)),
                 ExplainEntry::Bump { .. } => None,
             })
             .collect();
         assert_eq!(edges.len(), 2);
         assert!(edges.iter().any(|(k, t, a)| {
-            *k == DependencyKind::Normal
-                && *t == Some("cfg(windows)")
+            matches!(
+                k,
+                DependencyKind::Cargo {
+                    kind: CargoKind::Normal,
+                    ..
+                }
+            ) && *t == Some("cfg(windows)")
                 && **a == EdgeAction::SkipRangeSatisfied
         }));
         assert!(edges.iter().any(|(k, t, a)| {
-            *k == DependencyKind::Development && t.is_none() && **a == EdgeAction::SkipNotRuntime
+            *k == DependencyKind::cargo(CargoKind::Development)
+                && t.is_none()
+                && **a == EdgeAction::SkipNotRuntime
         }));
         let text = explain.to_string();
         assert!(
@@ -962,10 +1003,10 @@ mod tests {
         const RANGES: [&str; 5] = ["^0.1.3", "=0.1.3", "^0.1", "*", "^1.2"];
         const VERSIONS: [(u64, u64, u64); 3] = [(0, 1, 3), (1, 2, 3), (0, 0, 7)];
         const KINDS: [DependencyKind; 4] = [
-            DependencyKind::Normal,
-            DependencyKind::Normal,
-            DependencyKind::Build,
-            DependencyKind::Development,
+            DependencyKind::cargo(CargoKind::Normal),
+            DependencyKind::cargo(CargoKind::Normal),
+            DependencyKind::cargo(CargoKind::Build),
+            DependencyKind::cargo(CargoKind::Development),
         ];
         let mut names = NAMES.to_vec();
         for i in (1..names.len()).rev() {
@@ -995,9 +1036,8 @@ mod tests {
                     }
                     dependencies.push(Dependency {
                         on: cargo(on),
-                        kind: KINDS[rng.below(KINDS.len())],
+                        kind: KINDS[rng.below(KINDS.len())].clone(),
                         declared_as,
-                        target: None,
                         range,
                     });
                 }

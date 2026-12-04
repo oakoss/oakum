@@ -118,7 +118,7 @@ mod tests {
 
     use super::reach;
     use crate::plan::workspace::{
-        DeclaredRange, Dependency, DependencyKind, Ecosystem, Package, PackageId,
+        CargoKind, DeclaredRange, Dependency, DependencyKind, Ecosystem, Package, PackageId,
         ResolvesDependenciesAt, Workspace,
     };
     use crate::plan::Bounds;
@@ -132,7 +132,6 @@ mod tests {
             on: id(name),
             kind,
             declared_as: name.into(),
-            target: None,
             range: DeclaredRange::Plain(Bounds::from_cargo_text("^0.1.0").expect("range")),
         }
     }
@@ -157,9 +156,12 @@ mod tests {
 
     #[test]
     fn a_normal_or_build_edge_reaches_the_shipping_package() {
-        for kind in [DependencyKind::Normal, DependencyKind::Build] {
+        for kind in [
+            DependencyKind::cargo(CargoKind::Normal),
+            DependencyKind::cargo(CargoKind::Build),
+        ] {
             let ws = workspace(vec![
-                package("app", vec![on("store", kind)]),
+                package("app", vec![on("store", kind.clone())]),
                 package("store", vec![]),
             ]);
             let got = reach(&ws, [&id("store")], managed_set(&["app"]));
@@ -175,7 +177,10 @@ mod tests {
     #[test]
     fn a_dev_edge_reaches_nothing() {
         let ws = workspace(vec![
-            package("app", vec![on("store", DependencyKind::Development)]),
+            package(
+                "app",
+                vec![on("store", DependencyKind::cargo(CargoKind::Development))],
+            ),
             package("store", vec![]),
         ]);
         let got = reach(&ws, [&id("store")], managed_set(&["app"]));
@@ -186,9 +191,18 @@ mod tests {
     #[test]
     fn the_walk_passes_two_unmanaged_packages_and_stops_at_a_managed_one() {
         let ws = workspace(vec![
-            package("cli", vec![on("app", DependencyKind::Normal)]),
-            package("app", vec![on("core", DependencyKind::Normal)]),
-            package("core", vec![on("store", DependencyKind::Normal)]),
+            package(
+                "cli",
+                vec![on("app", DependencyKind::cargo(CargoKind::Normal))],
+            ),
+            package(
+                "app",
+                vec![on("core", DependencyKind::cargo(CargoKind::Normal))],
+            ),
+            package(
+                "core",
+                vec![on("store", DependencyKind::cargo(CargoKind::Normal))],
+            ),
             package("store", vec![]),
         ]);
         let got = reach(&ws, [&id("store")], managed_set(&["app", "cli"]));
@@ -205,12 +219,18 @@ mod tests {
             package(
                 "app",
                 vec![
-                    on("a-long", DependencyKind::Normal),
-                    on("b-short", DependencyKind::Normal),
+                    on("a-long", DependencyKind::cargo(CargoKind::Normal)),
+                    on("b-short", DependencyKind::cargo(CargoKind::Normal)),
                 ],
             ),
-            package("a-long", vec![on("store", DependencyKind::Normal)]),
-            package("b-short", vec![on("store", DependencyKind::Normal)]),
+            package(
+                "a-long",
+                vec![on("store", DependencyKind::cargo(CargoKind::Normal))],
+            ),
+            package(
+                "b-short",
+                vec![on("store", DependencyKind::cargo(CargoKind::Normal))],
+            ),
             package("store", vec![]),
         ]);
         let managed = managed_set(&["app"]);
@@ -238,14 +258,20 @@ mod tests {
             package(
                 "app",
                 vec![
-                    on("y", DependencyKind::Normal),
-                    on("z", DependencyKind::Normal),
+                    on("y", DependencyKind::cargo(CargoKind::Normal)),
+                    on("z", DependencyKind::cargo(CargoKind::Normal)),
                 ],
             ),
-            package("z", vec![on("a", DependencyKind::Normal)]),
-            package("y", vec![on("b", DependencyKind::Normal)]),
-            package("a", vec![on("store", DependencyKind::Normal)]),
-            package("b", vec![on("store", DependencyKind::Normal)]),
+            package("z", vec![on("a", DependencyKind::cargo(CargoKind::Normal))]),
+            package("y", vec![on("b", DependencyKind::cargo(CargoKind::Normal))]),
+            package(
+                "a",
+                vec![on("store", DependencyKind::cargo(CargoKind::Normal))],
+            ),
+            package(
+                "b",
+                vec![on("store", DependencyKind::cargo(CargoKind::Normal))],
+            ),
             package("store", vec![]),
         ]);
         let got = reach(&ws, [&id("store")], managed_set(&["app"]));
@@ -263,12 +289,12 @@ mod tests {
             package(
                 "app",
                 vec![
-                    on("w", DependencyKind::Normal),
-                    on("z", DependencyKind::Normal),
+                    on("w", DependencyKind::cargo(CargoKind::Normal)),
+                    on("z", DependencyKind::cargo(CargoKind::Normal)),
                 ],
             ),
-            package("z", vec![on("x", DependencyKind::Normal)]),
-            package("w", vec![on("y", DependencyKind::Normal)]),
+            package("z", vec![on("x", DependencyKind::cargo(CargoKind::Normal))]),
+            package("w", vec![on("y", DependencyKind::cargo(CargoKind::Normal))]),
             package("x", vec![]),
             package("y", vec![]),
         ]);
@@ -282,8 +308,14 @@ mod tests {
     #[test]
     fn a_self_edge_ends_the_walk() {
         let ws = workspace(vec![
-            package("app", vec![on("store", DependencyKind::Normal)]),
-            package("store", vec![on("store", DependencyKind::Development)]),
+            package(
+                "app",
+                vec![on("store", DependencyKind::cargo(CargoKind::Normal))],
+            ),
+            package(
+                "store",
+                vec![on("store", DependencyKind::cargo(CargoKind::Development))],
+            ),
         ]);
         let got = reach(&ws, [&id("store")], managed_set(&["app"]));
         assert_eq!(got.managed.get(&id("app")), Some(&vec![id("store")]));
