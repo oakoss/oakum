@@ -70,6 +70,18 @@ pub enum RetiredLook {
     NotAsked,
 }
 
+/// Whether `status` looked for dependencies pnpm installs from the registry
+/// under a member's name, so an empty `unlinked` reads as found nothing,
+/// could not read the lockfile, or never asked.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum UnlinkedLook {
+    Ran,
+    Failed,
+    #[default]
+    NotAsked,
+}
+
 /// A package the workspace no longer has, whose tags stay history (okm-16ak),
 /// by its newest release.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -238,8 +250,11 @@ pub struct ReleaseState {
     hand_set: Vec<HandSet>,
     /// Dependencies named like a member that pnpm installs from the registry.
     /// Reported, never gated: a deliberate registry pin reads the same as a
-    /// stale one meant as `workspace:`.
+    /// stale one meant as `workspace:`. Empty unless `unlinked_look` is `Ran`.
     unlinked: Vec<Unlinked>,
+    unlinked_look: UnlinkedLook,
+    /// Set only when `unlinked_look` is `Failed`.
+    unlinked_failure: Option<String>,
     /// Packages the workspace no longer has, whose tags stay history. Empty
     /// unless `retired_look` is `Ran`.
     retired: Vec<RetiredPackage>,
@@ -292,6 +307,10 @@ struct Wire {
     #[serde(default)]
     unlinked: Vec<Unlinked>,
     #[serde(default)]
+    unlinked_look: UnlinkedLook,
+    #[serde(default)]
+    unlinked_failure: Option<String>,
+    #[serde(default)]
     retired: Vec<RetiredPackage>,
     #[serde(default)]
     retired_look: RetiredLook,
@@ -324,6 +343,8 @@ impl From<Wire> for ReleaseState {
             updates_unread: wire.updates_unread,
             hand_set: wire.hand_set,
             unlinked: wire.unlinked,
+            unlinked_look: wire.unlinked_look,
+            unlinked_failure: wire.unlinked_failure,
             retired: wire.retired,
             retired_look: wire.retired_look,
             coverage: wire.coverage,
@@ -360,6 +381,8 @@ impl ReleaseState {
             updates_unread: Vec::new(),
             hand_set: Vec::new(),
             unlinked: Vec::new(),
+            unlinked_look: UnlinkedLook::NotAsked,
+            unlinked_failure: None,
             retired: Vec::new(),
             retired_look: RetiredLook::NotAsked,
             coverage: look,
@@ -439,6 +462,12 @@ impl ReleaseState {
                 .then_with(|| left.declared_as.cmp(&right.declared_as))
         });
         self.unlinked.dedup();
+        if self.unlinked_look != UnlinkedLook::Ran {
+            self.unlinked.clear();
+        }
+        if self.unlinked_look != UnlinkedLook::Failed {
+            self.unlinked_failure = None;
+        }
         if self.retired_look != RetiredLook::Ran {
             self.retired.clear();
         }
@@ -539,16 +568,29 @@ impl ReleaseState {
         &self.hand_set
     }
 
-    /// Set by the caller that read the workspace, which a plan does not carry.
+    /// Set by the caller that read the lockfile, which a plan does not carry.
     #[must_use]
-    pub fn with_unlinked(mut self, unlinked: Vec<Unlinked>) -> Self {
-        self.unlinked = unlinked;
+    pub fn with_unlinked(mut self, unlinked: Result<Vec<Unlinked>, String>) -> Self {
+        (self.unlinked, self.unlinked_look, self.unlinked_failure) = match unlinked {
+            Ok(unlinked) => (unlinked, UnlinkedLook::Ran, None),
+            Err(why) => (Vec::new(), UnlinkedLook::Failed, Some(why)),
+        };
         self.normalized()
     }
 
     #[must_use]
     pub fn unlinked(&self) -> &[Unlinked] {
         &self.unlinked
+    }
+
+    #[must_use]
+    pub const fn unlinked_look(&self) -> UnlinkedLook {
+        self.unlinked_look
+    }
+
+    #[must_use]
+    pub fn unlinked_failure(&self) -> Option<&str> {
+        self.unlinked_failure.as_deref()
     }
 
     #[must_use]
@@ -1206,6 +1248,8 @@ mod tests {
             updates_unread: vec![],
             hand_set: vec![],
             unlinked: vec![],
+            unlinked_look: UnlinkedLook::NotAsked,
+            unlinked_failure: None,
             retired: vec![],
             retired_look: RetiredLook::NotAsked,
             coverage: CoverageLook::NotAsked,
