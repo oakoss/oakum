@@ -28,8 +28,6 @@ use super::CliError;
 /// The workspace, the git handle and the bump files, discovered once for a
 /// caller about to plan. Named apart from `preconditions::Loaded`, which is
 /// `check`'s config-and-workspace pair: these are the three a planner needs.
-/// `check`'s looks deliberately skip the package overrides; only its
-/// `--explain`, which plans, comes through here.
 ///
 /// The selection check rides here rather than at each call site, because a
 /// caller that discovers a workspace and forgets to validate it against the
@@ -93,6 +91,39 @@ impl Discovered {
     }
 }
 
+/// The pending intent, aggregated and composed. Every planner composes here, so
+/// [`DroppedIntent::only_updates`] is set wherever a plan exists.
+pub(super) struct PendingPlan {
+    pub(super) intent: BTreeMap<PackageId, AggregatedBump>,
+    pub(super) plan: Plan,
+    pub(super) dropped: DroppedIntent,
+}
+
+impl PendingPlan {
+    /// # Errors
+    ///
+    /// The plan does not compose under the config.
+    pub(super) fn compose(
+        config: &LoadedConfig,
+        workspace: &Workspace,
+        files: Vec<BumpFile>,
+        updates: Vec<DependencyUpdate>,
+        dropped: DroppedIntent,
+    ) -> Result<Self, CliError> {
+        let intent = aggregate_with_updates(files, updates);
+        let plan = compose_plan(config, workspace, &intent)?;
+        let dropped = DroppedIntent {
+            only_updates: only_dependency_updates(&intent),
+            ..dropped
+        };
+        Ok(Self {
+            intent,
+            plan,
+            dropped,
+        })
+    }
+}
+
 /// What a caller does when the coverage look fails. Named rather than implied:
 /// left to whichever of `match` or `?` a call site happens to write, the
 /// disposition is inherited rather than chosen.
@@ -150,15 +181,11 @@ pub(super) fn release_state(
         },
         PlanIntentSource::CommitsOnly => NextStep::Commits,
     };
-    let intent = aggregate_with_updates(files, updates);
-    let plan = compose_plan(config, &workspace, &intent)?;
+    let PendingPlan { plan, dropped, .. } =
+        PendingPlan::compose(config, &workspace, files, updates, dropped)?;
     let hand_set =
         preconditions::hand_set_versions(&git, repo, config, &workspace, plan.changes())?
             .reported()?;
-    let dropped = DroppedIntent {
-        only_updates: only_dependency_updates(&intent),
-        ..dropped
-    };
     let state = dropped
         .report(ReleaseState::from_plan(&plan, coverage, target))
         .with_hand_set(hand_set)
@@ -291,19 +318,10 @@ pub(super) fn only_dependency_updates(
         .collect()
 }
 
-/// The trace of the plan [`compose_plan`] builds from the pending intent,
-/// for `check --explain`. The adapters are the ones `compose` itself uses,
-/// so the trace describes that plan.
-pub(super) fn explain(
-    git: &Git,
-    repo: &repository::Repository,
-    config: &LoadedConfig,
-    from: Option<&str>,
-) -> Result<Explain, CliError> {
-    let workspace = discover_validated(repo, config)?;
-    let PlanIntent { files, updates, .. } = load_plan_intent(git, repo, &workspace, config, from)?;
-    let plan = compose_plan(config, &workspace, &aggregate_with_updates(files, updates))?;
-    Ok(explain_plan(&workspace, &plan, CASCADE_AS, declared_range))
+/// The trace of a plan [`compose_plan`] built, for `check --explain`. The
+/// adapters are the ones `compose` itself uses, so the trace describes that plan.
+pub(super) fn explain(workspace: &Workspace, plan: &Plan) -> Explain {
+    explain_plan(workspace, plan, CASCADE_AS, declared_range)
 }
 
 /// What a failed look becomes, given the caller's disposition. Pure, so the one

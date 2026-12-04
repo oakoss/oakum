@@ -25,9 +25,10 @@ use super::coverage::{self, BranchBumpFiles, Covering};
 use super::fs::{link_staging_dir, repo_path_display, stray_staging_files, stray_staging_message};
 use super::git::{Git, Op};
 use super::install_pin;
-use super::intent::{load_coverage_intent, load_plan_bump_files, PlanIntent};
+use super::intent::{load_coverage_intent, load_plan_bump_files, load_plan_intent, PlanIntent};
 use super::lockfiles;
 use super::owned_files;
+use super::release_state::PendingPlan;
 use super::repository::{self, Repository};
 use super::tags::{self, CommitTags};
 use super::verdict::{carry, first_line, named, LookReport, Refusal, Verdict};
@@ -173,6 +174,8 @@ pub(super) fn run(args: &CheckArgs) -> Result<(), CliError> {
         from: args.from.as_deref(),
         notes_file: args.notes_file.as_deref(),
         pins: OnceCell::new(),
+        intent: OnceCell::new(),
+        pending: OnceCell::new(),
     };
     let (verdict, evaluation) = plan.look(&context);
     for (_, line) in verdict.said() {
@@ -190,10 +193,7 @@ pub(super) fn run(args: &CheckArgs) -> Result<(), CliError> {
         if !args.explain {
             return settled;
         }
-        return match (
-            settled,
-            super::release_state::explain(&git, &repo, &loaded.config, args.from.as_deref()),
-        ) {
+        return match (settled, context.explain()) {
             (settled, Ok(explain)) => {
                 super::say_out(&explain_lines(&explain));
                 settled
@@ -389,11 +389,54 @@ struct LookContext<'a> {
     /// Read by the first look that asks, so the install-pin and schema looks
     /// judge one reading of the pins.
     pins: OnceCell<Result<Option<install_pin::Pins>, CliError>>,
+    /// Likewise for the changelogs look and `--explain`.
+    intent: OnceCell<Result<PlanIntent, CliError>>,
+    pending: OnceCell<Result<PendingPlan, CliError>>,
 }
 
 impl LookContext<'_> {
     fn pins(&self) -> &Result<Option<install_pin::Pins>, CliError> {
         self.pins.get_or_init(|| install_pin::read_pin(self.repo))
+    }
+
+    fn intent(&self) -> Result<&PlanIntent, CliError> {
+        self.intent
+            .get_or_init(|| {
+                load_plan_intent(
+                    self.git,
+                    self.repo,
+                    &self.loaded.workspace,
+                    &self.loaded.config,
+                    self.from,
+                )
+                .map_err(CliError::from)
+            })
+            .as_ref()
+            .map_err(Clone::clone)
+    }
+
+    fn pending(&self) -> Result<&PendingPlan, CliError> {
+        self.pending
+            .get_or_init(|| {
+                let intent = self.intent()?;
+                PendingPlan::compose(
+                    &self.loaded.config,
+                    &self.loaded.workspace,
+                    intent.files.clone(),
+                    intent.updates.clone(),
+                    intent.dropped.clone(),
+                )
+            })
+            .as_ref()
+            .map_err(Clone::clone)
+    }
+
+    fn explain(&self) -> Result<oakum::plan::Explain, CliError> {
+        let pending = self.pending()?;
+        Ok(super::release_state::explain(
+            &self.loaded.workspace,
+            &pending.plan,
+        ))
     }
 }
 
@@ -991,15 +1034,17 @@ fn evaluate_changelogs(context: &LookContext<'_>) -> LookReport {
 /// the base lacks passes, and its note names what stood in: a PR cannot
 /// supply them.
 fn refused_entries(context: &LookContext<'_>) -> (Vec<Refusal>, Vec<String>) {
-    let entries = match super::version::refused_entries(
-        context.repo,
-        context.git,
-        &context.loaded.config,
-        &context.loaded.workspace,
-        context.from,
-        context.base,
-        context.notes_file,
-    ) {
+    let entries = match context.intent().map_err(Into::into).and_then(|intent| {
+        super::version::refused_entries(
+            context.repo,
+            context.git,
+            context.loaded,
+            &intent.files,
+            || context.pending(),
+            context.base,
+            context.notes_file,
+        )
+    }) {
         Ok(entries) => entries,
         Err(err) => return (vec![Refusal::bare(CliError::from(err))], Vec::new()),
     };
@@ -1137,6 +1182,8 @@ pub(super) fn run_tags_only() -> Result<(), CliError> {
         from: None,
         notes_file: None,
         pins: OnceCell::new(),
+        intent: OnceCell::new(),
+        pending: OnceCell::new(),
     };
     LookPlan::tag_drift().decide(&context).map(|_| ())
 }
@@ -1159,6 +1206,8 @@ pub(super) fn evaluate(
         from,
         notes_file: None,
         pins: OnceCell::from(pins),
+        intent: OnceCell::new(),
+        pending: OnceCell::new(),
     };
     LookPlan::release().decide(&context)
 }

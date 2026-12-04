@@ -257,6 +257,48 @@ fn a_refused_check_says_it_traced_nothing() {
     assert!(!out.contains("no package is planned"), "{out}\n{err}");
 }
 
+/// `--explain` traces the plan the changelogs look already composed, so under
+/// commits-only intent it asks git nothing plain `check` does not.
+#[cfg(unix)]
+#[test]
+fn explain_asks_git_nothing_beyond_check() {
+    let root = temp_git_repo("explain-reads");
+    write_pinned_config(
+        &root,
+        BINARY_VERSION,
+        "change-files = false\nconventional-commits = true\n",
+    );
+    cargo_package(&root, "demo", "0.1.0");
+    commit(&root, "init");
+    git(&root, &["tag", "v0.1.0"]);
+    fs::write(root.join("src/lib.rs"), "// changed\n").expect("edit");
+    commit(&root, "fix: touch demo");
+    let shim = git_shim(&root, "*", "echo \"$*\" >> \"$(dirname \"$0\")/calls.log\"");
+    let log = shim.join("calls.log");
+    let log_calls = |args: &[&str]| {
+        let _ = fs::remove_file(&log);
+        let out = oakum(&root)
+            .args(args)
+            .env("PATH", path_prefixed_by(&shim))
+            .output()
+            .expect("oakum");
+        let calls = fs::read_to_string(&log).unwrap_or_default();
+        (
+            calls.lines().count(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+    let (plain, _, plain_err) = log_calls(&["check"]);
+    let (explained, explain_out, explain_err) = log_calls(&["check", "--explain"]);
+    assert!(plain > 0, "the shim saw no git call: {plain_err}");
+    assert!(
+        explain_out.contains("bump demo (cargo): 0.1.0 → 0.1.1"),
+        "{explain_out}\n{explain_err}"
+    );
+    assert_eq!(explained, plain, "{explain_err}");
+}
+
 #[test]
 fn explain_is_text_only() {
     let root = core_patched("explain-json", "");

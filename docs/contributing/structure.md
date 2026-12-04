@@ -14,6 +14,10 @@ Splitting for organization alone is not a trigger; modules already do that.
 
 See [ADR-0002](../decisions/0002-single-crate-until-io.md).
 
+## CLI modules
+
+- **Pending plan** (`PendingPlan`, `src/cli/release_state.rs`): the pending intent aggregated and composed. `status`, `version`, and `check`'s changelogs look and `--explain` all compose through it; `check` holds one per run.
+
 ## Integration tests
 
 `tests/it/main.rs` is the one integration test binary; each suite is a module declared there. Add a suite as a module, not as a new `tests/*.rs` file — Cargo builds every top-level file as its own binary, and each one relinks on every library change. Filter with `cargo test -p oakum --test it <module>::`; libtest matches by substring, so `cli::` also selects `add_cli::` and every other `*_cli::` suite. Narrow it with a test name, as in `cli::binary`.
