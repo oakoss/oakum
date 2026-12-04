@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use oakum::discover::{discover_cargo_under, running_toolchain};
 use oakum::plan::Workspace;
@@ -494,11 +495,16 @@ fn written(err: &std::io::Error) -> CliError {
 struct Scratch(PathBuf);
 
 impl Scratch {
+    /// Never reuses a name within the process: Windows refuses to create a
+    /// directory another `Scratch` is still deleting, with `Access is denied`
+    /// rather than `AlreadyExists`.
     fn new() -> std::io::Result<Self> {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
         let parent = std::env::temp_dir();
         let mut attempt = 0_u32;
         loop {
-            let dir = parent.join(format!("oakum-base-{}-{attempt}", std::process::id()));
+            let serial = NEXT.fetch_add(1, Ordering::Relaxed);
+            let dir = parent.join(format!("oakum-base-{}-{serial}", std::process::id()));
             match std::fs::create_dir(&dir) {
                 Ok(()) => return Ok(Self(dir)),
                 Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists && attempt < 100 => {
@@ -556,7 +562,16 @@ pub(super) fn base_workspace_in_scratch(
 
 #[cfg(test)]
 mod tests {
-    use super::{ancestors, normalized, within};
+    use super::{ancestors, normalized, within, Scratch};
+
+    #[test]
+    fn a_dropped_scratch_name_is_not_handed_out_again() {
+        let first = Scratch::new().expect("scratch");
+        let dropped = first.path().to_path_buf();
+        drop(first);
+        let second = Scratch::new().expect("scratch");
+        assert_ne!(second.path(), dropped);
+    }
 
     #[test]
     fn a_link_resolves_inside_the_tree_only() {
