@@ -43,6 +43,8 @@ package's `version` field.
 | --- | --- |
 | `diamond` | present |
 | `two-consumers` | present |
+| `equal-depth-triggers` | present (`app` is reached through `zed` from `alpha` and through `amber` from `beta`, both at depth 1; the tie goes to the trigger whose own path is lower, `zed`, not to the lower name) |
+| `unequal-diamond` | present (`app` is reached through `zzz` and through `x`→`aaa`; its cascade names the shallower trigger, `zzz`) |
 | `transitive-chain` | present |
 | `cycle` | present (`out/error.json`) |
 | `version-workspace` | present (Cargo: discovery resolves `version.workspace = true` to a plain range; patch still admits → library omitted) |

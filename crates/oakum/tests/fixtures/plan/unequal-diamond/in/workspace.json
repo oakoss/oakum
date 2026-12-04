@@ -1,0 +1,48 @@
+{
+  "packages": [
+    {
+      "ecosystem": "cargo",
+      "name": "core",
+      "version": "0.1.3",
+      "resolves": "install",
+      "dependencies": []
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "x",
+      "version": "0.1.3",
+      "resolves": "build-binary",
+      "dependencies": [
+        { "on": "core", "kind": "normal", "range": "^0.1.3" }
+      ]
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "aaa",
+      "version": "0.1.3",
+      "resolves": "build-binary",
+      "dependencies": [
+        { "on": "x", "kind": "normal", "range": "^0.1.3" }
+      ]
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "zzz",
+      "version": "0.1.3",
+      "resolves": "build-binary",
+      "dependencies": [
+        { "on": "core", "kind": "normal", "range": "^0.1.3" }
+      ]
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "app",
+      "version": "0.1.3",
+      "resolves": "build-binary",
+      "dependencies": [
+        { "on": "aaa", "kind": "normal", "range": "^0.1.3" },
+        { "on": "zzz", "kind": "normal", "range": "^0.1.3" }
+      ]
+    }
+  ]
+}
