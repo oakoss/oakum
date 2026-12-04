@@ -26,7 +26,7 @@ pub(crate) use cargo_dep::{
 };
 pub use cargo_lock::{retarget_cargo_lock, CargoLockBump, CargoLockError};
 pub use catalog::{rewrite_catalog_yaml, AnchorNote, CatalogYamlError};
-pub(crate) use catalog_file::{from_pnpm_yaml, CatalogFile, Flag, Loose};
+pub(crate) use catalog_file::{from_pnpm_yaml, CatalogFile};
 pub use dependency_tables::{
     changed_outside_dependencies, npm_declaration_changes, npm_member_keys, parses_equal, NpmMoved,
     NpmSide,
@@ -41,11 +41,10 @@ pub use key_path::{
     parse_key_path, parse_write_key_path, replace_json_at_key, KeyPathError, KeySegment,
 };
 pub(crate) use npm_spec::split_name_version;
-pub(crate) use pnpm_lock::ignored_optional;
 pub use pnpm_lock::{
-    pnpm_lock_drift, pnpm_lock_reach, pnpm_locked_version, retarget_pnpm_lock, PnpmCatalogChange,
-    PnpmCatalogRef, PnpmImporterChange, PnpmLockDrift, PnpmLockDrifted, PnpmLockLeft,
-    PnpmLockLeftReason, PnpmLockRetarget, PnpmManifest,
+    pnpm_installed, pnpm_lock_drift, pnpm_lock_reach, pnpm_locked_version, retarget_pnpm_lock,
+    PnpmCatalogChange, PnpmCatalogRef, PnpmImporterChange, PnpmInstalled, PnpmLockDrift,
+    PnpmLockDrifted, PnpmLockLeft, PnpmLockLeftReason, PnpmLockRetarget, PnpmManifest,
 };
 pub use pnpm_root::{changed_catalog_entries, runtime_catalog_uses, CatalogEntry, Repinned};
 pub use rewrite::{

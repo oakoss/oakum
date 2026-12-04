@@ -286,6 +286,13 @@ fn push_hand_set(out: &mut String, state: &ReleaseState) {
 
 /// Filled for `status` alone (`release_state::unlinked`).
 fn push_unlinked(out: &mut String, state: &ReleaseState) {
+    if let Some(why) = state.unlinked_failure() {
+        let _ = writeln!(
+            out,
+            "\nNot checked for dependencies named like a member and installed from the registry: {why}"
+        );
+        return;
+    }
     if state.unlinked().is_empty() {
         return;
     }

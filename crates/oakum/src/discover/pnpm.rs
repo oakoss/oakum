@@ -1,6 +1,6 @@
 //! pnpm adapter: `pnpm root -w` + `pnpm list -r --depth -1 --json`.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -10,7 +10,7 @@ use serde::Deserialize;
 
 use super::paths::{ensure_contained, normalize_for_containment, repo_relative};
 use super::DiscoverError;
-use crate::manifest::{ignored_optional, split_name_version, CatalogFile, Flag, Loose};
+use crate::manifest::{split_name_version, CatalogFile};
 use crate::plan::{
     Bounds, BuildResolution, DeclaredRange, Dependency, DependencyKind, Ecosystem, Package,
     PackageId, ResolvesDependenciesAt, Tracking, UnlinkedDependency, Workspace,
@@ -491,14 +491,7 @@ fn map_package(
             }
         }
     }
-    unlinked.retain(|dependency| {
-        installs_from(
-            manifest,
-            &catalogs.installs,
-            dependency.kind,
-            &dependency.declared_as,
-        )
-    });
+    unlinked.retain(|dependency| !set_aside(manifest, dependency.kind, &dependency.declared_as));
 
     Ok(Package::new(
         PackageId::new(Ecosystem::Npm, name),
@@ -517,26 +510,18 @@ fn npm_ships_library(manifest: &PackageManifest) -> bool {
     manifest.main.is_some() || manifest.exports.is_some()
 }
 
-/// Whether pnpm installs `key` as this section declares it, by the same rules
-/// `expected_sections` in the lockfile check follows. An override is keyed by
-/// the manifest key, so an alias answers to its own name.
-fn installs_from(
-    manifest: &PackageManifest,
-    installs: &Installs,
-    kind: DependencyKind,
-    key: &str,
-) -> bool {
+/// pnpm installs one declaration per key: optional over ordinary over dev,
+/// and a peer only where no other section names it. Measured with pnpm 12.16.1.
+fn set_aside(manifest: &PackageManifest, kind: DependencyKind, key: &str) -> bool {
     let optional = manifest.optional_dependencies.contains_key(key);
     let ordinary = manifest.dependencies.contains_key(key);
     let dev = manifest.dev_dependencies.contains_key(key);
-    !installs.linked.contains(key)
-        && match kind {
-            DependencyKind::Optional => !ignored_optional(&installs.ignored_optional, key),
-            DependencyKind::Normal => !optional,
-            DependencyKind::Development => !optional && !ordinary,
-            DependencyKind::Peer => !installs.no_peers && !optional && !ordinary && !dev,
-            DependencyKind::Build => false,
-        }
+    match kind {
+        DependencyKind::Optional | DependencyKind::Build => false,
+        DependencyKind::Normal => optional,
+        DependencyKind::Development => optional || ordinary,
+        DependencyKind::Peer => optional || ordinary || dev,
+    }
 }
 
 /// pnpm installs a range the member's version does not satisfy from the
@@ -778,18 +763,6 @@ struct CatalogTable {
     path: Option<PathBuf>,
     default: BTreeMap<String, String>,
     named: BTreeMap<String, BTreeMap<String, String>>,
-    installs: Installs,
-}
-
-/// `pnpm-workspace.yaml` settings deciding whether pnpm installs a declaration.
-#[derive(Debug, Default)]
-struct Installs {
-    /// `overrides` selectors whose value is `workspace:`. Matched against a
-    /// manifest key whole, so one with a parent or a range matches none; that,
-    /// and a `link:` value naming the member, err toward saying too much.
-    linked: BTreeSet<String>,
-    no_peers: bool,
-    ignored_optional: Vec<String>,
 }
 
 impl CatalogTable {
@@ -819,7 +792,6 @@ impl CatalogTable {
             path: Some(path),
             default,
             named,
-            installs: Installs::default(),
         }
     }
 
@@ -937,42 +909,12 @@ fn load_pnpm_catalogs(path: &Path) -> Result<CatalogTable, DiscoverError> {
             ),
         });
     }
-    let installs = Installs {
-        linked: file
-            .overrides
-            .as_ref()
-            .and_then(Loose::read)
-            .into_iter()
-            .flatten()
-            .filter(|(_, value)| {
-                value
-                    .read()
-                    .is_some_and(|value| value.starts_with("workspace:"))
-            })
-            .map(|(selector, _)| selector.clone())
-            .collect(),
-        no_peers: file
-            .auto_install_peers
-            .as_ref()
-            .and_then(Loose::read)
-            .and_then(Flag::value)
-            .is_some_and(|install| !install),
-        ignored_optional: file
-            .ignored_optional_dependencies
-            .as_ref()
-            .and_then(Loose::read)
-            .cloned()
-            .unwrap_or_default(),
-    };
     let mut named = CatalogFile::string_tables(file.catalogs.unwrap_or_default());
     let default = match file.catalog {
         Some(catalog) => CatalogFile::string_pins(catalog),
         None => named.remove("default").unwrap_or_default(),
     };
-    Ok(CatalogTable {
-        installs,
-        ..CatalogTable::loaded(path.to_path_buf(), default, named)
-    })
+    Ok(CatalogTable::loaded(path.to_path_buf(), default, named))
 }
 
 #[derive(Debug, Deserialize)]
@@ -1986,11 +1928,9 @@ mod tests {
         assert_eq!(linked.unlinked_dependencies(), []);
     }
 
-    /// pnpm installs one declaration per key: optional over ordinary over dev,
-    /// and a peer only where no other section names it. A workspace override
-    /// may link the rest. Measured with pnpm 12.16.1.
+    /// Settings pnpm applies are read from the lockfile (`status_cli`).
     #[test]
-    fn a_declaration_pnpm_sets_aside_or_an_override_targets_is_not_unlinked() {
+    fn a_declaration_pnpm_sets_aside_is_not_unlinked() {
         for (label, declared, yaml) in [
             (
                 "set-aside-dev",
@@ -2017,41 +1957,6 @@ mod tests {
                 r#""optionalDependencies":{"is-number":"workspace:*"},"peerDependencies":{"is-number":"7.0.0"}"#,
                 "",
             ),
-            (
-                "overridden",
-                r#""dependencies":{"is-number":"7.0.0"}"#,
-                "overrides:\n  is-number: 'workspace:*'\n",
-            ),
-            (
-                "overridden-alias",
-                r#""dependencies":{"num":"npm:is-number@7.0.0"}"#,
-                "overrides:\n  num: 'workspace:is-number@*'\n",
-            ),
-            (
-                "peers-not-installed",
-                r#""peerDependencies":{"is-number":"7.0.0"}"#,
-                "autoInstallPeers: false\n",
-            ),
-            (
-                "peers-not-installed-quoted",
-                r#""peerDependencies":{"is-number":"7.0.0"}"#,
-                "autoInstallPeers: 'false'\n",
-            ),
-            (
-                "peers-not-installed-no",
-                r#""peerDependencies":{"is-number":"7.0.0"}"#,
-                "autoInstallPeers: no\n",
-            ),
-            (
-                "peers-not-installed-quoted-off",
-                r#""peerDependencies":{"is-number":"7.0.0"}"#,
-                "autoInstallPeers: ' OFF '\n",
-            ),
-            (
-                "optional-ignored",
-                r#""optionalDependencies":{"is-number":"7.0.0"}"#,
-                "ignoredOptionalDependencies:\n  - is-*\n",
-            ),
         ] {
             assert_eq!(
                 beside_is_number(label, declared, yaml).unlinked_dependencies(),
@@ -2061,10 +1966,8 @@ mod tests {
         }
     }
 
-    /// An override reaching some other declaration, or pinning another
-    /// registry version, leaves this one installed from the registry.
     #[test]
-    fn a_declaration_pnpm_installs_from_the_registry_stays_unlinked() {
+    fn the_declaration_pnpm_installs_stays_unlinked() {
         for (label, declared, yaml, kind) in [
             (
                 "kept-ordinary",
@@ -2073,46 +1976,16 @@ mod tests {
                 DependencyKind::Normal,
             ),
             (
+                "kept-ordinary-over-dev",
+                r#""dependencies":{"is-number":"7.0.0"},"devDependencies":{"is-number":"6.0.0"}"#,
+                "",
+                DependencyKind::Normal,
+            ),
+            (
                 "kept-lone-peer",
                 r#""peerDependencies":{"is-number":"7.0.0"}"#,
                 "",
                 DependencyKind::Peer,
-            ),
-            (
-                "override-with-a-range",
-                r#""dependencies":{"is-number":"7.0.0"}"#,
-                "overrides:\n  'is-number@<2': 'workspace:*'\n",
-                DependencyKind::Normal,
-            ),
-            (
-                "override-under-a-parent",
-                r#""dependencies":{"is-number":"7.0.0"}"#,
-                "overrides:\n  'foo>is-number': 'workspace:*'\n",
-                DependencyKind::Normal,
-            ),
-            (
-                "override-of-the-real-name",
-                r#""dependencies":{"num":"npm:is-number@7.0.0"}"#,
-                "overrides:\n  is-number: 'workspace:*'\n",
-                DependencyKind::Normal,
-            ),
-            (
-                "override-to-the-registry",
-                r#""dependencies":{"is-number":"7.0.0"}"#,
-                "overrides:\n  is-number: '6.0.0'\n",
-                DependencyKind::Normal,
-            ),
-            (
-                "overrides-not-a-map",
-                r#""dependencies":{"is-number":"7.0.0"}"#,
-                "overrides: [is-number]\n",
-                DependencyKind::Normal,
-            ),
-            (
-                "optional-not-ignored",
-                r#""optionalDependencies":{"is-number":"7.0.0"}"#,
-                "ignoredOptionalDependencies:\n  - is-*\n  - '!is-number'\n",
-                DependencyKind::Optional,
             ),
         ] {
             let package = beside_is_number(label, declared, yaml);

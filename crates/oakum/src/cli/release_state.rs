@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use oakum::manifest::PnpmInstalled;
 use oakum::plan::{
     aggregate_with_updates, compose_managed, declared_range, explain_plan, AggregatedBump,
     BumpFile, CascadeAs, ComposeError, DependencyUpdate, Explain, Origin, PackageId, Plan,
@@ -15,6 +16,7 @@ use super::coverage::{self, BranchBumpFiles, Covering};
 use super::generate::resolve_from_ref;
 use super::git::Git;
 use super::intent::{load_coverage_intent, load_plan_intent, DroppedIntent, PlanIntent};
+use super::lockfiles;
 use super::preconditions;
 use super::render::NextStep;
 use super::repository;
@@ -160,14 +162,12 @@ pub(super) fn release_state(
     let state = dropped
         .report(ReleaseState::from_plan(&plan, coverage, target))
         .with_hand_set(hand_set)
-        .with_unlinked(
-            if matches!(target, RenderTarget::Status | RenderTarget::Summary) {
-                unlinked(config, &workspace)
-            } else {
-                Vec::new()
-            },
-        )
         .with_retired(preconditions::retired_packages(&git, config, &workspace));
+    let state = if matches!(target, RenderTarget::Status | RenderTarget::Summary) {
+        state.with_unlinked(unlinked(repo, config, &workspace))
+    } else {
+        state
+    };
     let state = if preconditions::manages_nothing(config, &workspace) {
         state.managing_nothing()
     } else if preconditions::selection_is_empty(config, &workspace) {
@@ -180,9 +180,14 @@ pub(super) fn release_state(
 
 /// For `status` alone: on a pull request's comment or job summary a deliberate
 /// registry pin would be reported on every run. Excluded dependents are left
-/// out, since an exclusion is a decision.
-fn unlinked(config: &LoadedConfig, workspace: &Workspace) -> Vec<Unlinked> {
-    workspace
+/// out, since an exclusion is a decision. Discovery names the candidates; the
+/// lockfile says which pnpm fetched.
+fn unlinked(
+    repo: &repository::Repository,
+    config: &LoadedConfig,
+    workspace: &Workspace,
+) -> Result<Vec<Unlinked>, String> {
+    let candidates: Vec<(&str, Unlinked)> = workspace
         .packages()
         .filter(|package| config.standing(package) != coverage::Standing::Excluded)
         .flat_map(|package| {
@@ -192,14 +197,27 @@ fn unlinked(config: &LoadedConfig, workspace: &Workspace) -> Vec<Unlinked> {
                 .filter_map(move |dependency| {
                     let member =
                         workspace.get(&PackageId::new(package.id().ecosystem, &dependency.on))?;
-                    Some(Unlinked::new(
-                        package.id().clone(),
-                        dependency,
-                        member.version().clone(),
+                    Some((
+                        package.manifest_dir(),
+                        Unlinked::new(package.id().clone(), dependency, member.version().clone()),
                     ))
                 })
         })
-        .collect()
+        .collect();
+    if candidates.is_empty() {
+        return Ok(Vec::new());
+    }
+    let wanted: Vec<(&str, &str)> = candidates
+        .iter()
+        .map(|(dir, entry)| (*dir, entry.declared_as()))
+        .collect();
+    let installed = lockfiles::pnpm_installs(repo, workspace, &wanted)?;
+    Ok(candidates
+        .into_iter()
+        .zip(installed)
+        .filter(|(_, installed)| *installed == PnpmInstalled::Fetched)
+        .map(|((_, entry), _)| entry)
+        .collect())
 }
 
 /// The branch's own intent, as `check` reads it for coverage: the plan's also

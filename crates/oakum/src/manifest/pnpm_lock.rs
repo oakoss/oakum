@@ -26,10 +26,11 @@ use super::json::{json_string, JsonEditError};
 use super::yaml_scalar::{apply_edits, find_yaml_scalar};
 
 mod drift;
+mod installed;
 mod reach;
 
-pub(crate) use drift::ignored as ignored_optional;
 pub use drift::{pnpm_lock_drift, PnpmLockDrift, PnpmLockDrifted, PnpmManifest};
+pub use installed::{pnpm_installed, PnpmInstalled};
 pub use reach::{pnpm_lock_reach, pnpm_locked_version};
 
 /// Lockfile formats whose importer and catalog shapes were measured: pnpm 9

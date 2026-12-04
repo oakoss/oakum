@@ -4,7 +4,9 @@
 
 use std::path::Path;
 
-use oakum::manifest::{pnpm_lock_drift, PnpmManifest};
+use oakum::manifest::{
+    pnpm_installed, pnpm_lock_drift, PnpmInstalled, PnpmLockDrift, PnpmManifest,
+};
 use oakum::plan::Workspace;
 
 use super::fs::{read_resolved_text, repo_path_display};
@@ -21,18 +23,36 @@ pub(super) fn evaluate_pnpm_lock(repo: &Repository, workspace: &Workspace) -> Lo
     }
 }
 
-fn pnpm_lock_report(repo: &Repository, workspace: &Workspace) -> Result<LookReport, CliError> {
-    let Some(lock_dir) = workspace.pnpm_lock_dir() else {
-        return Ok(LookReport::default());
-    };
-    let path = Path::new(lock_dir).join(PNPM_LOCK);
-    let Some(text) = read_resolved_text(repo.dir(), &path)? else {
-        return Ok(LookReport::default());
-    };
-    let shown = repo_path_display(&path);
+struct PnpmLock<'a> {
+    dir: &'a str,
+    shown: String,
+    text: String,
+}
 
-    // The projects pnpm lists today, not every importer the lockfile kept.
-    let mut projects: Vec<&str> = vec![lock_dir];
+/// `None` without a pnpm workspace or without its lockfile.
+fn read_pnpm_lock<'a>(
+    repo: &Repository,
+    workspace: &'a Workspace,
+) -> Result<Option<PnpmLock<'a>>, CliError> {
+    let Some(dir) = workspace.pnpm_lock_dir() else {
+        return Ok(None);
+    };
+    let path = Path::new(dir).join(PNPM_LOCK);
+    Ok(read_resolved_text(repo.dir(), &path)?.map(|text| PnpmLock {
+        dir,
+        shown: repo_path_display(&path),
+        text,
+    }))
+}
+
+/// The lockfile against the projects pnpm lists today, not every importer it
+/// kept.
+fn drift(
+    repo: &Repository,
+    workspace: &Workspace,
+    lock: &PnpmLock<'_>,
+) -> Result<PnpmLockDrift, CliError> {
+    let mut projects: Vec<&str> = vec![lock.dir];
     for project in workspace.pnpm_projects() {
         if !projects.contains(&project.as_str()) {
             projects.push(project);
@@ -41,28 +61,39 @@ fn pnpm_lock_report(repo: &Repository, workspace: &Workspace) -> Result<LookRepo
     let manifests: Vec<PnpmManifest> = projects
         .into_iter()
         .map(|dir| PnpmManifest {
-            importer: pnpm_importer(lock_dir, dir),
+            importer: pnpm_importer(lock.dir, dir),
             text: read_resolved_text(repo.dir(), &Path::new(dir).join("package.json"))
                 .map_err(|err| err.detail()),
         })
         .collect();
     let workspace_file =
-        read_resolved_text(repo.dir(), &Path::new(lock_dir).join("pnpm-workspace.yaml"))?;
+        read_resolved_text(repo.dir(), &Path::new(lock.dir).join("pnpm-workspace.yaml"))?;
+    pnpm_lock_drift(&lock.text, lock.dir, &manifests, workspace_file.as_deref())
+        .map_err(|why| CliError::unverified(format!("unverified: `{}`: {why}", lock.shown)))
+}
 
-    let drift = pnpm_lock_drift(&text, lock_dir, &manifests, workspace_file.as_deref())
-        .map_err(|why| CliError::unverified(format!("unverified: `{shown}`: {why}")))?;
+fn install_fix(lock_dir: &str) -> String {
+    if lock_dir.is_empty() {
+        String::from("run `pnpm install` to update it")
+    } else {
+        format!("run `pnpm install` in `{lock_dir}` to update it")
+    }
+}
+
+fn pnpm_lock_report(repo: &Repository, workspace: &Workspace) -> Result<LookReport, CliError> {
+    let Some(lock) = read_pnpm_lock(repo, workspace)? else {
+        return Ok(LookReport::default());
+    };
+    let shown = &lock.shown;
+    let drift = drift(repo, workspace, &lock)?;
     let mut refusals = Vec::new();
     if !drift.drifted.is_empty() {
-        let fix = if lock_dir.is_empty() {
-            String::from("run `pnpm install` to update it")
-        } else {
-            format!("run `pnpm install` in `{lock_dir}` to update it")
-        };
         refusals.push(Refusal {
             error: CliError::new(format!(
-                "`{shown}` has drifted from {} manifest or catalog entr{}; {fix}",
+                "`{shown}` has drifted from {} manifest or catalog entr{}; {}",
                 drift.drifted.len(),
-                plural(drift.drifted.len())
+                plural(drift.drifted.len()),
+                install_fix(lock.dir)
             )),
             lines: drift.drifted.iter().map(ToString::to_string).collect(),
         });
@@ -92,6 +123,35 @@ fn pnpm_lock_report(repo: &Repository, workspace: &Workspace) -> Result<LookRepo
         )],
         ..LookReport::default()
     })
+}
+
+/// What pnpm installed for each `(manifest dir, key)`, read only from a
+/// lockfile that agrees with the manifests; `Err` says why it was not read.
+pub(super) fn pnpm_installs(
+    repo: &Repository,
+    workspace: &Workspace,
+    wanted: &[(&str, &str)],
+) -> Result<Vec<PnpmInstalled>, String> {
+    let lock = read_pnpm_lock(repo, workspace)
+        .map_err(|err| err.detail())?
+        .ok_or_else(|| format!("there is no `{PNPM_LOCK}`; run `pnpm install` to write one"))?;
+    let shown = &lock.shown;
+    let drift = drift(repo, workspace, &lock).map_err(|err| err.detail())?;
+    if !drift.drifted.is_empty() || !drift.unread.is_empty() {
+        return Err(format!(
+            "`{shown}` does not agree with the manifests; {}",
+            install_fix(lock.dir)
+        ));
+    }
+    let wanted: Vec<(String, &str)> = wanted
+        .iter()
+        .map(|&(dir, key)| (pnpm_importer(lock.dir, dir), key))
+        .collect();
+    let wanted: Vec<(&str, &str)> = wanted
+        .iter()
+        .map(|(importer, key)| (importer.as_str(), *key))
+        .collect();
+    pnpm_installed(&lock.text, &wanted).map_err(|why| format!("`{shown}`: {why}"))
 }
 
 fn plural(count: usize) -> &'static str {

@@ -728,8 +728,47 @@ fn a_bun_workspace_catalog_is_named_as_unsupported() {
     }
 }
 
+/// What pnpm 12.26.0 wrote for [`unlinked_repo`]: both from the registry.
+const UNLINKED_LOCK: &str = "lockfileVersion: '9.0'
+
+settings:
+  autoInstallPeers: true
+  excludeLinksFromLockfile: false
+
+catalogs:
+  default:
+    a:
+      specifier: ^1.0.0
+      version: 1.0.2
+
+importers:
+
+  .: {}
+
+  pkgs/a: {}
+
+  pkgs/app:
+    dependencies:
+      a:
+        specifier: 'catalog:'
+        version: 1.0.2
+    devDependencies:
+      old-a:
+        specifier: npm:a@1.0.0
+        version: a@1.0.0
+";
+
 /// Member `a` at 2.0.0, and `app` naming it with ranges 2.0.0 does not meet.
 fn unlinked_repo(label: &str, config: &str) -> Fixture {
+    unlinked_repo_locked(label, config, "", Some(UNLINKED_LOCK))
+}
+
+fn unlinked_repo_locked(
+    label: &str,
+    config: &str,
+    workspace_extra: &str,
+    lock: Option<&str>,
+) -> Fixture {
     let root = temp_repo(label);
     fs::create_dir_all(root.join("pkgs/a")).expect("a");
     fs::create_dir_all(root.join("pkgs/app")).expect("app");
@@ -740,9 +779,12 @@ fn unlinked_repo(label: &str, config: &str) -> Fixture {
     .expect("root");
     fs::write(
         root.join("pnpm-workspace.yaml"),
-        "packages:\n  - 'pkgs/*'\ncatalog:\n  a: '^1.0.0'\n",
+        format!("packages:\n  - 'pkgs/*'\ncatalog:\n  a: '^1.0.0'\n{workspace_extra}"),
     )
     .expect("workspace");
+    if let Some(lock) = lock {
+        fs::write(root.join("pnpm-lock.yaml"), lock).expect("lock");
+    }
     fs::write(
         root.join("pkgs/a/package.json"),
         "{\"name\":\"a\",\"version\":\"2.0.0\"}\n",
@@ -788,9 +830,94 @@ fn status_names_a_member_named_dependency_pnpm_does_not_link() {
         "{json}"
     );
 
+    assert_eq!(json["unlinked_look"], "ran", "{json}");
+
     let excluded = unlinked_repo("unlinked-excluded", "exclude = [\"app\"]\n");
     let text = summary(&excluded, &[]);
     assert!(!text.contains("installed from the registry"), "{text}");
+}
+
+/// pnpm applies an override with a parent selector and records the link in
+/// the lockfile.
+#[test]
+fn status_reads_what_pnpm_linked_from_the_lockfile() {
+    let lock = UNLINKED_LOCK
+        .replace(
+            "catalogs:\n  default:\n    a:\n      specifier: ^1.0.0\n      version: 1.0.2\n",
+            "overrides:\n  app>a: workspace:*\n",
+        )
+        .replace(
+            "      a:\n        specifier: 'catalog:'\n        version: 1.0.2\n",
+            "      a:\n        specifier: workspace:*\n        version: link:../a\n",
+        );
+    let root = unlinked_repo_locked(
+        "unlinked-override",
+        "",
+        "overrides:\n  'app>a': 'workspace:*'\n",
+        Some(&lock),
+    );
+    let json: Value = serde_json::from_str(&summary(&root, &["--json"])).expect("json");
+    assert_eq!(json["unlinked_look"], "ran", "{json}");
+    let listed: Vec<&str> = json["unlinked"]
+        .as_array()
+        .expect("unlinked")
+        .iter()
+        .map(|entry| entry["declared_as"].as_str().expect("declared_as"))
+        .collect();
+    assert_eq!(listed, ["old-a"], "{json}");
+}
+
+#[test]
+fn status_needs_no_lockfile_when_nothing_is_named_like_a_member() {
+    let root = temp_repo("unlinked-none");
+    cargo_package(&root, "demo", "0.1.0");
+    let text = summary(&root, &[]);
+    assert!(!text.contains("Not checked for dependencies"), "{text}");
+    let json: Value = serde_json::from_str(&summary(&root, &["--json"])).expect("json");
+    assert_eq!(json["unlinked_look"], "ran", "{json}");
+    assert_eq!(json["unlinked_failure"], Value::Null, "{json}");
+}
+
+/// Without a lockfile that agrees with the manifests, `status` says it did not
+/// look, rather than an empty list that reads as none.
+#[test]
+fn status_says_when_it_could_not_read_the_lockfile() {
+    let stale = UNLINKED_LOCK.replace(
+        "    devDependencies:\n      old-a:\n        specifier: npm:a@1.0.0\n        version: a@1.0.0\n",
+        "",
+    );
+    for (label, lock, why) in [
+        (
+            "unlinked-no-lock",
+            None,
+            "there is no `pnpm-lock.yaml`; run `pnpm install` to write one",
+        ),
+        (
+            "unlinked-stale-lock",
+            Some(stale.as_str()),
+            "`pnpm-lock.yaml` does not agree with the manifests; run `pnpm install` to update it",
+        ),
+    ] {
+        let root = unlinked_repo_locked(label, "", "", lock);
+        let output = oakum(&root).arg("status").output().expect("oakum");
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{label}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            text.contains(&format!(
+                "Not checked for dependencies named like a member and installed from the registry: {why}\n"
+            )),
+            "{label}: {text}"
+        );
+        let json: Value = serde_json::from_str(&summary(&root, &["--json"])).expect("json");
+        assert_eq!(json["unlinked_look"], "failed", "{label}: {json}");
+        assert_eq!(json["unlinked_failure"], why, "{label}: {json}");
+        assert_eq!(json["unlinked"], serde_json::json!([]), "{label}: {json}");
+    }
 }
 
 /// The summary is a report a person reads, and pnpm takes any package name.
