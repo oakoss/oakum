@@ -34,7 +34,8 @@ pub(crate) enum Loose<T> {
     Other(serde::de::IgnoredAny),
 }
 
-/// A boolean setting, which pnpm also reads from `'true'` and `'false'`.
+/// A boolean setting. pnpm 12.26.0 also reads `yes`, `y`, `on`, `no`, `n`
+/// and `off`, quoted or not, in any case and trimmed, and refuses other words.
 #[derive(Debug, Deserialize)]
 #[serde(untagged)]
 pub(crate) enum Flag {
@@ -46,9 +47,9 @@ impl Flag {
     pub(crate) fn value(&self) -> Option<bool> {
         match self {
             Self::Bool(value) => Some(*value),
-            Self::Text(text) => match text.as_str() {
-                "true" => Some(true),
-                "false" => Some(false),
+            Self::Text(text) => match text.trim().to_ascii_lowercase().as_str() {
+                "true" | "yes" | "y" | "on" => Some(true),
+                "false" | "no" | "n" | "off" => Some(false),
                 _ => None,
             },
         }
@@ -64,9 +65,17 @@ impl<T> Loose<T> {
     }
 }
 
+/// pnpm writes YAML 1.2, where only `true` and `false` are booleans: a
+/// package named `n`, `y` or `on` is a bare key in its files.
+pub(crate) fn from_pnpm_yaml<'de, T: Deserialize<'de>>(
+    text: &'de str,
+) -> Result<T, serde_saphyr::Error> {
+    serde_saphyr::from_str_with_options(text, serde_saphyr::options! { strict_booleans: true })
+}
+
 impl CatalogFile {
     pub(crate) fn parse(text: &str) -> Result<Self, serde_saphyr::Error> {
-        serde_saphyr::from_str(text)
+        from_pnpm_yaml(text)
     }
 
     pub(crate) fn string_at<'a>(&'a self, path: &[&str]) -> Option<&'a str> {

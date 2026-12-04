@@ -2038,6 +2038,16 @@ mod tests {
                 "autoInstallPeers: 'false'\n",
             ),
             (
+                "peers-not-installed-no",
+                r#""peerDependencies":{"is-number":"7.0.0"}"#,
+                "autoInstallPeers: no\n",
+            ),
+            (
+                "peers-not-installed-quoted-off",
+                r#""peerDependencies":{"is-number":"7.0.0"}"#,
+                "autoInstallPeers: ' OFF '\n",
+            ),
+            (
                 "optional-ignored",
                 r#""optionalDependencies":{"is-number":"7.0.0"}"#,
                 "ignoredOptionalDependencies:\n  - is-*\n",

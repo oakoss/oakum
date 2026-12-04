@@ -21,7 +21,7 @@ use saphyr_parser::{Event, Parser, Span as YamlSpan, SpannedEventReceiver};
 use serde::de::IgnoredAny;
 use serde::Deserialize;
 
-use super::catalog_file::CatalogFile;
+use super::catalog_file::{from_pnpm_yaml, CatalogFile};
 use super::json::{json_string, JsonEditError};
 use super::yaml_scalar::{apply_edits, find_yaml_scalar};
 
@@ -310,7 +310,7 @@ fn is_environment(text: &str) -> bool {
         )]
         importers: BTreeMap<String, BTreeMap<String, IgnoredAny>>,
     }
-    let Ok(environment) = serde_saphyr::from_str::<Environment>(text) else {
+    let Ok(environment) = from_pnpm_yaml::<Environment>(text) else {
         return false;
     };
     let mut importers = environment.importers.iter();
@@ -383,7 +383,7 @@ fn read_model(text: &str) -> Result<(&str, &str, Model), String> {
         }
         None => return Err(String::from("the lockfile could not be parsed")),
     }
-    let model = serde_saphyr::from_str::<Model>(body)
+    let model = from_pnpm_yaml::<Model>(body)
         .map_err(|_| String::from("the lockfile could not be parsed"))?;
     match &model.lockfile_version {
         Some(Text::Str(format)) if MEASURED_FORMATS.contains(&format.as_str()) => {}

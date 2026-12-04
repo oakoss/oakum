@@ -26,7 +26,7 @@ pub(crate) use cargo_dep::{
 };
 pub use cargo_lock::{retarget_cargo_lock, CargoLockBump, CargoLockError};
 pub use catalog::{rewrite_catalog_yaml, AnchorNote, CatalogYamlError};
-pub(crate) use catalog_file::{CatalogFile, Flag, Loose};
+pub(crate) use catalog_file::{from_pnpm_yaml, CatalogFile, Flag, Loose};
 pub use dependency_tables::{
     changed_outside_dependencies, npm_declaration_changes, npm_member_keys, parses_equal, NpmMoved,
     NpmSide,
