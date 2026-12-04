@@ -373,8 +373,8 @@ fn the_ci_summary_gates_on_every_other_job() {
     }
 }
 
-/// The Windows runners are the only jobs that compile `cfg(windows)` on every
-/// PR, so between them they must run the same three gates as Ubuntu.
+/// The Windows runners are the only jobs that compile `cfg(windows)`, so
+/// between them they must run the same three gates as Ubuntu.
 #[test]
 fn ci_runs_check_audit_and_test_on_windows() {
     let root = support::workspace_root();

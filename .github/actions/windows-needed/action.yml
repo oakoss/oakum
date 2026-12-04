@@ -1,0 +1,53 @@
+name: Windows needed
+description: >
+  Whether this run needs the Windows jobs. Only a pull request whose every
+  changed file is documentation (`docs/`, `.beads/`, or Markdown outside
+  `crates/`) is answered `false`; any other change, every non-pull-request
+  event, and an empty or capped file list answer `true`. A failed API call
+  fails the step.
+
+inputs:
+  token:
+    description: Token that can read the pull request's files.
+    required: true
+
+outputs:
+  run:
+    description: '`true` when the Windows steps should run.'
+    value: ${{ steps.decide.outputs.run }}
+
+runs:
+  using: composite
+  steps:
+    - name: Decide
+      id: decide
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        EVENT: ${{ github.event_name }}
+        REPO: ${{ github.repository }}
+        PR: ${{ github.event.pull_request.number }}
+      run: |
+        set -euo pipefail
+        if [ "$EVENT" != pull_request ]; then
+          echo run=true >>"$GITHUB_OUTPUT"
+          exit 0
+        fi
+        # A rename's old path counts too: moving code out of crates/ is a change.
+        files=$(gh api "repos/$REPO/pulls/$PR/files" --paginate \
+          --jq '.[] | .filename, (.previous_filename // empty)')
+        count=$(printf '%s' "$files" | grep -c '' || true)
+        # The endpoint lists at most 3000 files, so a full list may be cut short.
+        run=false
+        if [ "$count" -eq 0 ] || [ "$count" -ge 3000 ]; then
+          run=true
+        fi
+        while IFS= read -r file; do
+          case "$file" in
+            crates/*) run=true ;;
+            docs/* | .beads/* | *.md) ;;
+            *) run=true ;;
+          esac
+        done <<<"$files"
+        echo "Windows needed: $run ($count changed files)"
+        echo "run=$run" >>"$GITHUB_OUTPUT"
