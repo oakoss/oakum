@@ -273,17 +273,24 @@ impl fmt::Display for DependencyKind {
 /// repeat of those three, since one line cannot hold two ranges.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Dependency {
-    /// A package in the same ecosystem as the dependent, guaranteed for any
-    /// `Dependency` reached through a [`Workspace`], which is where the check
-    /// lives — [`Package`] can be built without it.
-    pub on: PackageId,
+    /// A name in [`Self::kind`]'s ecosystem, which [`Workspace::new`] holds
+    /// to the dependent's.
+    pub on: String,
     pub kind: DependencyKind,
-    /// The manifest key this edge is written under, which equals `on.name` unless
+    /// The manifest key this edge is written under, which equals `on` unless
     /// the dependent renamed it — Cargo's `alias = { package = "real" }`, npm's
     /// `"alias": "npm:real@^1.0.0"`. A renamed edge rewritten by name lands on
     /// the wrong entry, or on none.
     pub declared_as: String,
     pub range: DeclaredRange,
+}
+
+impl Dependency {
+    /// The package this edge points at.
+    #[must_use]
+    pub fn on_id(&self) -> PackageId {
+        PackageId::new(self.kind.ecosystem(), self.on.clone())
+    }
 }
 
 /// A member-named npm range the member's version does not satisfy: pnpm installs
@@ -630,7 +637,6 @@ impl Workspace {
     /// Returns [`WorkspaceError`] for a duplicate package, an empty set, or an
     /// edge that is any of the following:
     ///
-    /// - onto a package in another ecosystem
     /// - declared with another ecosystem's kind
     /// - written with a range protocol its ecosystem does not have
     /// - carrying bounds (or a path-linked shape) its ecosystem cannot express
@@ -665,16 +671,11 @@ impl Workspace {
             let id = &package.id;
             let mut seen = BTreeSet::new();
             for dependency in &package.dependencies {
-                if dependency.on.ecosystem != id.ecosystem {
-                    return Err(WorkspaceError::CrossEcosystemDependency {
-                        dependent: id.clone(),
-                        dependency: dependency.on.clone(),
-                    });
-                }
+                let on = PackageId::new(id.ecosystem, dependency.on.clone());
                 if dependency.kind.ecosystem() != id.ecosystem {
                     return Err(WorkspaceError::KindNotInEcosystem {
                         dependent: id.clone(),
-                        dependency: dependency.on.clone(),
+                        dependency: on,
                         kind: dependency.kind.clone(),
                     });
                 }
@@ -683,7 +684,7 @@ impl Workspace {
                     if !id.ecosystem.has_range_protocols() {
                         return Err(WorkspaceError::RangeNotInEcosystem {
                             dependent: id.clone(),
-                            dependency: dependency.on.clone(),
+                            dependency: on,
                             protocol,
                         });
                     }
@@ -691,13 +692,13 @@ impl Workspace {
                 if !dependency.range.fits_ecosystem(id.ecosystem) {
                     return Err(WorkspaceError::BoundsNotInEcosystem {
                         dependent: id.clone(),
-                        dependency: dependency.on.clone(),
+                        dependency: on,
                     });
                 }
-                if !map.contains_key(&dependency.on) {
+                if !map.contains_key(&on) {
                     return Err(WorkspaceError::UnknownDependency {
                         dependent: id.clone(),
-                        dependency: dependency.on.clone(),
+                        dependency: on,
                     });
                 }
                 // The manifest line, which the package it points at is no part
@@ -846,7 +847,7 @@ impl Workspace {
             package
                 .dependencies
                 .iter()
-                .filter(move |d| &d.on == id)
+                .filter(move |d| package.id.ecosystem == id.ecosystem && d.on == id.name)
                 .map(move |d| (package, d))
         })
     }
@@ -883,7 +884,7 @@ fn multi_package_cycle(packages: &BTreeMap<PackageId, Package>) -> Option<Vec<Pa
 
         if let Some(package) = packages.get(id) {
             for dependency in &package.dependencies {
-                let next = &dependency.on;
+                let next = &PackageId::new(id.ecosystem, dependency.on.clone());
                 match color.get(next).copied().unwrap_or(Color::White) {
                     Color::Gray => {
                         let start = path

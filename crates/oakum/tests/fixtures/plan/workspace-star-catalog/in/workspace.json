@@ -15,7 +15,6 @@
       "dependencies": [
         {
           "on": "core",
-          "ecosystem": "npm",
           "kind": "normal",
           "range": { "workspace-tracking": "exact" }
         }
@@ -29,7 +28,6 @@
       "dependencies": [
         {
           "on": "core",
-          "ecosystem": "npm",
           "kind": "normal",
           "range": { "catalog": { "bounds": "1.5.0" } }
         }

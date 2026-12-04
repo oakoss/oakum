@@ -158,14 +158,14 @@ fn collect_inherited(
     cargo_pins: &mut BTreeMap<String, String>,
     catalog_pins: &mut BTreeMap<(Option<String>, String), String>,
 ) -> Result<(), InheritedError> {
-    let Some(new) = new_versions.get(&dep.on) else {
+    let Some(new) = new_versions.get(&dep.on_id()) else {
         return Ok(());
     };
     match &dep.range {
         DeclaredRange::Catalog { name, bounds } => {
             let Some(range) = bounds.retargeted(new) else {
                 return Err(InheritedError::NotRetargetable {
-                    package: dep.on.clone(),
+                    package: dep.on_id(),
                 });
             };
             insert_pin(
@@ -182,7 +182,7 @@ fn collect_inherited(
             }
             let Some(range) = bounds.retargeted(new) else {
                 return Err(InheritedError::NotRetargetable {
-                    package: dep.on.clone(),
+                    package: dep.on_id(),
                 });
             };
             insert_pin(
@@ -371,7 +371,7 @@ mod tests {
 
     fn cargo_plain(name: &str, range: &str) -> Dependency {
         Dependency {
-            on: cargo(name),
+            on: name.to_owned(),
             kind: DependencyKind::cargo(CargoKind::Normal),
             declared_as: name.to_owned(),
             range: DeclaredRange::Plain(Bounds::from_cargo_text(range).expect("range")),
@@ -380,7 +380,7 @@ mod tests {
 
     fn catalog(name: Option<&str>, package: &str, range: &str) -> Dependency {
         Dependency {
-            on: npm(package),
+            on: package.to_owned(),
             kind: DependencyKind::Npm(NpmKind::Normal),
             declared_as: package.to_owned(),
             range: DeclaredRange::Catalog {
@@ -702,7 +702,7 @@ mod tests {
     #[test]
     fn workspace_tracking_is_not_a_catalog_pin() {
         let dep = Dependency {
-            on: npm("core"),
+            on: "core".into(),
             kind: DependencyKind::Npm(NpmKind::Normal),
             declared_as: "core".into(),
             range: DeclaredRange::WorkspaceTracking(Tracking::Exact),
@@ -835,7 +835,7 @@ mod tests {
             ..cargo_plain("lib", "^0.1.0")
         };
         let npm_plain = Dependency {
-            on: npm("ui"),
+            on: "ui".into(),
             kind: DependencyKind::Npm(NpmKind::Normal),
             declared_as: "ui".into(),
             range: DeclaredRange::Plain(Bounds::from_npm_text("^0.1.0").expect("range")),

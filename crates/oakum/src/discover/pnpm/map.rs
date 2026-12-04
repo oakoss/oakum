@@ -103,7 +103,7 @@ fn map_package(
                     continue;
                 }
                 dependencies.push(Dependency {
-                    on: PackageId::new(Ecosystem::Npm, on_name),
+                    on: on_name,
                     kind: DependencyKind::Npm(kind),
                     declared_as: declared_as.to_owned(),
                     range,
@@ -135,7 +135,7 @@ fn map_package(
                 dependencies.push(dependency);
             } else {
                 unlinked.push(UnlinkedDependency {
-                    on: dependency.on.name,
+                    on: dependency.on,
                     declared_as: dependency.declared_as,
                     kind,
                     range: dependency.range,
@@ -230,7 +230,7 @@ fn map_dependency(
 ) -> Result<Dependency, DiscoverError> {
     let range = parse_npm_declared_range(package, declared_as, range_text)?;
     Ok(Dependency {
-        on: PackageId::new(Ecosystem::Npm, on_name.to_owned()),
+        on: on_name.to_owned(),
         kind: DependencyKind::Npm(kind),
         declared_as: declared_as.to_owned(),
         range,

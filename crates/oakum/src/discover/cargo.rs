@@ -593,7 +593,7 @@ fn map_dependency(
     let range = declared_range(dependent, dep, &declared_as, kind, workspace_root)?;
 
     Ok(Dependency {
-        on: PackageId::new(Ecosystem::Cargo, dep.name.clone()),
+        on: dep.name.clone(),
         kind: DependencyKind::Cargo {
             kind,
             target: dep.target.clone(),
@@ -984,7 +984,7 @@ mod tests {
             .expect("app")
             .dependencies()
             .iter()
-            .find(|d| d.on.name == "core")
+            .find(|d| d.on == "core")
             .expect("edge")
             .clone();
         assert_eq!(edge.range, DeclaredRange::PathLinked);
@@ -1017,7 +1017,7 @@ mod tests {
             .expect("app")
             .dependencies()
             .iter()
-            .find(|d| d.on.name == "core")
+            .find(|d| d.on == "core")
             .expect("edge")
             .clone();
         let expected = DeclaredRange::Plain(Bounds::from_cargo_text("*").expect("*"));
@@ -1031,7 +1031,7 @@ mod tests {
             .expect("app")
             .dependencies()
             .iter()
-            .find(|d| d.on.name == "core")
+            .find(|d| d.on == "core")
             .expect("edge")
             .clone();
         let expected = DeclaredRange::Plain(Bounds::from_cargo_text("*").expect("*"));
@@ -1076,7 +1076,7 @@ mod tests {
         let normal = cli
             .dependencies()
             .iter()
-            .find(|d| d.on.name == "core" && d.kind == DependencyKind::cargo(CargoKind::Normal))
+            .find(|d| d.on == "core" && d.kind == DependencyKind::cargo(CargoKind::Normal))
             .expect("normal");
         assert!(matches!(normal.range, DeclaredRange::Plain(_)));
         let tool = workspace
@@ -1087,7 +1087,7 @@ mod tests {
             .iter()
             .find(|d| d.kind == DependencyKind::cargo(CargoKind::Development))
             .expect("dev");
-        assert_eq!(dev.on.name, "core");
+        assert_eq!(dev.on, "core");
     }
 
     #[test]

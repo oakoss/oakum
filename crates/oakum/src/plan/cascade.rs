@@ -244,7 +244,7 @@ mod tests {
             }
         };
         Dependency {
-            on,
+            on: on.name,
             kind,
             declared_as,
             range,

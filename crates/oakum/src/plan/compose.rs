@@ -246,7 +246,7 @@ fn dependencies_first(workspace: &Workspace) -> Vec<&Package> {
     for package in workspace.packages() {
         let on: BTreeSet<&PackageId> = package
             .runtime_dependencies()
-            .map(|dependency| &dependency.on)
+            .filter_map(|dependency| workspace.get(&dependency.on_id()).map(Package::id))
             .filter(|on| *on != package.id())
             .collect();
         waiting.insert(package.id(), on.len());
@@ -402,7 +402,7 @@ mod tests {
         let range =
             DeclaredRange::Plain(crate::plan::Bounds::from_cargo_text("^0.1.3").expect("range"));
         Dependency {
-            on,
+            on: on.name,
             kind,
             declared_as,
             range,

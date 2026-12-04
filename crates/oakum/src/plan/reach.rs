@@ -83,10 +83,9 @@ fn lowest_path(
         let Some(below) = workspace.get(&at).and_then(|package| {
             package
                 .runtime_dependencies()
-                .map(|dependency| &dependency.on)
-                .filter(|on| depth.get(*on) == Some(&step))
+                .map(super::workspace::Dependency::on_id)
+                .filter(|on| depth.get(on) == Some(&step))
                 .min()
-                .cloned()
         }) else {
             break;
         };
@@ -129,7 +128,7 @@ mod tests {
 
     fn on(name: &str, kind: DependencyKind) -> Dependency {
         Dependency {
-            on: id(name),
+            on: name.into(),
             kind,
             declared_as: name.into(),
             range: DeclaredRange::Plain(Bounds::from_cargo_text("^0.1.0").expect("range")),

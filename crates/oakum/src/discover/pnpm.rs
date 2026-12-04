@@ -744,7 +744,7 @@ mod tests {
         let edge = app
             .dependencies()
             .iter()
-            .find(|d| d.on.name == "@oakum/core" && d.declared_as == "@oakum/core")
+            .find(|d| d.on == "@oakum/core" && d.declared_as == "@oakum/core")
             .expect("edge");
         assert_eq!(edge.kind, DependencyKind::Npm(NpmKind::Normal));
         assert_eq!(
@@ -766,7 +766,7 @@ mod tests {
             .iter()
             .find(|d| d.declared_as == "core-alias")
             .expect("alias edge");
-        assert_eq!(edge.on.name, "@oakum/core");
+        assert_eq!(edge.on, "@oakum/core");
         assert_eq!(
             edge.range,
             DeclaredRange::WorkspaceTracking(Tracking::Exact)
@@ -785,7 +785,7 @@ mod tests {
             .dependencies()
             .iter()
             .find(|d| {
-                d.on.name == "@oakum/config" && d.kind == DependencyKind::Npm(NpmKind::Development)
+                d.on == "@oakum/config" && d.kind == DependencyKind::Npm(NpmKind::Development)
             })
             .expect("dev edge");
         assert_eq!(
@@ -808,7 +808,7 @@ mod tests {
         let peer = app
             .dependencies()
             .iter()
-            .find(|d| d.on.name == "@oakum/config" && d.kind == DependencyKind::Npm(NpmKind::Peer))
+            .find(|d| d.on == "@oakum/config" && d.kind == DependencyKind::Npm(NpmKind::Peer))
             .expect("peer edge");
         assert_eq!(
             peer.range,
@@ -817,9 +817,7 @@ mod tests {
         let optional = app
             .dependencies()
             .iter()
-            .find(|d| {
-                d.on.name == "@oakum/config" && d.kind == DependencyKind::Npm(NpmKind::Optional)
-            })
+            .find(|d| d.on == "@oakum/config" && d.kind == DependencyKind::Npm(NpmKind::Optional))
             .expect("optional edge");
         assert_eq!(
             optional.range,
@@ -924,7 +922,7 @@ mod tests {
             "one effective edge for the shadowed alias, got {alias_edges:?}"
         );
         assert_eq!(
-            alias_edges[0].on.name, "@oakum/other",
+            alias_edges[0].on, "@oakum/other",
             "the shadowed alias must not create an edge to @oakum/lib"
         );
         assert_eq!(alias_edges[0].kind, DependencyKind::Npm(NpmKind::Optional));
@@ -1368,7 +1366,7 @@ mod tests {
             .expect("pkg")
             .dependencies()
             .iter()
-            .find(|d| d.on.name == "@oakum/dep")
+            .find(|d| d.on == "@oakum/dep")
             .expect("edge");
         assert!(matches!(
             &edge.range,
@@ -1717,7 +1715,7 @@ mod tests {
             .expect("pkg")
             .dependencies()
             .iter()
-            .find(|d| d.on.name == "@oakum/core")
+            .find(|d| d.on == "@oakum/core")
             .expect("aliased edge");
         assert_eq!(edge.declared_as, "core-legacy");
         assert!(matches!(
