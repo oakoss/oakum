@@ -27,7 +27,7 @@ which parse with the wrong meaning, and which approaches fit ADR-0024?
   [ADR-0024](../decisions/0024-no-std-plan-crate.md),
   [ADR-0003](../decisions/0003-write-only-what-a-command-owns.md)
 - In-repo: `cargos_grammar_reads_a_bare_version_as_a_caret` in
-  `crates/oakum/src/plan/workspace.rs`; path `req=*` shape in
+  `crates/oakum/src/plan/workspace/tests.rs`; path `req=*` shape in
   [cargo metadata edge shapes](cargo-metadata-edge-shapes.md)
 - Scratch workspace `/tmp/oakum_path_req_probe`, `cargo metadata --no-deps`,
   2026-08-20: path-only vs `path` + `version = "*"`
