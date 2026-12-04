@@ -119,7 +119,7 @@ impl core::error::Error for Leftover {}
 /// attributed tags on the same commit: do not pick a winner.
 ///
 /// `bare_candidate` selects which packages may own a bare tag. Product paths
-/// pass [`crate::config::Config::tag_managed`]. Prefixed matching still uses
+/// pass [`crate::config::OakumConfig::tag_managed`]. Prefixed matching still uses
 /// the full workspace.
 pub fn resolve_commit_tags(
     tags: &[&str],

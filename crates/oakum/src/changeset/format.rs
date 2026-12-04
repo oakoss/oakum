@@ -136,7 +136,7 @@ pub fn parse(text: &str) -> Result<ChangeFile, ParseError> {
 
 /// Like [`parse`], but accepts quoted unscoped keys (`"pkg": patch`).
 /// `@changesets/cli` quotes every key; `migrate` rewrites those files
-/// into the intersection grammar [`write`] emits.
+/// into the intersection grammar [`write()`] emits.
 ///
 /// # Errors
 ///

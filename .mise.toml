@@ -105,6 +105,8 @@ run = [
   "test -z \"$(git config --get core.hooksPath || true)\" || { echo 'core.hooksPath is set — git is bypassing lefthook; run: git config --unset core.hooksPath'; exit 1; }",
   "cargo fmt --check",
   "cargo clippy --workspace --all-targets --locked -- -D warnings",
+  # Private items too: rustdoc 1.99.1 still flags a public doc linking one.
+  "RUSTDOCFLAGS='-D warnings' cargo doc --workspace --no-deps --locked --document-private-items",
   "dprint check",
   "rumdl check .",
   "shellcheck .beads/hooks/* $(git ls-files '*.sh')",

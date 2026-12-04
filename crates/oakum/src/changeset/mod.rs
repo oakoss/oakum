@@ -1,9 +1,9 @@
 //! Change files: the changeset-format intersection and directory reading rules.
 //!
-//! [`format`] is pure string parse/write (ADR-0005 / `okm-ep0`). [`read`] applies
+//! `format` is pure string parse/write (ADR-0005 / `okm-ep0`). `read` applies
 //! the discovery rules from `docs/specs/bump-files.md` (`okm-wnp`): skip list,
 //! resolve names against a workspace, skip malformed bodies and continue.
-//! [`add`] parses `--packages` and slugifies stems for the binary's write path.
+//! `add` parses `--packages` and slugifies stems for the binary's write path.
 //! Listing `.changeset/` on disk is left to the I/O boundary that owns the path
 //! (ADR-0002); this module takes already-loaded `(name, body)` pairs.
 

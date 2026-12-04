@@ -76,7 +76,7 @@ fn list_projects(json: &str, repository_root: &Path) -> Result<Vec<String>, Disc
 /// Reads each entry's `package.json` via `path`. Skips entries without a
 /// `version` (typical of private workspace roots). Every member path must be
 /// contained in `repository_root`, same rule as the `pnpm root -w` probe.
-/// Both roots go through [`normalize_for_containment`]. Catalogs are loaded by
+/// Both roots go through `normalize_for_containment`. Catalogs are loaded by
 /// walking up from the first member to `pnpm-workspace.yaml` (prefer
 /// [`discover_pnpm`], which loads from the probed workspace root).
 ///
