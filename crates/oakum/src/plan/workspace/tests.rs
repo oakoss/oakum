@@ -1230,3 +1230,55 @@ fn both_ecosystems_render_their_own_name() {
     assert_eq!(npm("x").to_string(), "x (npm)");
     assert_eq!(cargo("x").to_string(), "x (cargo)");
 }
+
+/// Each kind a manifest can declare, in sort order within its ecosystem: its
+/// section (the `table` in `status --json`), whether it cascades, and the word
+/// `check --explain` prints.
+const DECLARABLE_KINDS: [(Ecosystem, &str, &str, bool); 7] = [
+    (Ecosystem::Npm, "normal", "dependencies", true),
+    (Ecosystem::Npm, "peer", "peerDependencies", true),
+    (Ecosystem::Npm, "optional", "optionalDependencies", true),
+    (Ecosystem::Npm, "development", "devDependencies", false),
+    (Ecosystem::Cargo, "normal", "dependencies", true),
+    (Ecosystem::Cargo, "build", "build-dependencies", true),
+    (Ecosystem::Cargo, "development", "dev-dependencies", false),
+];
+
+/// The section, cascade flag and word the vocabulary gives `kind` in
+/// `ecosystem`, with a value that sorts as the kind does.
+fn kind_facts(ecosystem: Ecosystem, kind: &str) -> (&'static str, bool, String, DependencyKind) {
+    let kind = match kind {
+        "normal" => DependencyKind::Normal,
+        "peer" => DependencyKind::Peer,
+        "optional" => DependencyKind::Optional,
+        "build" => DependencyKind::Build,
+        "development" => DependencyKind::Development,
+        other => panic!("no kind named {other}"),
+    };
+    let section = kind
+        .section(ecosystem)
+        .expect("a declarable kind has a section");
+    (section, kind.is_runtime(), kind.to_string(), kind)
+}
+
+#[test]
+fn every_declarable_kind_keeps_its_section_cascade_word_and_order() {
+    let mut previous: Option<(Ecosystem, DependencyKind)> = None;
+    for (ecosystem, name, section, runtime) in DECLARABLE_KINDS {
+        let (observed_section, observed_runtime, word, kind) = kind_facts(ecosystem, name);
+        assert_eq!(
+            (observed_section, observed_runtime, word.as_str()),
+            (section, runtime, name),
+            "{name} ({ecosystem})"
+        );
+        if let Some((last_ecosystem, last)) = previous {
+            if last_ecosystem == ecosystem {
+                assert!(
+                    last < kind,
+                    "{name} ({ecosystem}) sorts after the kind before it"
+                );
+            }
+        }
+        previous = Some((ecosystem, kind));
+    }
+}
