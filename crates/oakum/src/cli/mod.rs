@@ -20,6 +20,7 @@ mod intent;
 mod lockfiles;
 mod markdown;
 mod migrate;
+mod migrate_compare;
 mod migrate_config;
 mod migrate_gates;
 mod migrate_output;

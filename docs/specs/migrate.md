@@ -90,7 +90,7 @@ Prefer a **source-tool before-plan** when the detected tool can supply one (`okm
 | changesets | `changeset status --output <tempfile>` | |
 | knope | `knope <workflow> --dry-run` (`prepare-release` if named in `knope.toml`, else `release`; a `knope.toml` that exists and cannot be read is unavailable, never a silent fallback to `release`) | Narrow scrape of `Would add the following to …: <version>` or `…: version = <version>` (knope ≥0.23). Empty scrape is unavailable, not agreement. |
 
-When that succeeds, the before fingerprint is the tool's output (no oakum remapping of knope's patch-for-feature rule). Compare it to oakum's after-plan (`plan::migrate_compare`). Expected knope feature→patch vs oakum minor fallout is still reported and still exits zero. Unexpected diffs remain hard failures; writes are kept.
+When that succeeds, the before fingerprint is the tool's output (no oakum remapping of knope's patch-for-feature rule). Compare it to oakum's after-plan (`cli::migrate_compare`). Expected knope feature→patch vs oakum minor fallout is still reported and still exits zero. Unexpected diffs remain hard failures; writes are kept.
 
 When the source tool is missing, fails, or produces nothing usable, migrate still transforms and still runs an **oakum simulation** before-plan (including knope feature→patch remap when `knope.toml` is present) to catch transform corruption. Even when that comparison matches, it exits `unverified` with writes kept. Missing evidence is never treated as agreement.
 

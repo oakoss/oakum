@@ -18,7 +18,6 @@ pub mod cascade;
 pub mod compose;
 pub mod dependency_update;
 pub mod explain;
-pub mod migrate_compare;
 pub mod reach;
 pub mod update_level;
 pub mod workspace;
@@ -41,10 +40,6 @@ pub use compose::{
 };
 pub use dependency_update::{declaration_changes, Change, DeclarationChanges, Moved, Outside};
 pub use explain::{explain_plan, EdgeAction, Explain, ExplainEntry};
-pub use migrate_compare::{
-    compare_plans, format_versions, plan_fingerprint, PackageDiff, PlanComparison, PlanFingerprint,
-    UnexpectedDiffs,
-};
 pub use reach::{reach, Reach};
 pub use update_level::{
     cargo_move_level, cargo_requirement_compatible, feature_changes, features_compatible,

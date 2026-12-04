@@ -255,7 +255,8 @@ impl fmt::Display for UnknownPackage {
 
 impl core::error::Error for UnknownPackage {}
 
-/// Hard failure from [`load_bump_files`]: an unknown package, plus every
+/// Hard failure from [`load_bump_files`] or [`load_migration_bump_files`]: an
+/// unknown package (for a migration, only an ambiguous one), plus every
 /// malformed candidate seen in the same pass (so soft failures are not dropped).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LoadAbort {
@@ -357,14 +358,28 @@ pub fn load_bump_files<'a>(
     files: impl IntoIterator<Item = (&'a str, &'a str)>,
     workspace: &Workspace,
 ) -> Result<LoadedBumpFiles, LoadAbort> {
+    let (files, malformed) = load_candidates(files, is_bump_file_name, |name, body| {
+        resolve_bump_file(name, body, workspace)
+    })?;
+    Ok(LoadedBumpFiles { files, malformed })
+}
+
+/// The pass both loaders share: every candidate `is_candidate` accepts is
+/// resolved, malformed ones are collected, and the first unknown package
+/// aborts after the pass with every malformed report kept.
+fn load_candidates<'a, T>(
+    files: impl IntoIterator<Item = (&'a str, &'a str)>,
+    is_candidate: impl Fn(&str) -> bool,
+    resolve: impl Fn(&'a str, &'a str) -> Result<T, LoadError>,
+) -> Result<(Vec<T>, Vec<MalformedBumpFile>), LoadAbort> {
     let mut loaded = Vec::new();
     let mut malformed = Vec::new();
     let mut unknown = None;
     for (file_name, body) in files {
-        if !is_bump_file_name(file_name) {
+        if !is_candidate(file_name) {
             continue;
         }
-        match resolve_bump_file(file_name, body, workspace) {
+        match resolve(file_name, body) {
             Ok(file) => {
                 if unknown.is_none() {
                     loaded.push(file);
@@ -381,10 +396,7 @@ pub fn load_bump_files<'a>(
     if let Some(unknown) = unknown {
         return Err(LoadAbort { unknown, malformed });
     }
-    Ok(LoadedBumpFiles {
-        files: loaded,
-        malformed,
-    })
+    Ok((loaded, malformed))
 }
 
 /// Migration bump file: missing names kept; ambiguous names refuse.
@@ -469,41 +481,6 @@ impl LoadedMigrationFiles {
     }
 }
 
-/// Hard failure from [`load_migration_bump_files`]: ambiguous package, plus malformed reports.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct MigrationLoadAbort {
-    ambiguous: UnknownPackage,
-    malformed: Vec<MalformedBumpFile>,
-}
-
-impl MigrationLoadAbort {
-    #[must_use]
-    pub const fn ambiguous(&self) -> &UnknownPackage {
-        &self.ambiguous
-    }
-
-    #[must_use]
-    pub fn malformed(&self) -> &[MalformedBumpFile] {
-        &self.malformed
-    }
-}
-
-impl fmt::Display for MigrationLoadAbort {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.ambiguous)?;
-        for report in &self.malformed {
-            write!(f, "; also {report}")?;
-        }
-        Ok(())
-    }
-}
-
-impl core::error::Error for MigrationLoadAbort {
-    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
-        Some(&self.ambiguous)
-    }
-}
-
 /// # Errors
 ///
 /// [`LoadError::Malformed`] when the body is outside the migration grammar.
@@ -567,44 +544,19 @@ pub fn resolve_migration_change(
 ///
 /// # Errors
 ///
-/// Returns [`MigrationLoadAbort`] when any candidate names an ambiguous package.
+/// Returns [`LoadAbort`] when any candidate names an ambiguous package.
 pub fn load_migration_bump_files<'a>(
     files: impl IntoIterator<Item = (&'a str, &'a str)>,
     workspace: &Workspace,
-) -> Result<LoadedMigrationFiles, MigrationLoadAbort> {
-    let mut loaded = Vec::new();
-    let mut malformed = Vec::new();
-    let mut ambiguous = None;
-    for (file_name, body) in files {
+) -> Result<LoadedMigrationFiles, LoadAbort> {
+    let is_candidate = |file_name: &str| {
         let base = file_name.rsplit(['/', '\\']).next().unwrap_or(file_name);
-        if !is_bump_file_name(base) {
-            continue;
-        }
-        match resolve_migration_bump_file(file_name, body, workspace) {
-            Ok(file) => {
-                if ambiguous.is_none() {
-                    loaded.push(file);
-                }
-            }
-            Err(LoadError::Malformed(report)) => malformed.push(report),
-            Err(LoadError::UnknownPackage(err)) => {
-                debug_assert_eq!(err.reason, UnknownReason::Ambiguous);
-                if ambiguous.is_none() {
-                    ambiguous = Some(err);
-                }
-            }
-        }
-    }
-    if let Some(ambiguous) = ambiguous {
-        return Err(MigrationLoadAbort {
-            ambiguous,
-            malformed,
-        });
-    }
-    Ok(LoadedMigrationFiles {
-        files: loaded,
-        malformed,
-    })
+        is_bump_file_name(base)
+    };
+    let (files, malformed) = load_candidates(files, is_candidate, |name, body| {
+        resolve_migration_bump_file(name, body, workspace)
+    })?;
+    Ok(LoadedMigrationFiles { files, malformed })
 }
 
 /// Resolve a frontmatter name to exactly one [`PackageId`].
@@ -1017,9 +969,9 @@ mod tests {
             &ws,
         )
         .unwrap_err();
-        assert_eq!(err.ambiguous().reason, UnknownReason::Ambiguous);
-        assert_eq!(err.malformed().len(), 1);
-        assert_eq!(err.malformed()[0].file, "broken.md");
+        assert_eq!(err.unknown.reason, UnknownReason::Ambiguous);
+        assert_eq!(err.malformed.len(), 1);
+        assert_eq!(err.malformed[0].file, "broken.md");
     }
 
     #[test]
@@ -1036,8 +988,8 @@ mod tests {
         ]);
         let err =
             load_migration_bump_files([("x.md", "---\ncore: patch\n---\n")], &ws).unwrap_err();
-        assert_eq!(err.ambiguous().reason, UnknownReason::Ambiguous);
-        assert_eq!(err.ambiguous().name, "core");
+        assert_eq!(err.unknown.reason, UnknownReason::Ambiguous);
+        assert_eq!(err.unknown.name, "core");
     }
 
     #[test]
