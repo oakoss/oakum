@@ -18,10 +18,6 @@ pub enum WorkspaceError {
     DuplicatePackage {
         id: PackageId,
     },
-    CrossEcosystemDependency {
-        dependent: PackageId,
-        dependency: PackageId,
-    },
     KindNotInEcosystem {
         dependent: PackageId,
         dependency: PackageId,
@@ -57,9 +53,6 @@ pub enum WorkspaceError {
 }
 
 impl fmt::Display for WorkspaceError {
-    // Each variant needs its own wording; folding them into helpers obscures the
-    // message that discovery surfaces.
-    #[expect(clippy::too_many_lines)]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Empty => f.write_str(
@@ -69,13 +62,6 @@ impl fmt::Display for WorkspaceError {
             Self::DuplicatePackage { id } => {
                 write!(f, "the workspace reports {id} more than once")
             }
-            Self::CrossEcosystemDependency {
-                dependent,
-                dependency,
-            } => write!(
-                f,
-                "{dependent} declares an edge on {dependency}, which no manifest can express"
-            ),
             Self::KindNotInEcosystem {
                 dependent,
                 dependency,

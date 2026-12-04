@@ -43,7 +43,7 @@ fn edge(on: PackageId, kind: DependencyKind) -> Dependency {
         Ecosystem::Npm => plain_npm("^1.0.0"),
     };
     Dependency {
-        on,
+        on: on.name,
         kind,
         declared_as,
         range,
@@ -174,35 +174,6 @@ fn one_name_in_two_ecosystems_is_two_packages() {
 
     let cargo_only = Workspace::new([package(cargo("oakum"), vec![])]).expect("should build");
     assert!(cargo_only.get(&npm("oakum")).is_none());
-}
-
-/// The other half of that separation. Distinct ids stop the packages merging;
-/// only this stops an edge crossing between them.
-#[test]
-fn an_edge_across_ecosystems_is_refused() {
-    let error = Workspace::new([
-        package(cargo("core"), vec![]),
-        package(
-            npm("cli"),
-            vec![edge(
-                cargo("core"),
-                DependencyKind::cargo(CargoKind::Normal),
-            )],
-        ),
-    ])
-    .expect_err("a cross-ecosystem edge should be refused");
-
-    assert_eq!(
-        error.to_string(),
-        "cli (npm) declares an edge on core (cargo), which no manifest can express"
-    );
-    assert_eq!(
-        error,
-        WorkspaceError::CrossEcosystemDependency {
-            dependent: npm("cli"),
-            dependency: cargo("core"),
-        }
-    );
 }
 
 /// Lookups have to match the whole id, not the name.
@@ -747,16 +718,6 @@ fn a_two_fault_edge_reports_the_fault_that_explains_the_other() {
         dependency
     };
 
-    // Cross-ecosystem outranks no-such-section: an edge into another
-    // ecosystem is not one a manifest could hold whatever section it names.
-    assert!(matches!(
-        Workspace::new([package(
-            npm("cli"),
-            vec![edge(cargo("core"), DependencyKind::cargo(CargoKind::Build))]
-        )]),
-        Err(WorkspaceError::CrossEcosystemDependency { .. })
-    ));
-
     // No-such-section outranks unresolvable.
     assert!(matches!(
         Workspace::new([package(
@@ -779,20 +740,6 @@ fn a_two_fault_edge_reports_the_fault_that_explains_the_other() {
         Err(WorkspaceError::UnknownDependency { .. })
     ));
 
-    // Cross-ecosystem outranks the missing target table, which is the same
-    // ordering the section check gets and for the same reason.
-    let targeted = edge(
-        cargo("core"),
-        DependencyKind::Cargo {
-            kind: CargoKind::Normal,
-            target: Some("cfg(windows)".to_string()),
-        },
-    );
-    assert!(matches!(
-        Workspace::new([package(npm("cli"), vec![targeted])]),
-        Err(WorkspaceError::CrossEcosystemDependency { .. })
-    ));
-
     // Another ecosystem's kind outranks the range protocol: an edge with no
     // section to live in is not yet a question about how its range is spelled.
     let mut wrong_kind = edge(cargo("core"), DependencyKind::Npm(NpmKind::Peer));
@@ -803,18 +750,6 @@ fn a_two_fault_edge_reports_the_fault_that_explains_the_other() {
             package(cargo("cli"), vec![wrong_kind]),
         ]),
         Err(WorkspaceError::KindNotInEcosystem { .. })
-    ));
-
-    // Cross-ecosystem outranks it too — and this ordering also keeps the
-    // message honest, since it renders the dependent's ecosystem.
-    let mut crossed = edge(npm("core"), DependencyKind::cargo(CargoKind::Normal));
-    crossed.range = DeclaredRange::WorkspaceTracking(Tracking::Caret);
-    assert!(matches!(
-        Workspace::new([
-            package(npm("core"), vec![]),
-            package(cargo("cli"), vec![crossed]),
-        ]),
-        Err(WorkspaceError::CrossEcosystemDependency { .. })
     ));
 
     // An unusable range protocol outranks unresolvable, on the same reasoning.

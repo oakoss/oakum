@@ -29,7 +29,7 @@ pub fn rewrite_dependencies(
 ) -> Result<String, RewriteError> {
     let mut out = text.to_owned();
     for dep in deps {
-        let Some(new) = new_versions.get(&dep.on) else {
+        let Some(new) = new_versions.get(&dep.on_id()) else {
             continue;
         };
         if let Some(next) = rewrite_dependency(ecosystem, &out, dep, new)? {
@@ -154,24 +154,24 @@ fn rewrite_npm(
 /// the registry instead of workspace linking.
 fn npm_spec(dep: &Dependency, new_range: &str, current: &str) -> String {
     if current.starts_with("npm:") {
-        return format!("npm:{}@{new_range}", dep.on.name);
+        return format!("npm:{}@{new_range}", dep.on);
     }
     if let Some(rest) = current.strip_prefix("workspace:") {
         if rest.contains('@') {
             let range = new_range.strip_prefix("workspace:").unwrap_or(new_range);
-            return format!("workspace:{}@{range}", dep.on.name);
+            return format!("workspace:{}@{range}", dep.on);
         }
         return new_range.to_owned();
     }
-    if dep.declared_as == dep.on.name {
+    if dep.declared_as == dep.on {
         return new_range.to_owned();
     }
     match &dep.range {
         DeclaredRange::Workspace(_) => {
             let range = new_range.strip_prefix("workspace:").unwrap_or(new_range);
-            format!("workspace:{}@{range}", dep.on.name)
+            format!("workspace:{}@{range}", dep.on)
         }
-        DeclaredRange::Plain(_) => format!("npm:{}@{new_range}", dep.on.name),
+        DeclaredRange::Plain(_) => format!("npm:{}@{new_range}", dep.on),
         _ => new_range.to_owned(),
     }
 }
@@ -361,7 +361,7 @@ mod tests {
 
     fn cargo_dep(kind: DependencyKind, name: &str, range: &str) -> Dependency {
         Dependency {
-            on: PackageId::new(Ecosystem::Cargo, name),
+            on: name.to_owned(),
             kind,
             declared_as: name.to_owned(),
             range: DeclaredRange::Plain(Bounds::from_cargo_text(range).expect("range")),
@@ -370,7 +370,7 @@ mod tests {
 
     fn npm_dep(kind: DependencyKind, name: &str, range: DeclaredRange) -> Dependency {
         Dependency {
-            on: PackageId::new(Ecosystem::Npm, name),
+            on: name.to_owned(),
             kind,
             declared_as: name.to_owned(),
             range,

@@ -279,7 +279,7 @@ mod tests {
                     cargo("app"),
                     "crates/app",
                     vec![Dependency {
-                        on: cargo("core"),
+                        on: "core".into(),
                         kind: DependencyKind::cargo(CargoKind::Normal),
                         declared_as: "core".into(),
                         range: DeclaredRange::Plain(
@@ -373,7 +373,7 @@ mod tests {
                     cargo("app"),
                     "crates/app",
                     vec![Dependency {
-                        on: cargo("core"),
+                        on: "core".into(),
                         kind: DependencyKind::cargo(CargoKind::Normal),
                         declared_as: "core".into(),
                         range: DeclaredRange::Plain(
@@ -423,7 +423,7 @@ mod tests {
                 cargo("app"),
                 "crates/app",
                 vec![Dependency {
-                    on: cargo("core"),
+                    on: "core".into(),
                     kind: DependencyKind::cargo(CargoKind::Normal),
                     declared_as: "core".into(),
                     range: DeclaredRange::Plain(Bounds::from_cargo_text("^0.1.0").expect("range")),
@@ -477,7 +477,7 @@ mod tests {
                     cargo("app"),
                     "rust/crates/app",
                     vec![Dependency {
-                        on: cargo("core"),
+                        on: "core".into(),
                         kind: DependencyKind::cargo(CargoKind::Normal),
                         declared_as: "core".into(),
                         range: DeclaredRange::Plain(
@@ -530,7 +530,7 @@ mod tests {
                     npm("app"),
                     "packages/app",
                     vec![Dependency {
-                        on: npm("core"),
+                        on: "core".into(),
                         kind: DependencyKind::Npm(NpmKind::Normal),
                         declared_as: "core".into(),
                         range: DeclaredRange::Catalog {
@@ -581,7 +581,7 @@ mod tests {
                     npm("app"),
                     "js/packages/app",
                     vec![Dependency {
-                        on: npm("core"),
+                        on: "core".into(),
                         kind: DependencyKind::Npm(NpmKind::Normal),
                         declared_as: "core".into(),
                         range: DeclaredRange::Catalog {
@@ -625,7 +625,7 @@ mod tests {
                     npm("app"),
                     "",
                     vec![Dependency {
-                        on: npm("core"),
+                        on: "core".into(),
                         kind: DependencyKind::Npm(NpmKind::Normal),
                         declared_as: "core".into(),
                         range: DeclaredRange::Catalog {
@@ -656,7 +656,7 @@ mod tests {
 
     fn cargo_core_dep() -> Dependency {
         Dependency {
-            on: cargo("core"),
+            on: "core".into(),
             kind: DependencyKind::cargo(CargoKind::Normal),
             declared_as: "core".into(),
             range: DeclaredRange::Plain(Bounds::from_cargo_text("^0.1.0").expect("range")),
@@ -665,7 +665,7 @@ mod tests {
 
     fn npm_catalog_dep() -> Dependency {
         Dependency {
-            on: npm("core"),
+            on: "core".into(),
             kind: DependencyKind::Npm(NpmKind::Normal),
             declared_as: "core".into(),
             range: DeclaredRange::Catalog {
@@ -1372,7 +1372,7 @@ mod tests {
                     npm("app"),
                     "",
                     vec![Dependency {
-                        on: npm("core"),
+                        on: "core".into(),
                         kind: DependencyKind::Npm(NpmKind::Normal),
                         declared_as: "core".into(),
                         range: DeclaredRange::Catalog {

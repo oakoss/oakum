@@ -1763,7 +1763,7 @@ mod tests {
     fn edge(on: PackageId) -> Dependency {
         let declared_as = on.name.clone();
         Dependency {
-            on,
+            on: on.name,
             kind: DependencyKind::cargo(CargoKind::Normal),
             declared_as,
             range: DeclaredRange::Plain(Bounds::from_cargo_text("^0.1.0").expect("range")),

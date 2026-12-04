@@ -305,7 +305,7 @@ mod tests {
         let range =
             DeclaredRange::Plain(crate::plan::Bounds::from_cargo_text("^0.1.3").expect("range"));
         Dependency {
-            on,
+            on: on.name,
             kind,
             declared_as,
             range,
@@ -1035,7 +1035,7 @@ mod tests {
                         unpublished.insert((cargo(name), declared_as.clone()));
                     }
                     dependencies.push(Dependency {
-                        on: cargo(on),
+                        on: String::from(*on),
                         kind: KINDS[rng.below(KINDS.len())].clone(),
                         declared_as,
                         range,

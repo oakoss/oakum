@@ -225,8 +225,6 @@ impl FixtureResolves {
 #[derive(Debug, Deserialize)]
 struct FixtureDependency {
     on: String,
-    #[serde(default = "default_dep_ecosystem")]
-    ecosystem: FixtureEcosystem,
     kind: FixtureDependencyKind,
     /// Plain string, protocol object, or omitted (Cargo path-linked).
     #[serde(default)]
@@ -235,10 +233,6 @@ struct FixtureDependency {
     declared_as: Option<String>,
     #[serde(default)]
     target: Option<String>,
-}
-
-fn default_dep_ecosystem() -> FixtureEcosystem {
-    FixtureEcosystem::Cargo
 }
 
 #[derive(Debug, Deserialize)]
@@ -372,7 +366,6 @@ fn load_workspace(path: &Path) -> Result<Workspace, String> {
                 .dependencies
                 .into_iter()
                 .map(|dep| {
-                    let on = PackageId::new(dep.ecosystem.into_ecosystem(), dep.on.clone());
                     let declared_as = dep.declared_as.unwrap_or_else(|| dep.on.clone());
                     let range = parse_range(ecosystem, dep.range, &pkg.name, &dep.on)?;
                     let kind = dep
@@ -385,7 +378,7 @@ fn load_workspace(path: &Path) -> Result<Workspace, String> {
                             )
                         })?;
                     Ok(Dependency {
-                        on,
+                        on: dep.on,
                         kind,
                         declared_as,
                         range,

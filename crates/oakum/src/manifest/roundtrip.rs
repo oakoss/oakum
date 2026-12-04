@@ -6,7 +6,7 @@ use semver::Version;
 
 use crate::plan::bounds::Bounds;
 use crate::plan::workspace::{
-    CargoKind, DeclaredRange, Dependency, DependencyKind, Ecosystem, NpmKind, PackageId,
+    CargoKind, DeclaredRange, Dependency, DependencyKind, Ecosystem, NpmKind,
 };
 
 use super::cargo_lock::{retarget_cargo_lock, CargoLockBump};
@@ -46,7 +46,7 @@ const PNPM_CATALOG_DEFAULT_CRLF: &str = include_str!("fixtures/pnpm-catalog-defa
 
 fn cargo_dep(name: &str, range: &str) -> Dependency {
     Dependency {
-        on: PackageId::new(Ecosystem::Cargo, name),
+        on: name.to_owned(),
         kind: DependencyKind::cargo(CargoKind::Normal),
         declared_as: name.to_owned(),
         range: DeclaredRange::Plain(Bounds::from_cargo_text(range).expect("range")),
@@ -55,7 +55,7 @@ fn cargo_dep(name: &str, range: &str) -> Dependency {
 
 fn npm_dep(name: &str, range: &str) -> Dependency {
     Dependency {
-        on: PackageId::new(Ecosystem::Npm, name),
+        on: name.to_owned(),
         kind: DependencyKind::Npm(NpmKind::Normal),
         declared_as: name.to_owned(),
         range: DeclaredRange::Plain(Bounds::from_npm_text(range).expect("range")),

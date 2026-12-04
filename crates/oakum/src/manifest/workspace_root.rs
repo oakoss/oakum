@@ -216,7 +216,7 @@ fn workspace_changes(
                         .filter(|package| package.inherited_path_dependencies().contains(declared))
                         .flat_map(Package::dependencies)
                         .find(|edge| edge.declared_as == declared)
-                        .and_then(|edge| workspace.get(&edge.on));
+                        .and_then(|edge| workspace.get(&edge.on_id()));
                     if only_a_path_version_moved(&base, &head, declared)
                         || edge_to.is_some_and(|member| {
                             base_members.get(member.id()).is_some_and(|was| {
@@ -830,7 +830,7 @@ fn walk(lock: &Lock, side: &Sourceless<'_>, starts: &[usize], changes: &mut Root
                 member
                     .dependencies()
                     .iter()
-                    .any(|edge| edge.on == *below.id() && edge.kind.is_runtime())
+                    .any(|edge| edge.on_id() == *below.id() && edge.kind.is_runtime())
             });
             // A member on such an edge is the graph's to reach, but the graph
             // stops at a `[patch]`ed declaration above it, so the walk goes on.
@@ -1834,7 +1834,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
             member(
                 middle.clone(),
                 vec![Dependency {
-                    on: helper(),
+                    on: helper().name,
                     kind: DependencyKind::cargo(CargoKind::Normal),
                     declared_as: String::from("helper"),
                     range: DeclaredRange::PathLinked,
@@ -1858,7 +1858,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
     #[test]
     fn a_member_on_a_path_edge_is_not_reached_through_the_lock_too() {
         let path_edge = Dependency {
-            on: helper(),
+            on: helper().name,
             kind: DependencyKind::cargo(CargoKind::Normal),
             declared_as: String::from("helper-path"),
             range: DeclaredRange::PathLinked,

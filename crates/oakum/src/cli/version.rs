@@ -498,7 +498,7 @@ fn plan_member_writes(
         let retargets = package
             .dependencies()
             .iter()
-            .any(|dep| new_versions.contains_key(&dep.on));
+            .any(|dep| new_versions.contains_key(&dep.on_id()));
         if bump.is_none() && !retargets {
             continue;
         }
@@ -727,7 +727,7 @@ fn plan_pnpm_lock_write(
         let importer = pnpm_importer(lock_dir, package.manifest_dir());
         let mut edges = Vec::new();
         for dep in package.dependencies() {
-            if !new_versions.contains_key(&dep.on) {
+            if !new_versions.contains_key(&dep.on_id()) {
                 continue;
             }
             if let DeclaredRange::Catalog { name, .. } = &dep.range {

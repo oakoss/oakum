@@ -274,7 +274,7 @@ mod tests {
     fn edge(on: PackageId) -> Dependency {
         let declared_as = on.name.clone();
         Dependency {
-            on,
+            on: on.name,
             kind: DependencyKind::cargo(CargoKind::Normal),
             declared_as,
             range: DeclaredRange::PathLinked,
