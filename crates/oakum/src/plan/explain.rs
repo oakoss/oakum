@@ -280,7 +280,7 @@ fn fire_action(cascade_as: CascadeAs) -> EdgeAction {
 
 #[cfg(test)]
 mod tests {
-    use alloc::collections::BTreeMap;
+    use alloc::collections::{BTreeMap, BTreeSet};
     use alloc::string::{String, ToString};
     use alloc::vec;
     use alloc::vec::Vec;
@@ -875,5 +875,216 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("development as core"), "{text}");
+    }
+
+    /// xorshift64, so a failing case reproduces from the seed.
+    struct Rng(u64);
+
+    impl Rng {
+        fn below(&mut self, n: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            usize::try_from(self.0 % n as u64).expect("less than n")
+        }
+    }
+
+    /// Whether `explain` and the `plan` it explains tell one story: each
+    /// package requests the higher of its intent and, when an edge explain
+    /// fires reaches it and `managed` accepts it, `cascade_as`; a cascade names
+    /// a trigger whose edge fired; and an edge read as unmanaged lands on a
+    /// package `managed` rejects.
+    fn disagreement(
+        workspace: &Workspace,
+        intent: &BTreeMap<PackageId, AggregatedBump>,
+        plan: &Plan,
+        explain: &Explain,
+        cascade_as: CascadeAs,
+        managed: &dyn Fn(&PackageId) -> bool,
+    ) -> Option<String> {
+        let mut fired: BTreeMap<(&PackageId, &PackageId), bool> = BTreeMap::new();
+        for entry in &explain.entries {
+            let ExplainEntry::Edge {
+                trigger,
+                dependent,
+                action,
+                ..
+            } = entry
+            else {
+                continue;
+            };
+            if *action == EdgeAction::SkipUnmanaged && managed(dependent) {
+                return Some(alloc::format!(
+                    "{trigger} -> {dependent} read as unmanaged onto a managed package"
+                ));
+            }
+            let lands = matches!(
+                action,
+                EdgeAction::Cascade(_) | EdgeAction::RewriteOnly | EdgeAction::SkipUnmanaged
+            );
+            *fired.entry((trigger, dependent)).or_default() |= lands;
+        }
+        for package in workspace.packages() {
+            let id = package.id();
+            let intended = intent
+                .get(id)
+                .map(AggregatedBump::level)
+                .filter(|level| level.is_release());
+            let reached = fired.iter().any(|((_, to), lands)| *to == id && *lands);
+            let cascaded = cascade_as.bump_level().filter(|_| reached && managed(id));
+            let expected = intended.max(cascaded);
+            let planned = plan.get(id);
+            let agrees = planned.map(|change| change.applied().requested()) == expected
+                && match planned.map(PlannedChange::source) {
+                    Some(ChangeSource::Intent) => intended.is_some(),
+                    Some(ChangeSource::Cascade { trigger }) => {
+                        intended.is_none() && fired.get(&(trigger, id)).copied().unwrap_or(false)
+                    }
+                    None => true,
+                };
+            if !agrees {
+                return Some(alloc::format!(
+                    "{id}: planned as {:?}; intent {intended:?}, an edge reaches it {reached}, managed {}",
+                    planned.map(|change| (change.applied().requested(), change.source())),
+                    managed(id)
+                ));
+            }
+        }
+        None
+    }
+
+    /// Two to seven packages, each depending only on earlier ones or itself,
+    /// sometimes twice on one; and the edges whose published range is absent.
+    fn random_workspace(
+        rng: &mut Rng,
+    ) -> (Workspace, Vec<&'static str>, BTreeSet<(PackageId, String)>) {
+        const NAMES: [&str; 8] = ["a", "b", "c", "d", "m", "x", "y", "z"];
+        const RANGES: [&str; 5] = ["^0.1.3", "=0.1.3", "^0.1", "*", "^1.2"];
+        const VERSIONS: [(u64, u64, u64); 3] = [(0, 1, 3), (1, 2, 3), (0, 0, 7)];
+        const KINDS: [DependencyKind; 4] = [
+            DependencyKind::Normal,
+            DependencyKind::Normal,
+            DependencyKind::Build,
+            DependencyKind::Development,
+        ];
+        let mut names = NAMES.to_vec();
+        for i in (1..names.len()).rev() {
+            names.swap(i, rng.below(i + 1));
+        }
+        names.truncate(2 + rng.below(6));
+        let mut packages = Vec::new();
+        let mut unpublished = BTreeSet::new();
+        for (i, name) in names.iter().enumerate() {
+            let mut dependencies = Vec::new();
+            for (j, on) in names[..=i].iter().enumerate() {
+                if rng.below(if j == i { 8 } else { 3 }) != 0 {
+                    continue;
+                }
+                for copy in 0..=usize::from(rng.below(4) == 0) {
+                    let range = if rng.below(6) == 0 {
+                        DeclaredRange::PathLinked
+                    } else {
+                        DeclaredRange::Plain(
+                            crate::plan::Bounds::from_cargo_text(RANGES[rng.below(RANGES.len())])
+                                .expect("range"),
+                        )
+                    };
+                    let declared_as = alloc::format!("{on}-{copy}");
+                    if rng.below(6) == 0 {
+                        unpublished.insert((cargo(name), declared_as.clone()));
+                    }
+                    dependencies.push(Dependency {
+                        on: cargo(on),
+                        kind: KINDS[rng.below(KINDS.len())],
+                        declared_as,
+                        target: None,
+                        range,
+                    });
+                }
+            }
+            let resolves = if rng.below(2) == 0 {
+                ResolvesDependenciesAt::Install
+            } else {
+                ResolvesDependenciesAt::Build(BuildResolution::BinaryTarget)
+            };
+            let (major, minor, patch) = VERSIONS[rng.below(VERSIONS.len())];
+            packages.push(Package::new(
+                cargo(name),
+                Version::new(major, minor, patch),
+                resolves,
+                true,
+                dependencies,
+            ));
+        }
+        let workspace = Workspace::new(packages).expect("an acyclic workspace");
+        (workspace, names, unpublished)
+    }
+
+    #[test]
+    fn explain_fires_exactly_the_edges_compose_planned_through() {
+        const LEVELS: [BumpLevel; 4] = [
+            BumpLevel::None,
+            BumpLevel::Patch,
+            BumpLevel::Minor,
+            BumpLevel::Major,
+        ];
+        let mut rng = Rng(0x2545_f491_4f6c_dd1d);
+        for case in 0..20_000 {
+            let (workspace, names, unpublished) = random_workspace(&mut rng);
+            let mut entries = Vec::new();
+            for name in &names {
+                if rng.below(3) == 0 {
+                    entries.push((cargo(name), LEVELS[rng.below(LEVELS.len())]));
+                }
+            }
+            let intent = intent(entries);
+            // Minor is the level at which an edge can raise a package's own intent.
+            let cascade_as = [CascadeAs::Patch, CascadeAs::Minor, CascadeAs::None][rng.below(3)];
+            let unmanaged: BTreeSet<PackageId> = names
+                .iter()
+                .filter(|_| rng.below(5) == 0)
+                .map(|name| cargo(name))
+                .collect();
+            let declared = |_: &Package, edge: &Dependency| Some(edge.range.clone());
+            let published = |package: &Package, edge: &Dependency| {
+                (!unpublished.contains(&(package.id().clone(), edge.declared_as.clone())))
+                    .then(|| edge.range.clone())
+            };
+
+            // Managed sets go through `compose_managed`, absent published ranges
+            // through `compose_with`: no entry point takes both.
+            let with_managed = compose_managed(
+                &workspace,
+                &intent,
+                |_| Versioning::ZeroMajor,
+                cascade_as,
+                |package| !unmanaged.contains(package.id()),
+            );
+            if let Ok(plan) = &with_managed {
+                let explain = explain_plan(&workspace, plan, cascade_as, declared);
+                let managed = |id: &PackageId| !unmanaged.contains(id);
+                if let Some(why) =
+                    disagreement(&workspace, &intent, plan, &explain, cascade_as, &managed)
+                {
+                    panic!("case {case} (managed): {why}\n{workspace:?}\n{intent:?}");
+                }
+            }
+            let with_published = compose_with(
+                &workspace,
+                &intent,
+                |_| Versioning::ZeroMajor,
+                cascade_as,
+                published,
+                |id| workspace.get(id).expect("member").version().clone(),
+            );
+            if let Ok(plan) = &with_published {
+                let explain = explain_plan(&workspace, plan, cascade_as, published);
+                if let Some(why) =
+                    disagreement(&workspace, &intent, plan, &explain, cascade_as, &|_| true)
+                {
+                    panic!("case {case} (published): {why}\n{workspace:?}\n{intent:?}");
+                }
+            }
+        }
     }
 }
