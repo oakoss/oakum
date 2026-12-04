@@ -1,0 +1,60 @@
+{
+  "changes": [
+    {
+      "ecosystem": "cargo",
+      "name": "aaa",
+      "from": "0.1.3",
+      "to": "0.1.4",
+      "requested": "patch",
+      "source": {
+        "cascade": {
+          "trigger": { "ecosystem": "cargo", "name": "x" }
+        }
+      }
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "app",
+      "from": "0.1.3",
+      "to": "0.1.4",
+      "requested": "patch",
+      "source": {
+        "cascade": {
+          "trigger": { "ecosystem": "cargo", "name": "zzz" }
+        }
+      }
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "core",
+      "from": "0.1.3",
+      "to": "0.1.4",
+      "requested": "patch",
+      "source": "intent"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "x",
+      "from": "0.1.3",
+      "to": "0.1.4",
+      "requested": "patch",
+      "source": {
+        "cascade": {
+          "trigger": { "ecosystem": "cargo", "name": "core" }
+        }
+      }
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "zzz",
+      "from": "0.1.3",
+      "to": "0.1.4",
+      "requested": "patch",
+      "source": {
+        "cascade": {
+          "trigger": { "ecosystem": "cargo", "name": "core" }
+        }
+      }
+    }
+  ]
+}

@@ -4,7 +4,7 @@
 //! through [`super::cascade::cascading_dependents`], and folds cascade bumps
 //! with highest-wins against direct intent. Pure: no I/O (ADR-0002 / ADR-0024).
 
-use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 use core::fmt;
 
@@ -55,32 +55,6 @@ impl PlannedChange {
     #[must_use]
     pub const fn source(&self) -> &ChangeSource {
         &self.source
-    }
-}
-
-/// Walk-time plan entry: public fields plus retract bookkeeping.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct WorkingChange {
-    id: PackageId,
-    from: Version,
-    to: Version,
-    applied: AppliedBump,
-    source: ChangeSource,
-    /// Floor from bump-file intent; retained when a cascade later raises the bump.
-    intent_level: Option<BumpLevel>,
-    /// Highest cascade bump and its trigger. Cleared when that trigger's intermediate `to` is retracted.
-    cascade_boost: Option<(BumpLevel, PackageId)>,
-}
-
-impl WorkingChange {
-    fn into_planned(self) -> PlannedChange {
-        PlannedChange {
-            id: self.id,
-            from: self.from,
-            to: self.to,
-            applied: self.applied,
-            source: self.source,
-        }
     }
 }
 
@@ -263,6 +237,55 @@ where
     )
 }
 
+/// Packages with every runtime dependency before its dependents, ties in
+/// [`PackageId`] order. [`Workspace::new`] refuses multi-package cycles, so
+/// every package is reached.
+fn dependencies_first(workspace: &Workspace) -> Vec<&Package> {
+    let mut waiting: BTreeMap<&PackageId, usize> = BTreeMap::new();
+    let mut dependents: BTreeMap<&PackageId, BTreeSet<&PackageId>> = BTreeMap::new();
+    for package in workspace.packages() {
+        let on: BTreeSet<&PackageId> = package
+            .runtime_dependencies()
+            .map(|dependency| &dependency.on)
+            .filter(|on| *on != package.id())
+            .collect();
+        waiting.insert(package.id(), on.len());
+        for dependency in on {
+            dependents
+                .entry(dependency)
+                .or_default()
+                .insert(package.id());
+        }
+    }
+    let mut ready: BTreeSet<&PackageId> = waiting
+        .iter()
+        .filter(|(_, count)| **count == 0)
+        .map(|(id, _)| *id)
+        .collect();
+    let mut order = Vec::new();
+    while let Some(id) = ready.pop_first() {
+        order.push(workspace.get(id).expect("ordered from the workspace"));
+        for dependent in dependents.remove(id).unwrap_or_default() {
+            let count = waiting
+                .get_mut(dependent)
+                .expect("dependent in the workspace");
+            *count -= 1;
+            if *count == 0 {
+                ready.insert(dependent);
+            }
+        }
+    }
+    debug_assert_eq!(
+        order.len(),
+        workspace.packages().count(),
+        "a package left out of the order is left out of the plan"
+    );
+    order
+}
+
+/// Each package once, after every runtime dependency: its level is the higher
+/// of its intent and, when an edge onto a planned dependency fires, `cascade_as`.
+/// A dependency's version is final before any edge onto it is read.
 fn walk<R, V, Ver, M>(
     workspace: &Workspace,
     intent: &BTreeMap<PackageId, AggregatedBump>,
@@ -278,272 +301,79 @@ where
     Ver: FnMut(&PackageId) -> Versioning,
     M: FnMut(&Package) -> bool,
 {
-    let mut changes: BTreeMap<PackageId, WorkingChange> = BTreeMap::new();
-    let mut queue: VecDeque<(PackageId, Version, Version)> = VecDeque::new();
-
+    // Bumped as they are read, so an overflow reports before a later entry's
+    // refusal, in intent order.
+    let mut intended: BTreeMap<&PackageId, (BumpLevel, Version)> = BTreeMap::new();
     for (id, aggregated) in intent {
         let Some(package) = workspace.get(id) else {
             return Err(ComposeError::UnknownPackage(id.clone()));
         };
         if !aggregated.level().is_release() {
-            // Coverage-only `none`: no direct bump; cascade from another package
-            // may still schedule this id later (ADR-0028).
+            // Coverage-only `none`: no direct bump, though a cascade may still
+            // plan it (ADR-0028).
             continue;
         }
         if !managed(package) {
             return Err(ComposeError::Unmanaged(id.clone()));
         }
-        schedule(
-            &mut changes,
-            &mut queue,
-            id,
-            aggregated.level(),
-            ChangeSource::Intent,
-            &mut versioning,
-            &mut version_at_tag,
-        )?;
+        let from = version_at_tag(id);
+        apply_bump(&from, aggregated.level(), versioning(id))?;
+        intended.insert(id, (aggregated.level(), from));
     }
 
-    while let Some((trigger_id, from, to)) = queue.pop_front() {
-        // A later higher bump leaves the earlier `(from, to)` in the queue;
-        // walking that intermediate `to` can false-positive the range gate.
-        if changes
-            .get(&trigger_id)
-            .is_none_or(|change| change.to != to)
-        {
-            continue;
-        }
-
-        let dependents: Vec<PackageId> =
-            cascading_dependents(workspace, &trigger_id, &from, &to, &mut published_range_of)
-                .filter(|package| managed(package))
-                .map(|package| package.id().clone())
-                .collect();
-
-        let Some(level) = cascade_as.bump_level() else {
+    // A package's path is the chain of triggers from intent to it. A cascade
+    // names the trigger with the shortest path, then the lowest in
+    // `PackageId` order.
+    let mut triggers: BTreeMap<PackageId, Vec<PackageId>> = BTreeMap::new();
+    let mut changes = BTreeMap::new();
+    for package in dependencies_first(workspace) {
+        let id = package.id();
+        let intent = intended.remove(id);
+        let trigger = triggers.remove(id);
+        let cascade_level = cascade_as.bump_level().filter(|_| trigger.is_some());
+        let Some(requested) = intent.as_ref().map(|(level, _)| *level).max(cascade_level) else {
             continue;
         };
-
-        for dep_id in dependents {
-            schedule(
-                &mut changes,
-                &mut queue,
-                &dep_id,
-                level,
+        let (source, mut path, from) = match (intent, trigger) {
+            (Some((_, from)), _) => (ChangeSource::Intent, Vec::new(), from),
+            (None, Some(path)) => (
                 ChangeSource::Cascade {
-                    trigger: trigger_id.clone(),
+                    trigger: path.last().expect("a trigger path is never empty").clone(),
                 },
-                &mut versioning,
-                &mut version_at_tag,
-            )?;
-        }
-    }
-
-    Ok(Plan {
-        changes: changes
-            .into_iter()
-            .map(|(id, change)| (id, change.into_planned()))
-            .collect(),
-    })
-}
-
-fn schedule<V, Ver>(
-    changes: &mut BTreeMap<PackageId, WorkingChange>,
-    queue: &mut VecDeque<(PackageId, Version, Version)>,
-    id: &PackageId,
-    requested: BumpLevel,
-    source: ChangeSource,
-    versioning: &mut Ver,
-    version_at_tag: &mut V,
-) -> Result<(), ComposeError>
-where
-    V: FnMut(&PackageId) -> Version,
-    Ver: FnMut(&PackageId) -> Versioning,
-{
-    debug_assert!(
-        requested.is_release(),
-        "schedule requires a release level, got {requested}"
-    );
-    let previous = changes.get(id).cloned();
-    let from = match &previous {
-        Some(existing) => existing.from.clone(),
-        None => version_at_tag(id),
-    };
-
-    let intent_floor = match &source {
-        ChangeSource::Intent => Some(requested),
-        ChangeSource::Cascade { .. } => None,
-    };
-    let intent_level = match &previous {
-        Some(existing) => existing.intent_level.or(intent_floor),
-        None => intent_floor,
-    };
-
-    let incoming_boost = match &source {
-        ChangeSource::Cascade { trigger } => Some((requested, trigger.clone())),
-        ChangeSource::Intent => None,
-    };
-
-    let (requested, source, cascade_boost) = match &previous {
-        None => (requested, source, incoming_boost),
-        Some(existing) => {
-            let merged = if requested > existing.applied.requested() {
-                requested
-            } else {
-                existing.applied.requested()
-            };
-            if merged == existing.applied.requested() {
-                // Keep earlier attribution; a later equal cascade must not overwrite Intent or trigger.
-                return Ok(());
-            }
-            let source = match (&existing.source, &source) {
-                (ChangeSource::Intent, _) | (_, ChangeSource::Intent) => ChangeSource::Intent,
-                (ChangeSource::Cascade { .. }, ChangeSource::Cascade { .. }) => source,
-            };
-            let cascade_boost = match incoming_boost {
-                Some(boost) => Some(boost),
-                None => existing.cascade_boost.clone(),
-            };
-            (merged, source, cascade_boost)
-        }
-    };
-
-    let policy = versioning(id);
-    let (to, applied) = apply_bump(&from, requested, policy)?;
-    let to_changed = previous.as_ref().is_none_or(|existing| existing.to != to);
-    if to_changed && previous.is_some() {
-        // Intermediate `to` may false-positive or false-negative the range gate; drop and re-walk.
-        retract_cascades_from(changes, queue, id, versioning)?;
-    }
-    changes.insert(
-        id.clone(),
-        WorkingChange {
-            id: id.clone(),
-            from: from.clone(),
-            to: to.clone(),
-            applied,
-            source,
-            intent_level,
-            cascade_boost,
-        },
-    );
-    if to_changed {
-        queue.push_back((id.clone(), from, to));
-    }
-    Ok(())
-}
-
-fn cascade_descendants(
-    changes: &BTreeMap<PackageId, WorkingChange>,
-    root: &PackageId,
-) -> BTreeSet<PackageId> {
-    let mut remove = BTreeSet::new();
-    let mut growing = true;
-    while growing {
-        growing = false;
-        for (id, change) in changes {
-            if remove.contains(id) {
-                continue;
-            }
-            if let ChangeSource::Cascade { trigger: t } = &change.source {
-                if t == root || remove.contains(t) {
-                    remove.insert(id.clone());
-                    growing = true;
-                }
-            }
-        }
-    }
-    remove
-}
-
-/// Undo cascade effects of an intermediate `to` before re-walking the raise.
-///
-/// Removes pure [`ChangeSource::Cascade`] descendants of `trigger`, clears
-/// cascade boosts attributed to that trigger (rolling Intent packages back to
-/// their intent floor), and re-queues survivors so independent cascade paths
-/// can restore dependents that still need a bump.
-fn retract_cascades_from<Ver>(
-    changes: &mut BTreeMap<PackageId, WorkingChange>,
-    queue: &mut VecDeque<(PackageId, Version, Version)>,
-    trigger: &PackageId,
-    versioning: &mut Ver,
-) -> Result<(), ComposeError>
-where
-    Ver: FnMut(&PackageId) -> Versioning,
-{
-    let mut remove = cascade_descendants(changes, trigger);
-
-    // Intent packages boosted by this trigger (source merge hid the edge), or by a package about to be removed.
-    let mut clear_boost = BTreeSet::new();
-    let mut growing = true;
-    while growing {
-        growing = false;
-        let changes_ref: &BTreeMap<PackageId, WorkingChange> = changes;
-        for (id, change) in changes_ref {
-            if remove.contains(id) || clear_boost.contains(id) {
-                continue;
-            }
-            if let Some((_, boost_trigger)) = &change.cascade_boost {
-                if boost_trigger == trigger
-                    || remove.contains(boost_trigger)
-                    || clear_boost.contains(boost_trigger)
-                {
-                    clear_boost.insert(id.clone());
-                    growing = true;
-                }
-            }
-        }
-        for id in clear_boost.clone() {
-            let extra = cascade_descendants(changes, &id);
-            if !extra.is_subset(&remove) {
-                remove.extend(extra);
-                growing = true;
-            }
-        }
-    }
-
-    if remove.is_empty() && clear_boost.is_empty() {
-        return Ok(());
-    }
-
-    for id in &clear_boost {
-        let Some(change) = changes.get(id).cloned() else {
-            continue;
+                path,
+                version_at_tag(id),
+            ),
+            (None, None) => unreachable!("a package with no level was skipped"),
         };
-        let Some(floor) = change.intent_level else {
-            // Pure cascade with a recorded boost but no intent: drop it.
-            remove.insert(id.clone());
-            continue;
-        };
-        let policy = versioning(id);
-        let (to, applied) = apply_bump(&change.from, floor, policy)?;
+        path.push(id.clone());
+        let (to, applied) = apply_bump(&from, requested, versioning(id))?;
+        let dependents: Vec<PackageId> =
+            cascading_dependents(workspace, id, &from, &to, &mut published_range_of)
+                .filter(|dependent| managed(dependent))
+                .map(|dependent| dependent.id().clone())
+                .collect();
+        for dependent in dependents {
+            triggers
+                .entry(dependent)
+                .and_modify(|best| {
+                    if (path.len(), &path) < (best.len(), &*best) {
+                        best.clone_from(&path);
+                    }
+                })
+                .or_insert_with(|| path.clone());
+        }
         changes.insert(
             id.clone(),
-            WorkingChange {
+            PlannedChange {
                 id: id.clone(),
-                from: change.from.clone(),
+                from,
                 to,
                 applied,
-                source: ChangeSource::Intent,
-                intent_level: Some(floor),
-                cascade_boost: None,
+                source,
             },
         );
     }
-
-    let rewalk: Vec<(PackageId, Version, Version)> = changes
-        .iter()
-        .filter(|(id, _)| !remove.contains(*id))
-        .map(|(id, change)| (id.clone(), change.from.clone(), change.to.clone()))
-        .collect();
-    for id in &remove {
-        changes.remove(id);
-    }
-    queue.retain(|(id, _, _)| !remove.contains(id));
-    for entry in rewalk {
-        queue.push_back(entry);
-    }
-    Ok(())
+    Ok(Plan { changes })
 }
 
 #[cfg(test)]
@@ -959,10 +789,9 @@ mod tests {
     }
 
     #[test]
-    fn retract_rewalks_surviving_cascade_path() {
-        // left raises to 0.2.0 (admits ^0.2.0); right stays at 0.1.4 (excludes
-        // =0.1.3). App may be attributed to left first; after left retracts,
-        // right must restore the cascade.
+    fn an_edge_reads_its_trigger_at_the_raised_version() {
+        // aaa and right both raise to 0.2.0: ^0.2.0 admits aaa's, =0.1.3
+        // excludes right's, so app cascades from right alone.
         let mut from_left = edge(cargo("aaa"), DependencyKind::Normal);
         from_left.range =
             DeclaredRange::Plain(crate::plan::Bounds::from_cargo_text("^0.2.0").expect("range"));
@@ -1013,13 +842,10 @@ mod tests {
     }
 
     #[test]
-    fn cascade_as_minor_raises_and_skips_stale_queue_entry() {
+    fn cascade_as_minor_raises_intent_and_its_dependents_read_the_raise() {
         let mut leaf_edge = edge(cargo("aaa"), DependencyKind::Normal);
         leaf_edge.range =
             DeclaredRange::Plain(crate::plan::Bounds::from_cargo_text("^0.2.0").expect("range"));
-        // `aaa` sorts before `core`, so Intent Patch is walked before core's
-        // CascadeAs::Minor raise — the incomplete-fix order that stale-queue
-        // discard alone cannot fix without retracting.
         let workspace = Workspace::new([
             package(cargo("core"), ResolvesDependenciesAt::Install, vec![]),
             package(
@@ -1059,7 +885,7 @@ mod tests {
     }
 
     #[test]
-    fn retract_rolls_back_intent_elevated_by_intermediate_cascade() {
+    fn intent_is_not_raised_by_an_edge_the_final_version_satisfies() {
         let mut leaf_edge = edge(cargo("aaa"), DependencyKind::Normal);
         leaf_edge.range =
             DeclaredRange::Plain(crate::plan::Bounds::from_cargo_text("^0.2.0").expect("range"));
@@ -1078,8 +904,8 @@ mod tests {
         ])
         .expect("workspace");
 
-        // Intent Patch on leaf is raised to Minor by aaa@0.1.4; after aaa
-        // rises to 0.2.0 the range admits and leaf must return to Patch.
+        // aaa@0.1.4 would escape ^0.2.0 and raise leaf to minor; aaa's final
+        // 0.2.0 is admitted, so leaf keeps its patch intent.
         let plan = compose_with(
             &workspace,
             &intent(vec![
@@ -1098,77 +924,6 @@ mod tests {
         assert_eq!(leaf.source(), &ChangeSource::Intent);
         assert_eq!(leaf.applied().requested(), BumpLevel::Patch);
         assert_eq!(leaf.to(), &Version::new(0, 1, 4));
-    }
-
-    #[test]
-    fn retract_clears_boost_transitively_through_intent() {
-        // Crafted plan: aaa raised; mid Intent boosted by aaa; leaf Intent
-        // boosted by mid. Retracting aaa must clear both boosts — compose
-        // walk order can heal leaf before an assert, so call retract directly.
-        let from = Version::new(0, 1, 3);
-        let mut changes = BTreeMap::new();
-        let (aaa_to, aaa_applied) =
-            apply_bump(&from, BumpLevel::Minor, Versioning::ZeroMajor).expect("aaa");
-        changes.insert(
-            cargo("aaa"),
-            WorkingChange {
-                id: cargo("aaa"),
-                from: from.clone(),
-                to: aaa_to,
-                applied: aaa_applied,
-                source: ChangeSource::Intent,
-                intent_level: Some(BumpLevel::Patch),
-                cascade_boost: Some((BumpLevel::Minor, cargo("seed"))),
-            },
-        );
-        let (mid_to, mid_applied) =
-            apply_bump(&from, BumpLevel::Minor, Versioning::ZeroMajor).expect("mid");
-        changes.insert(
-            cargo("mid"),
-            WorkingChange {
-                id: cargo("mid"),
-                from: from.clone(),
-                to: mid_to,
-                applied: mid_applied,
-                source: ChangeSource::Intent,
-                intent_level: Some(BumpLevel::Patch),
-                cascade_boost: Some((BumpLevel::Minor, cargo("aaa"))),
-            },
-        );
-        let (leaf_to, leaf_applied) =
-            apply_bump(&from, BumpLevel::Minor, Versioning::ZeroMajor).expect("leaf");
-        changes.insert(
-            cargo("leaf"),
-            WorkingChange {
-                id: cargo("leaf"),
-                from: from.clone(),
-                to: leaf_to,
-                applied: leaf_applied,
-                source: ChangeSource::Intent,
-                intent_level: Some(BumpLevel::Patch),
-                cascade_boost: Some((BumpLevel::Minor, cargo("mid"))),
-            },
-        );
-
-        let mut queue = alloc::collections::VecDeque::new();
-        retract_cascades_from(&mut changes, &mut queue, &cargo("aaa"), &mut |_| {
-            Versioning::ZeroMajor
-        })
-        .expect("retract");
-
-        assert_eq!(
-            changes.get(&cargo("mid")).expect("mid").applied.requested(),
-            BumpLevel::Patch
-        );
-        assert_eq!(
-            changes
-                .get(&cargo("leaf"))
-                .expect("leaf")
-                .applied
-                .requested(),
-            BumpLevel::Patch,
-            "leaf boost from mid must clear when mid is clear_boost'd"
-        );
     }
 
     #[test]
@@ -1442,5 +1197,58 @@ mod tests {
         )
         .expect("none is not release intent");
         assert!(plan.is_empty());
+    }
+
+    #[test]
+    fn duplicate_and_self_edges_still_order_the_package() {
+        let mut build_edge = edge(cargo("core"), DependencyKind::Build);
+        build_edge.declared_as = String::from("core-build");
+        let workspace = Workspace::new([
+            package(cargo("core"), ResolvesDependenciesAt::Install, vec![]),
+            package(
+                cargo("app"),
+                ResolvesDependenciesAt::Build(BuildResolution::BinaryTarget),
+                vec![
+                    edge(cargo("core"), DependencyKind::Normal),
+                    build_edge,
+                    edge(cargo("app"), DependencyKind::Normal),
+                ],
+            ),
+        ])
+        .expect("workspace");
+
+        let plan = compose(
+            &workspace,
+            &intent(vec![(cargo("core"), BumpLevel::Patch)]),
+            |_| Versioning::ZeroMajor,
+            CascadeAs::Patch,
+        )
+        .expect("plan");
+
+        assert!(plan.get(&cargo("app")).is_some(), "{plan:?}");
+    }
+
+    #[test]
+    fn an_overflow_reports_before_a_later_unknown_intent() {
+        let workspace = Workspace::new([Package::new(
+            cargo("a"),
+            Version::new(0, 1, u64::MAX),
+            ResolvesDependenciesAt::Install,
+            true,
+            vec![],
+        )])
+        .expect("workspace");
+
+        let err = compose(
+            &workspace,
+            &intent(vec![
+                (cargo("a"), BumpLevel::Patch),
+                (cargo("z"), BumpLevel::Patch),
+            ]),
+            |_| Versioning::ZeroMajor,
+            CascadeAs::Patch,
+        )
+        .expect_err("a's patch overflows");
+        assert!(matches!(err, ComposeError::Bump(_)), "{err:?}");
     }
 }

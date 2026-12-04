@@ -1,0 +1,6 @@
+{
+  "entries": [
+    { "ecosystem": "cargo", "name": "alpha", "level": "patch" },
+    { "ecosystem": "cargo", "name": "beta", "level": "patch" }
+  ]
+}
