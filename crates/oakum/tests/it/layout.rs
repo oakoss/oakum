@@ -373,18 +373,40 @@ fn the_ci_summary_gates_on_every_other_job() {
     }
 }
 
-/// The Windows runner is the only job that compiles `cfg(windows)` on every
-/// PR, so it must run the same three gates as Ubuntu.
+/// The Windows runners are the only jobs that compile `cfg(windows)` on every
+/// PR, so between them they must run the same three gates as Ubuntu.
 #[test]
 fn ci_runs_check_audit_and_test_on_windows() {
     let root = support::workspace_root();
     let path = root.join(".github/workflows/ci.yml");
     let text = std::fs::read_to_string(&path)
         .unwrap_or_else(|e| panic!("{} should be readable: {e}", path.display()));
-    let section = workflow_job_section(&text, "windows", Some("ci-summary"));
+    for (job, next, tasks) in [
+        (
+            "windows-check",
+            Some("windows"),
+            &["mise run check", "mise run audit"][..],
+        ),
+        ("windows", Some("ci-summary"), &["mise run test"][..]),
+    ] {
+        let section = workflow_job_section(&text, job, next);
+        windows_job_runs(section, job, tasks, &path);
+    }
+
+    let mise_path = root.join(".mise.toml");
+    let mise_text = std::fs::read_to_string(&mise_path)
+        .unwrap_or_else(|e| panic!("{} should be readable: {e}", mise_path.display()));
+    assert!(
+        mise_text.contains("shell = \"bash -c\""),
+        "{} must run toml tasks under bash; mise defaults to cmd /c on Windows",
+        mise_path.display()
+    );
+}
+
+fn windows_job_runs(section: &str, job: &str, tasks: &[&str], path: &Path) {
     assert!(
         section.contains("runs-on: windows-latest"),
-        "{} windows must use windows-latest",
+        "{} {job} must use windows-latest",
         path.display()
     );
     assert!(
@@ -412,25 +434,16 @@ fn ci_runs_check_audit_and_test_on_windows() {
         "{} windows must set GIT_CONFIG_VALUE_0 to true",
         path.display()
     );
-    for task in ["mise run check", "mise run audit", "mise run test"] {
+    for task in tasks {
         assert!(
             section.contains(task),
-            "{} windows must run `{task}`",
+            "{} {job} must run `{task}`",
             path.display()
         );
     }
-
-    let mise_path = root.join(".mise.toml");
-    let mise_text = std::fs::read_to_string(&mise_path)
-        .unwrap_or_else(|e| panic!("{} should be readable: {e}", mise_path.display()));
-    assert!(
-        mise_text.contains("shell = \"bash -c\""),
-        "{} must run toml tasks under bash; mise defaults to cmd /c on Windows",
-        mise_path.display()
-    );
     assert!(
         section.contains("MISE_WINDOWS_DEFAULT_INLINE_SHELL_ARGS: bash -c"),
-        "{} windows must set MISE_WINDOWS_DEFAULT_INLINE_SHELL_ARGS so a runner without [task_config] still uses bash",
+        "{} {job} must set MISE_WINDOWS_DEFAULT_INLINE_SHELL_ARGS so a runner without [task_config] still uses bash",
         path.display()
     );
 }
@@ -796,7 +809,7 @@ const SKIPPABLE_EXPR: &str = "${{ (github.head_ref == 'oakum/version-packages' \
      && github.event.pull_request.head.repo.full_name == github.repository \
      && github.event.pull_request.user.login == 'oakoss[bot]' \
      && github.event.sender.login == 'oakoss[bot]') \
-     && 'secret-scan windows' || '' }}";
+     && 'secret-scan windows-check windows' || '' }}";
 
 /// The folded block scalar introduced by `key` after `marker`, collapsed to one
 /// line. Comment lines are excluded and terminate the block: the comments above
@@ -842,7 +855,7 @@ fn folded_expression(text: &str, marker: &str, key: &str, path: &Path) -> String
 }
 
 /// Every site that exempts the version pull request carries the whole identity
-/// test, and the gate's allowlist is its exact negation over exactly two jobs.
+/// test, and the gate's allowlist is its exact negation over exactly those jobs.
 /// `jactionlint` and `dprint` accept a condition with a clause deleted, an
 /// operator inverted, or a branch literal renamed, so this is the only thing
 /// standing between a reworded guard and a green `CI Summary` over jobs that
@@ -850,7 +863,10 @@ fn folded_expression(text: &str, marker: &str, key: &str, path: &Path) -> String
 #[test]
 fn version_pr_exemptions_check_identity_not_just_the_branch_name() {
     for (file, jobs) in [
-        (".github/workflows/ci.yml", &["secret-scan", "windows"][..]),
+        (
+            ".github/workflows/ci.yml",
+            &["secret-scan", "windows-check", "windows"][..],
+        ),
         (".github/workflows/codeql.yml", &["analyze"][..]),
     ] {
         let path = support::workspace_root().join(file);
@@ -877,7 +893,7 @@ fn version_pr_exemptions_check_identity_not_just_the_branch_name() {
         ),
         SKIPPABLE_EXPR,
         "{} SKIPPABLE must be the exact negation of the job conditions, over \
-         exactly the two exempt jobs",
+         exactly the exempt jobs",
         path.display()
     );
 }
@@ -1159,6 +1175,11 @@ fn harden_checkout_composite_pins_shared_workflow_actions() {
         path.display()
     );
     assert!(
+        text.contains("if: runner.os == 'Linux'"),
+        "{} must skip harden-runner off Linux, where it logs nothing useful",
+        path.display()
+    );
+    assert!(
         full_sha_pin(&text, "step-security/harden-runner").is_some()
             && full_sha_pin(&text, "actions/checkout").is_some(),
         "{} must pin harden-runner and checkout to full SHAs",
@@ -1225,6 +1246,7 @@ fn hand_owned_workflows_use_harden_checkout() {
                 ("static-analysis", Some("tests")),
                 ("tests", Some("secret-scan")),
                 ("secret-scan", Some("audit")),
+                ("windows-check", Some("windows")),
                 ("windows", Some("ci-summary")),
             ] {
                 let section = workflow_job_section(&text, job, next);

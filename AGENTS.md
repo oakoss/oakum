@@ -2,7 +2,7 @@
 
 Oakum is a release tool: version math, changelogs, tags, and GitHub releases across npm and Cargo workspaces. The differentiator is graph-derived dependent bumping — see `README.md` for why libraries and delivery artifacts need opposite rules.
 
-`mise run check` and `mise run test` are the local gates. CI runs both, plus `mise run scan-secrets`, `mise run audit`, and check, audit and test again on Windows; on a pull request it also runs `cog check` over the branch's commits and `mise run oakum -- check --strict`. The bot's own version pull request skips the oakum check, the secret scan and the Windows job. [self-hosting.md](docs/contributing/self-hosting.md) covers the oakum steps.
+`mise run check` and `mise run test` are the local gates. CI runs both, plus `mise run scan-secrets`, `mise run audit`, and check, audit and test again on Windows; on a pull request it also runs `cog check` over the branch's commits and `mise run oakum -- check --strict`. The bot's own version pull request skips the oakum check, the secret scan and the Windows jobs. [self-hosting.md](docs/contributing/self-hosting.md) covers the oakum steps.
 
 ## Rules that override defaults
 

@@ -153,9 +153,9 @@ jobs:
   audit:
     uses: $/.github/workflows/audit.yml
 
-  # Native Windows: cfg(windows) code, NTFS containment, and GIT_SSH/plink.
-  windows:
-    name: Windows
+  # Check and audit on Windows, beside the test run, the critical path.
+  windows-check:
+    name: Windows check
     # The version pull request's diff is TOML and Markdown; there is no
     # platform-specific behavior in a version string. Same three-part identity
     # test as `secret-scan`.
@@ -187,6 +187,32 @@ jobs:
       - name: Audit
         run: mise run audit
 
+  # Native Windows: cfg(windows) code, NTFS containment, and GIT_SSH/plink.
+  windows:
+    name: Windows
+    # Same three-part identity test as `secret-scan`.
+    if: >-
+      github.head_ref != 'oakum/version-packages'
+      || github.event.pull_request.head.repo.full_name != github.repository
+      || github.event.pull_request.user.login != 'oakoss[bot]'
+      || github.event.sender.login != 'oakoss[bot]'
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      GIT_CONFIG_COUNT: 1
+      GIT_CONFIG_KEY_0: core.longpaths
+      GIT_CONFIG_VALUE_0: 'true'
+      MISE_WINDOWS_DEFAULT_INLINE_SHELL_ARGS: bash -c
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Harden and checkout
+        uses: $/.github/actions/harden-checkout
+
+      - name: Setup
+        uses: $/.github/actions/setup
+
       - name: Test
         run: mise run test
 
@@ -195,7 +221,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     if: always()
-    needs: [static-analysis, tests, secret-scan, audit, windows]
+    needs: [static-analysis, tests, secret-scan, audit, windows-check, windows]
     steps:
       - name: Harden Runner
         uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
@@ -222,7 +248,7 @@ jobs:
             && github.event.pull_request.head.repo.full_name == github.repository
             && github.event.pull_request.user.login == 'oakoss[bot]'
             && github.event.sender.login == 'oakoss[bot]')
-            && 'secret-scan windows' || '' }}
+            && 'secret-scan windows-check windows' || '' }}
         run: |
           set -euo pipefail
 
