@@ -8,12 +8,53 @@
 
 use std::ffi::OsStr;
 use std::io::{self, Read};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Output, Stdio};
 use std::sync::mpsc::{self, Receiver};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use super::descendants::kill_tree;
+use super::descendants::{kill_tree, running_under};
+
+/// How long a child runs before oakum says, once, what it is waiting on. Most
+/// deadline hangs are a prompt nobody noticed (gpg, an ssh host key, a
+/// credential helper), and the deadline itself is a long silence.
+pub const WAITING_NOTE_AFTER: Duration = Duration::from_secs(30);
+
+static WAITING_NOTE: OnceLock<fn(&str)> = OnceLock::new();
+
+/// Where the still-waiting note goes. The library prints nothing itself
+/// (ADR-0002), so without a call here no note is said.
+pub fn on_waiting(say: fn(&str)) {
+    let _ = WAITING_NOTE.set(say);
+}
+
+type Say = Arc<dyn Fn(&str) + Send + Sync>;
+
+fn program_name(command: &Command) -> String {
+    let program = command.get_program();
+    Path::new(program)
+        .file_name()
+        .unwrap_or(program)
+        .to_string_lossy()
+        .into_owned()
+}
+
+fn waiting_note(program: &str, pid: u32, after: Duration, limit: Duration) -> String {
+    let under = match running_under(pid) {
+        Some(names) if !names.is_empty() => {
+            let names: Vec<String> = names.iter().map(|name| format!("`{name}`")).collect();
+            format!(" (running {})", names.join(", "))
+        }
+        _ => String::new(),
+    };
+    format!(
+        "note: still waiting on `{program}`{under} after {}s; it may be prompting for input. \
+         {DEADLINE_VAR} bounds the wait, now {}s",
+        after.as_secs(),
+        limit.as_secs()
+    )
+}
 pub use super::descendants::Reach;
 
 /// Generous, because a tag push of a large repository or a first `cargo` run
@@ -250,6 +291,20 @@ pub fn output_within_reading(
     limit: Duration,
     input: Option<&[u8]>,
 ) -> Result<Output, ChildFailure> {
+    let say = WAITING_NOTE.get().map(|say| -> Say {
+        let say = *say;
+        Arc::new(move |line: &str| say(line))
+    });
+    run_within(command, limit, input, WAITING_NOTE_AFTER, say)
+}
+
+fn run_within(
+    command: &mut Command,
+    limit: Duration,
+    input: Option<&[u8]>,
+    note_after: Duration,
+    mut say: Option<Say>,
+) -> Result<Output, ChildFailure> {
     command
         .stdin(if input.is_some() {
             Stdio::piped()
@@ -285,9 +340,21 @@ pub fn output_within_reading(
                 let reach = kill_tree(&mut child);
                 return Err(ChildFailure::Deadline { limit, reach });
             }
-            // Each child waits out part of a poll after exiting; a backoff
-            // from 100 µs measured slower than this fixed 1 ms.
-            None => std::thread::sleep(Duration::from_millis(1)),
+            None => {
+                if say.is_some() && started.elapsed() >= note_after {
+                    if let Some(say) = say.take() {
+                        let (program, pid) = (program_name(command), child.id());
+                        // A blocked stderr or a slow listing must not hold the
+                        // deadline poll, so the note is never waited for.
+                        std::thread::spawn(move || {
+                            say(&waiting_note(&program, pid, note_after, limit));
+                        });
+                    }
+                }
+                // Each child waits out part of a poll after exiting; a backoff
+                // from 100 µs measured slower than this fixed 1 ms.
+                std::thread::sleep(Duration::from_millis(1));
+            }
         }
     };
     let output = collect_drains(status, stdout, stderr, limit, started)?;
@@ -607,6 +674,85 @@ mod tests {
         .expect("the child's own answer");
         assert!(!output.status.success());
         assert_eq!(output.stderr, b"why\n");
+    }
+
+    /// The notes said while `script` ran, waiting up to `settle` for one said
+    /// on its own thread to land.
+    #[cfg(unix)]
+    fn noted(script: &str, after: Duration, settle: Duration) -> Vec<String> {
+        use std::sync::{Arc, Mutex};
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&lines);
+        let say: super::Say = Arc::new(move |line: &str| {
+            sink.lock().expect("sink").push(line.to_owned());
+        });
+        super::run_within(
+            Command::new("sh").args(["-c", script]),
+            Duration::from_secs(10),
+            None,
+            after,
+            Some(say),
+        )
+        .expect("the child exits");
+        let until = Instant::now() + settle;
+        while lines.lock().expect("lines").is_empty() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let said = lines.lock().expect("lines").clone();
+        said
+    }
+
+    /// A sink that never returns, as a full stderr pipe would, cannot hold the
+    /// wait: the child's own exit still ends it.
+    #[cfg(unix)]
+    #[test]
+    fn a_blocked_note_does_not_hold_the_wait() {
+        let say: super::Say =
+            std::sync::Arc::new(|_: &str| std::thread::sleep(Duration::from_secs(60)));
+        let started = Instant::now();
+        super::run_within(
+            Command::new("sh").args(["-c", "sleep 1; true"]),
+            Duration::from_secs(10),
+            None,
+            Duration::from_millis(100),
+            Some(say),
+        )
+        .expect("the child exits");
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            started.elapsed()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_long_wait_is_noted_once_naming_what_runs_under_the_child() {
+        let lines = noted(
+            "sleep 1; true",
+            Duration::from_millis(200),
+            Duration::from_secs(2),
+        );
+        let [line] = &lines[..] else {
+            panic!("one note, got {lines:?}");
+        };
+        assert!(
+            line.starts_with("note: still waiting on `sh` (running `sleep`) after 0s"),
+            "{line}"
+        );
+        assert!(
+            line.contains("OAKUM_REMOTE_DEADLINE bounds the wait, now 10s"),
+            "{line}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_child_done_before_the_interval_says_nothing() {
+        assert_eq!(
+            noted("true", Duration::from_secs(5), Duration::from_millis(200)),
+            Vec::<String>::new()
+        );
     }
 
     /// A descendant holding stdin unread cannot hold oakum past the

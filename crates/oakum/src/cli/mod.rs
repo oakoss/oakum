@@ -201,6 +201,7 @@ pub(crate) fn ask(prompt: &str) -> std::io::Result<()> {
 }
 
 pub fn run() -> Result<(), CliError> {
+    oakum::discover::child::on_waiting(say_err);
     run_with(std::env::args_os())
 }
 
