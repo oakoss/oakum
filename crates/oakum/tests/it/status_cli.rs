@@ -696,6 +696,38 @@ fn a_refusal_naming_a_bump_file_reaches_the_terminal_escaped() {
     }
 }
 
+/// A Bun workspace keeps its catalog in `package.json`, which bun 1.4.5
+/// resolves and oakum does not read: the refusal names Bun, not only the
+/// `pnpm-workspace.yaml` such a repository never has.
+#[test]
+fn a_bun_workspace_catalog_is_named_as_unsupported() {
+    let root = temp_repo("bun-catalog");
+    fs::create_dir_all(root.join("packages/core")).expect("core");
+    fs::write(
+        root.join("package.json"),
+        "{\"name\":\"root\",\"private\":true,\"workspaces\":{\"packages\":[\"packages/*\"],\"catalog\":{\"zod\":\"^3.23.0\"}}}\n",
+    )
+    .expect("root");
+    fs::write(
+        root.join("packages/core/package.json"),
+        "{\"name\":\"@x/core\",\"version\":\"1.0.0\",\"dependencies\":{\"zod\":\"catalog:\"}}\n",
+    )
+    .expect("core");
+    fs::write(root.join("bun.lock"), "{}\n").expect("bun.lock");
+    support::fixture::commit(&root, "init");
+    for inside in [root.to_path_buf(), root.join("packages/core")] {
+        let output = oakum(&inside).arg("status").output().expect("oakum");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{stderr}");
+        assert!(stderr.contains("unresolved catalog protocol"), "{stderr}");
+        assert!(
+            stderr.contains("this is a Bun workspace (`bun.lock`): oakum reads catalogs only from `pnpm-workspace.yaml`"),
+            "from {}: {stderr}",
+            inside.display()
+        );
+    }
+}
+
 /// Member `a` at 2.0.0, and `app` naming it with ranges 2.0.0 does not meet.
 fn unlinked_repo(label: &str, config: &str) -> Fixture {
     let root = temp_repo(label);

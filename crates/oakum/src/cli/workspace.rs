@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use oakum::discover::{discover_cargo, discover_pnpm};
+use oakum::discover::{discover_cargo, discover_pnpm, DiscoverError};
 use oakum::plan::{Package, Workspace};
 
 use super::config::LoadedConfig;
@@ -11,6 +11,24 @@ use super::repository::Repository;
 use super::CliError;
 
 const NOTHING_TO_DISCOVER: &str = "no Cargo.toml or package.json found; nothing to discover";
+
+/// What a Bun workspace's user needs beside a pnpm discovery error, which
+/// otherwise points at pnpm files Bun never writes (okm-ef86 is Bun support).
+fn bun_note(start: &Path, err: &DiscoverError) -> Option<String> {
+    let lock = ["bun.lock", "bun.lockb"]
+        .into_iter()
+        .find(|name| start.join(name).is_file())?;
+    let what = match err {
+        DiscoverError::UnresolvedCatalog { .. } => {
+            "oakum reads catalogs only from `pnpm-workspace.yaml`, not the `package.json` catalogs Bun uses"
+        }
+        DiscoverError::PnpmNotRunnable { .. } => {
+            "oakum finds a Bun workspace's packages by running pnpm, so pnpm must be on PATH"
+        }
+        _ => return None,
+    };
+    Some(format!("; this is a Bun workspace (`{lock}`): {what}"))
+}
 
 /// The workspace with the config's `resolves-dependencies-at` applied,
 /// refused when the config's `include` or `exclude` names a package it does
@@ -85,7 +103,12 @@ pub(super) fn try_discover_workspace(
             }
             Err(err) => {
                 unanswered &= err.is_unverified();
-                errors.push(format!("pnpm: {err}"));
+                // From a member's directory, `start` is that member; the lockfile is above it.
+                let bun_dir = find_manifest_dir(&start, path, "bun.lock")
+                    .or_else(|| find_manifest_dir(&start, path, "bun.lockb"))
+                    .unwrap_or_else(|| start.clone());
+                let bun = bun_note(&bun_dir, &err).unwrap_or_default();
+                errors.push(format!("pnpm: {err}{bun}"));
             }
         }
     }
@@ -209,7 +232,41 @@ mod tests {
     use oakum::plan::{Ecosystem, Package, PackageId, ResolvesDependenciesAt};
     use semver::Version;
 
-    use super::workspace_from_discovered;
+    use super::{bun_note, workspace_from_discovered};
+    use crate::test_fixture::Fixture;
+    use oakum::discover::DiscoverError;
+
+    fn catalog_miss() -> DiscoverError {
+        DiscoverError::UnresolvedCatalog {
+            package: String::from("@x/core"),
+            dependency: String::from("zod"),
+            catalog_name: None,
+            path: None,
+        }
+    }
+
+    fn no_pnpm() -> DiscoverError {
+        DiscoverError::PnpmNotRunnable {
+            source: std::io::Error::from(std::io::ErrorKind::NotFound),
+        }
+    }
+
+    #[test]
+    fn a_bun_lockfile_explains_the_errors_a_bun_workspace_meets() {
+        let dir = Fixture::new("workspace", "bun-note");
+        assert_eq!(bun_note(&dir, &catalog_miss()), None, "no Bun lockfile");
+        std::fs::write(dir.join("bun.lock"), "{}").expect("bun.lock");
+        let catalog = bun_note(&dir, &catalog_miss()).expect("a catalog note");
+        assert!(catalog.contains("Bun workspace (`bun.lock`)"), "{catalog}");
+        assert!(catalog.contains("pnpm-workspace.yaml"), "{catalog}");
+        let pnpm = bun_note(&dir, &no_pnpm()).expect("a missing-pnpm note");
+        assert!(pnpm.contains("pnpm must be on PATH"), "{pnpm}");
+        let other = DiscoverError::PnpmList {
+            status: None,
+            message: String::from("boom"),
+        };
+        assert_eq!(bun_note(&dir, &other), None, "other errors stand alone");
+    }
 
     fn pkg(ecosystem: Ecosystem, name: &str) -> Package {
         Package::new(
