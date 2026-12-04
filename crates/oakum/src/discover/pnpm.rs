@@ -128,12 +128,17 @@ fn packages_from_list_entries(
         let Some(version_text) = entry.version.as_deref() else {
             continue;
         };
-        let name = entry
-            .name
-            .clone()
-            .ok_or_else(|| DiscoverError::InvalidMetadata {
-                message: String::from("pnpm list entry missing name"),
-            })?;
+        // pnpm lists a versioned package whose `name` is `""`, and every plan,
+        // message and tag built on it reads as nameless.
+        let Some(name) = entry.name.clone().filter(|name| !name.trim().is_empty()) else {
+            return Err(DiscoverError::InvalidMetadata {
+                message: format!(
+                    "{} has version {version_text} but no `name`; name the package, or remove \
+                     its `version` if it is not one to release",
+                    member_path.join("package.json").display()
+                ),
+            });
+        };
         let version = Version::parse(version_text).map_err(|err| DiscoverError::Version {
             package: name.clone(),
             message: err.to_string(),
@@ -1038,6 +1043,29 @@ mod tests {
         );
         let err = workspace_from_pnpm_list(&json, &repo).expect_err("malformed npm");
         assert!(matches!(err, DiscoverError::Range { .. }), "{err}");
+    }
+
+    /// pnpm 12.26.0 lists `"name": ""` as a versioned member; without this the
+    /// plan names it ` (npm)` and tells the user to `git tag /v1.0.0`.
+    #[test]
+    fn a_versioned_member_without_a_name_is_refused_naming_its_manifest() {
+        for name in [r#""name":"","#, r#""name":"  ","#, ""] {
+            let repo = scratch("empty-name");
+            let member = repo.join("b");
+            fs::create_dir_all(&member).expect("mkdir");
+            let json = format!(
+                r#"[{{{name}"version":"1.0.0","path":{}}}]"#,
+                json_path(&member)
+            );
+            let err = workspace_from_pnpm_list(&json, &repo).expect_err("nameless member");
+            let message = err.to_string();
+            assert!(
+                matches!(err, DiscoverError::InvalidMetadata { .. })
+                    && message.contains(&Path::new("b").join("package.json").display().to_string())
+                    && message.contains("no `name`"),
+                "{name}: {message}"
+            );
+        }
     }
 
     /// Two members under one name would otherwise resolve to whichever sorted
