@@ -6,7 +6,6 @@ use std::path::Path;
 
 use clap::Args;
 use semver::Version;
-use serde_json::json;
 
 use super::changelog;
 use super::ci;
@@ -17,11 +16,10 @@ use super::handoff;
 use super::install_pin;
 use super::preconditions::{self, PendingRelease, TagEvaluation};
 use super::repository;
+use super::tag_name::{readable_for_package, render_tag_for, tag_template_for};
 use super::tags::{self, Advertised};
-use super::template::load_template_body;
 use super::CliError;
 use super::{deliver_out, say_err, say_out};
-use oakum::config::{DEFAULT_MULTI_TAG_FORMAT, DEFAULT_SINGLE_TAG_FORMAT};
 
 mod version_commit;
 use version_commit::version_commit_for;
@@ -264,7 +262,7 @@ fn existing_tags(
     release: &ReleaseContext,
     evaluation: &TagEvaluation,
 ) -> Result<Vec<ExistingTag>, CliError> {
-    let reachable = release.loaded.reachable.tags(git)?;
+    let reachable = release.loaded.history.tags(git)?;
     let listed: BTreeMap<&str, &str> = reachable
         .iter()
         .flat_map(|group| {
@@ -491,76 +489,8 @@ fn resume_candidates(
     Ok(extra)
 }
 
-/// The shape written when `tag-format` is unset. Bare vs package-prefixed
-/// follows the tag-managed set (ADR-0030): unmanaged members do not force a
-/// prefixed write shape.
-pub(super) const fn default_tag_template(managed_count: usize) -> &'static str {
-    if managed_count <= 1 {
-        DEFAULT_SINGLE_TAG_FORMAT
-    } else {
-        DEFAULT_MULTI_TAG_FORMAT
-    }
-}
-
-fn tag_template_for(
-    repo: &repository::Repository,
-    config: &LoadedConfig,
-    managed_count: usize,
-) -> Result<String, CliError> {
-    let default = default_tag_template(managed_count);
-    match config.tag_format() {
-        Some(source) => load_template_body(repo.dir(), repo.path(), source),
-        None => Ok(default.to_owned()),
-    }
-}
-
-/// The tag `release` would cut for a package at `version`, for advice that
-/// names it; `None` when `tag-format` does not render, or renders a tag that
-/// would not read back as that package's version, which no advice should ask
-/// anyone to create.
-pub(super) fn tag_namer<'a>(
-    repo: &repository::Repository,
-    config: &LoadedConfig,
-    workspace: &'a oakum::plan::Workspace,
-) -> impl Fn(&oakum::plan::PackageId, &Version) -> Option<String> + 'a {
-    let bare_candidates = tag_managed_ids(workspace, config);
-    let template = tag_template_for(repo, config, bare_candidates.len()).ok();
-    move |id, version| {
-        let name = render_tag_for(template.as_deref()?, &id.name, version).ok()?;
-        let item = PendingRelease::new(id.clone(), version.clone());
-        readable_for_package(workspace, &item, &name, |id| bare_candidates.contains(id)).ok()?;
-        Some(name)
-    }
-}
-
 fn render_tag(template: &str, item: &PendingRelease) -> Result<String, CliError> {
     render_tag_for(template, &item.id().name, item.version())
-}
-
-/// The variables `tag-format` renders with. Extracted so the schema guard in
-/// this file's tests reads the context the renderer actually passes: against a
-/// second hand-written literal it compared one list to another, and a field
-/// added here left the guard green (measured).
-fn tag_context(package: &str, version: &Version) -> serde_json::Value {
-    json!({
-        "package": package,
-        "version": version.to_string(),
-    })
-}
-
-fn render_tag_for(template: &str, package: &str, version: &Version) -> Result<String, CliError> {
-    let rendered = oakum::template::render("tag-format", template, tag_context(package, version))
-        .map_err(|err| CliError::new(err.to_string()))?;
-    let rendered = rendered.trim();
-    if rendered.is_empty() {
-        return Err(CliError::new("tag-format rendered an empty string"));
-    }
-    if rendered.chars().any(char::is_whitespace) {
-        return Err(CliError::new(format!(
-            "tag-format rendered whitespace: {rendered:?}"
-        )));
-    }
-    Ok(rendered.to_owned())
 }
 
 /// The changelog the release body is read from, and whether it is shared.
@@ -710,37 +640,6 @@ fn release_body(git: &Git, tag: &PlannedTag) -> Result<BodySource, CliError> {
     )
 }
 
-fn readable_for_package(
-    workspace: &oakum::plan::Workspace,
-    item: &PendingRelease,
-    name: &str,
-    bare_candidate: impl Fn(&oakum::plan::PackageId) -> bool,
-) -> Result<(), CliError> {
-    match oakum::tags::resolve_commit_tags(&[name], workspace, bare_candidate) {
-        Ok(map) => match map.get(item.id()) {
-            Some(version)
-                if oakum::tags::without_build(version)
-                    == oakum::tags::without_build(item.version()) =>
-            {
-                Ok(())
-            }
-            Some(version) => Err(CliError::new(format!(
-                "tag-format rendered `{name}` as {} {version}, not {} {}",
-                item.id().name,
-                item.id().name,
-                item.version()
-            ))),
-            None => Err(CliError::new(format!(
-                "tag-format rendered `{name}`, which is not a readable tag for {}",
-                item.id().name
-            ))),
-        },
-        Err(_) => Err(CliError::new(format!(
-            "tag-format rendered `{name}`, which later check would treat as leftover"
-        ))),
-    }
-}
-
 /// The tags the resume never asks about (okm-e9e.21), asked per tag-managed
 /// package: when a package's current version has no reachable local tag at
 /// the rendered name, every shape that could be hiding that version's state
@@ -771,7 +670,7 @@ fn refuse_unread_tags(
     let bare_candidates = &release.bare_candidates;
     let template = &release.template;
     let listed = tags::all_tag_objects(git)?;
-    let reachable = release.loaded.reachable.names(git)?;
+    let reachable = release.loaded.history.names(git)?;
     let local_names: BTreeSet<&str> = listed.iter().map(|(name, _)| name.as_str()).collect();
     let pending_ids: BTreeSet<_> = pending.iter().map(PendingRelease::id).collect();
     let local_resolved = resolve_tag_names(
@@ -1521,17 +1420,6 @@ mod tests {
                 "{package} {version} with Latest at {holder:?}"
             );
         }
-    }
-
-    /// The reporter wrote `{{ name }}`, and found `package` only by reading
-    /// this file. The schema now names both variables; this is what keeps that
-    /// list honest when the context changes.
-    #[test]
-    fn the_schema_names_every_variable_tag_format_renders_with() {
-        crate::cli::schema_names_every_variable(
-            "tag-format",
-            super::tag_context("demo", &Version::new(1, 2, 3)),
-        );
     }
 
     /// The helper is pure, so every combination is a unit assertion rather

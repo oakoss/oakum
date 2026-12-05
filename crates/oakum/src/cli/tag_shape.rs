@@ -313,7 +313,7 @@ mod derivation {
 
     use super::{derive, undecided, ReadableTemplate, TagShape, READABLE};
     use crate::cli::owned_files::PrivatePackages;
-    use crate::cli::release::default_tag_template;
+    use crate::cli::tag_name::default_tag_template;
 
     /// `written_tag_format` suppresses a derived shape by comparing this
     /// module's `READABLE` strings against `release`'s own template literals.

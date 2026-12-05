@@ -21,6 +21,7 @@ use super::preconditions;
 use super::render::NextStep;
 use super::repository;
 use super::say_err;
+use super::tags::TagHistory;
 use super::verdict::verdict_line;
 use super::workspace::discover_validated;
 use super::CliError;
@@ -35,6 +36,7 @@ use super::CliError;
 pub(super) struct Discovered {
     workspace: Workspace,
     git: Git,
+    history: TagHistory,
     files: Vec<BumpFile>,
     updates: Vec<DependencyUpdate>,
     dropped: DroppedIntent,
@@ -52,15 +54,17 @@ impl Discovered {
     ) -> Result<Self, CliError> {
         let workspace = discover_validated(repo, config)?;
         let git = Git::at_repository(repo)?;
+        let history = TagHistory::default();
         let PlanIntent {
             files,
             updates,
             dropped,
             ..
-        } = load_plan_intent(&git, repo, &workspace, config, from)?;
+        } = load_plan_intent(&git, &history, repo, &workspace, config, from)?;
         Ok(Self {
             workspace,
             git,
+            history,
             files,
             updates,
             dropped,
@@ -77,6 +81,7 @@ impl Discovered {
     ) -> (
         Workspace,
         Git,
+        TagHistory,
         Vec<BumpFile>,
         Vec<DependencyUpdate>,
         DroppedIntent,
@@ -84,6 +89,7 @@ impl Discovered {
         (
             self.workspace,
             self.git,
+            self.history,
             self.files,
             self.updates,
             self.dropped,
@@ -155,6 +161,7 @@ pub(super) fn release_state(
     let Discovered {
         workspace,
         git,
+        history,
         files,
         updates,
         dropped,
@@ -184,12 +191,14 @@ pub(super) fn release_state(
     let PendingPlan { plan, dropped, .. } =
         PendingPlan::compose(config, &workspace, files, updates, dropped)?;
     let hand_set =
-        preconditions::hand_set_versions(&git, repo, config, &workspace, plan.changes())?
+        preconditions::hand_set_versions(&git, &history, repo, config, &workspace, plan.changes())?
             .reported()?;
     let state = dropped
         .report(ReleaseState::from_plan(&plan, coverage, target))
         .with_hand_set(hand_set)
-        .with_retired(preconditions::retired_packages(&git, config, &workspace));
+        .with_retired(preconditions::retired_packages(
+            &git, &history, config, &workspace,
+        ));
     let state = if matches!(target, RenderTarget::Status | RenderTarget::Summary) {
         state.with_unlinked(unlinked(repo, config, &workspace))
     } else {

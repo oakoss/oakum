@@ -207,7 +207,7 @@ pub(super) fn plan_writes(
     require_config(&config)?;
     install_pin::gate(&repo, PinPolicy::Writer)?;
     consume::refuse_interrupted_consume(repo.dir())?;
-    let (workspace, git, files, updates, dropped) =
+    let (workspace, git, history, files, updates, dropped) =
         Discovered::read(&repo, &config, args.from.as_deref())?.into_parts();
     let consume_ids = consumed_ids(&config, &files)?;
     let PendingPlan {
@@ -215,7 +215,8 @@ pub(super) fn plan_writes(
         plan,
         dropped,
     } = PendingPlan::compose(&config, &workspace, files, updates, dropped)?;
-    preconditions::hand_set_versions(&git, &repo, &config, &workspace, plan.changes())?.refuse()?;
+    preconditions::hand_set_versions(&git, &history, &repo, &config, &workspace, plan.changes())?
+        .refuse()?;
 
     let (
         writes,

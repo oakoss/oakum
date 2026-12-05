@@ -9,7 +9,7 @@ use oakum::changeset::{is_bump_file_name, load_bump_files, MalformedBumpFile};
 use oakum::config::DependencyUpdates;
 use oakum::plan::{BumpFile, BumpLevel, DependencyUpdate, Package, PackageId, Workspace};
 use oakum::state::{ReleaseState, ReleasingCommit, UnresolvedScope};
-use oakum::tags::{intent_base, latest_tags, IntentBase};
+use oakum::tags::{intent_base, IntentBase};
 use serde::Serialize;
 
 use super::changelog::{has_version_section, Owner};
@@ -23,7 +23,7 @@ use super::fs::{repo_path_display, resolve_capability_path};
 use super::generate::{commit_intents, resolve_from_ref, CommitIntents, CommitRanges, CommitTypes};
 use super::git::Git;
 use super::repository::{self, Repository};
-use super::tags::reachable_tags;
+use super::tags::TagHistory;
 use super::update_release::dependency_update_releases;
 use super::workspace::discover_validated;
 use super::write_set::read_text;
@@ -41,7 +41,14 @@ pub(super) fn run(args: &PlanIntentArgs) -> Result<(), CliError> {
     let config = load_config(&repo)?;
     let workspace = discover_validated(&repo, &config)?;
     let git = Git::at_repository(&repo)?;
-    let files = load_plan_bump_files(&git, &repo, &workspace, &config, args.from.as_deref())?;
+    let files = load_plan_bump_files(
+        &git,
+        &TagHistory::default(),
+        &repo,
+        &workspace,
+        &config,
+        args.from.as_deref(),
+    )?;
     let report: Vec<PlanIntentReportFile> = files.iter().map(PlanIntentReportFile::from).collect();
     let report =
         serde_json::to_string_pretty(&report).map_err(|err| CliError::new(err.to_string()))?;
@@ -88,12 +95,14 @@ impl From<&BumpFile> for PlanIntentReportFile {
 /// `oakum generate` when `None`).
 pub(super) fn load_plan_bump_files(
     git: &Git,
+    history: &TagHistory,
     repo: &Repository,
     workspace: &Workspace,
     config: &LoadedConfig,
     from: Option<&str>,
 ) -> Result<Vec<BumpFile>, Box<dyn std::error::Error>> {
-    load_intent(git, repo, workspace, config, from, Updates::Skip).map(|intent| intent.files)
+    load_intent(git, history, repo, workspace, config, from, Updates::Skip)
+        .map(|intent| intent.files)
 }
 
 /// The plan's inputs, and the release intent commits asked for that no plan
@@ -152,12 +161,13 @@ impl DroppedIntent {
 /// [`load_plan_bump_files`], keeping what commits-only intent left out.
 pub(super) fn load_plan_intent(
     git: &Git,
+    history: &TagHistory,
     repo: &Repository,
     workspace: &Workspace,
     config: &LoadedConfig,
     from: Option<&str>,
 ) -> Result<PlanIntent, Box<dyn std::error::Error>> {
-    load_intent(git, repo, workspace, config, from, Updates::Derive)
+    load_intent(git, history, repo, workspace, config, from, Updates::Derive)
 }
 
 /// [`load_plan_intent`] for the coverage look, which counts only the branch's
@@ -171,7 +181,17 @@ pub(super) fn load_coverage_intent(
     config: &LoadedConfig,
     base: &str,
 ) -> Result<PlanIntent, Box<dyn std::error::Error>> {
-    load_intent(git, repo, workspace, config, Some(base), Updates::Skip)
+    // With a base and no derived updates, nothing here reads a tag.
+    let history = TagHistory::default();
+    load_intent(
+        git,
+        &history,
+        repo,
+        workspace,
+        config,
+        Some(base),
+        Updates::Skip,
+    )
 }
 
 /// Whether a loader derives dependency-update releases: coverage reads only
@@ -268,6 +288,7 @@ pub(super) struct BranchCommits {
 
 fn load_intent(
     git: &Git,
+    history: &TagHistory,
     repo: &Repository,
     workspace: &Workspace,
     config: &LoadedConfig,
@@ -275,7 +296,7 @@ fn load_intent(
     updates: Updates,
 ) -> Result<PlanIntent, Box<dyn std::error::Error>> {
     let (updates, updates_unread) = match updates {
-        Updates::Derive => release_updates(git, repo, workspace, config, from)?,
+        Updates::Derive => release_updates(git, history, repo, workspace, config, from)?,
         Updates::Skip => (Vec::new(), Vec::new()),
     };
     match config.plan_intent_source()? {
@@ -294,7 +315,7 @@ fn load_intent(
                     CommitRanges::from_base(&resolve_from_ref(git, Some(from))?, workspace),
                     Vec::new(),
                 ),
-                None => ranges_since_tags(git, repo, workspace, config)?,
+                None => ranges_since_tags(git, history, repo, workspace, config)?,
             };
             // A commit is not a decision to release: one touching a package the
             // config does not version names nothing, rather than a package
@@ -344,6 +365,7 @@ fn load_intent(
 /// commits-only intent reports as that already.
 fn release_updates(
     git: &Git,
+    history: &TagHistory,
     repo: &Repository,
     workspace: &Workspace,
     config: &LoadedConfig,
@@ -363,7 +385,8 @@ fn release_updates(
         (bases, Vec::new())
     } else {
         let tagged = tag_managed_ids(workspace, config);
-        let (ranges, awaiting) = ranges_since(git, repo, workspace, config, Untagged::Skipped)?;
+        let (ranges, awaiting) =
+            ranges_since(git, history, repo, workspace, config, Untagged::Skipped)?;
         let bases: BTreeMap<PackageId, String> = ranges
             .bases()
             .iter()
@@ -392,11 +415,12 @@ fn release_updates(
 /// included. A package oakum does not tag keeps the merge-base range.
 fn ranges_since_tags(
     git: &Git,
+    history: &TagHistory,
     repo: &Repository,
     workspace: &Workspace,
     config: &LoadedConfig,
 ) -> Result<(CommitRanges, Vec<PackageId>), Box<dyn std::error::Error>> {
-    ranges_since(git, repo, workspace, config, Untagged::MergeBase)
+    ranges_since(git, history, repo, workspace, config, Untagged::MergeBase)
 }
 
 /// What a package oakum does not tag reads.
@@ -411,6 +435,7 @@ enum Untagged {
 /// [`ranges_since_tags`], an untagged package reading what `untagged` says.
 fn ranges_since(
     git: &Git,
+    history: &TagHistory,
     repo: &Repository,
     workspace: &Workspace,
     config: &LoadedConfig,
@@ -420,20 +445,7 @@ fn ranges_since(
     let latest = if tag_managed.is_empty() {
         BTreeMap::new()
     } else {
-        let groups =
-            super::retired::without_retired(git, workspace, &tag_managed, reachable_tags(git)?)?
-                .groups;
-        let tags: Vec<Vec<&str>> = groups
-            .iter()
-            .map(|group| group.tags().iter().map(String::as_str).collect())
-            .collect();
-        let commits: Vec<(&str, &[&str])> = groups
-            .iter()
-            .zip(&tags)
-            .map(|(group, tags)| (group.commit(), tags.as_slice()))
-            .collect();
-        latest_tags(&commits, workspace, |id| tag_managed.contains(id))
-            .map_err(|err| CliError::unverified(err.to_string()))?
+        history.latest(git, workspace, config)?
     };
     let mut merge_base: Option<String> = None;
     let mut since_merge_base = || -> Result<Option<String>, Box<dyn std::error::Error>> {

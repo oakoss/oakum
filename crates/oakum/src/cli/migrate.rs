@@ -48,8 +48,8 @@ use super::owned_files::{
     missing_owned_files, restore_owned_file, write_owned_files, ConfigSettings, OwnedPlan,
     OwnedWrites, PrivatePackages, Records,
 };
-use super::release::default_tag_template;
 use super::repository;
+use super::tag_name::default_tag_template;
 use super::tag_shape::{self, ReadableTemplate, TagShape};
 use super::tags::all_tag_objects;
 use super::workflow::{npm_workspace, InstallFacts, TokenArgs, WorkflowPins};
