@@ -3,7 +3,7 @@
 //! the reason. `ci`'s subcommands each build one and ask it, so a test builds
 //! the same answers from values instead of a process environment.
 
-use std::cell::OnceCell;
+use std::cell::{Cell, OnceCell};
 use std::collections::BTreeMap;
 
 use serde_json::Value;
@@ -35,6 +35,8 @@ pub(super) struct RunContext {
     /// Read on first use: a path that never asks must not open the file, which
     /// can block.
     event: OnceCell<Result<Value, String>>,
+    /// An unread payload is said once a run, however many readers fall back.
+    unread_said: Cell<bool>,
 }
 
 impl RunContext {
@@ -56,6 +58,7 @@ impl RunContext {
             variables,
             read: Box::new(read),
             event: OnceCell::new(),
+            unread_said: Cell::new(false),
         }
     }
 
@@ -74,8 +77,29 @@ impl RunContext {
         }))
     }
 
+    /// ADR-0015: a reader that falls back says so rather than degrading in
+    /// silence.
     fn payload(&self) -> Option<&Value> {
-        self.event()?.as_ref().ok()
+        match self.event()? {
+            Ok(value) => Some(value),
+            Err(err) => {
+                self.say_unread(
+                    err,
+                    "what it would name is read from GITHUB_REF, the environment or the checkout where they can say, and left out where none can",
+                );
+                None
+            }
+        }
+    }
+
+    fn say_unread(&self, err: &str, instead: &str) {
+        if self.unread_said.replace(true) {
+            return;
+        }
+        let path = self.variable(EVENT_PATH).unwrap_or_default();
+        say_err(&format!(
+            "event payload at {path} could not be read ({err}); {instead}"
+        ));
     }
 
     /// The pull request's head commit, which is what a reviewer sees: on a
@@ -150,7 +174,7 @@ impl RunContext {
         if head.is_some_and(|head| head != VERSION_BRANCH) {
             return false;
         }
-        let (Some(path), Some(event)) = (self.variable(EVENT_PATH), self.event()) else {
+        let Some(event) = self.event() else {
             if head.is_some() {
                 say_err("GITHUB_EVENT_PATH is not set, so the version pull request cannot be recognised; treating this run as a contributor pull request");
             }
@@ -160,9 +184,7 @@ impl RunContext {
         let value = match event {
             Ok(value) => value,
             Err(err) => {
-                say_err(&format!(
-                    "event payload at {path} could not be read ({err}); treating this run as a contributor pull request"
-                ));
+                self.say_unread(err, "treating this run as a contributor pull request");
                 return false;
             }
         };
