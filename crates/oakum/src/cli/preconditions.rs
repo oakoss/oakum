@@ -21,11 +21,11 @@ use super::config::{
     intent_names_unmanaged, load_config, require_config, LoadedConfig, PlanIntentSource,
     ALL_PRIVATE_GUIDANCE,
 };
-use super::coverage::{self, BranchBumpFiles, Covering};
+use super::coverage::{self, CoverageReading};
 use super::fs::{link_staging_dir, repo_path_display, stray_staging_files, stray_staging_message};
 use super::git::{Git, Op};
 use super::install_pin;
-use super::intent::{load_coverage_intent, load_plan_bump_files, load_plan_intent, PlanIntent};
+use super::intent::{load_plan_bump_files, load_plan_intent, PlanIntent};
 use super::lockfiles;
 use super::owned_files;
 use super::release_state::PendingPlan;
@@ -1708,32 +1708,9 @@ fn coverage_refusals(
     let Loaded {
         config, workspace, ..
     } = loaded;
-    let PlanIntent {
-        files,
-        commit_types,
-        dropped,
-        ..
-    } = load_coverage_intent(git, repo, workspace, config, base)?;
     // Read before anything is built from it: a `?` between constructing the
     // report and returning it would discard the whole look.
-    let source = config.plan_intent_source()?;
-    let branch = match source {
-        PlanIntentSource::ChangeFiles => Some(BranchBumpFiles::read(git, base)?),
-        PlanIntentSource::CommitsOnly => None,
-    };
-    // Coverage reads the branch's own intent; the unmanaged-package refusal
-    // reads every file, since one pending on the base can never be honoured
-    // either.
-    let covering = match &branch {
-        Some(branch) => Covering::ChangeFiles {
-            files: branch.own(&files),
-            commits: super::intent::releaseless_commits(git, workspace, config, base)?,
-        },
-        None => Covering::CommitsOnly {
-            commits: files.clone(),
-            types: commit_types.unwrap_or_default(),
-        },
-    };
+    let reading = CoverageReading::read(git, repo, workspace, config, base)?;
     // The unmanaged half is `status`'s to report: a package the config cannot
     // plan is information, not a decision, and ADR-0027 records private-package
     // silence as something a changesets migratee keeps without a config change.
@@ -1753,17 +1730,15 @@ fn coverage_refusals(
     } = coverage::changed_by_standing_and_unseen(
         git,
         workspace,
-        &covering,
+        &reading.covering,
         from,
-        branch.as_ref(),
+        reading.branch.as_ref(),
         |package| config.standing(package),
         |path| super::fs::read_resolved_text(repo.dir(), std::path::Path::new(path)),
     )?;
-    // `generate` writes intent for every commit in the range, so it is named
-    // only while the branch has no bump file of its own to duplicate, and with this
-    // look's base: bare, it resolves its own and can find nothing here.
-    let generate = (config.generate_allowed() && covering.files().is_empty())
-        .then(|| super::tags::shell_quote(base));
+    // Named with this look's base: bare, `generate` resolves its own and can
+    // find nothing here.
+    let generate = reading.generate_from(config);
     let hint = |package: &ChangedPackage| super::reasons::cover_hint(package, generate.as_deref());
     // The worktree half is advisory in both directions. It never gates when it
     // answers — `--strict` decides what a finding costs, and a change outside
@@ -1780,7 +1755,9 @@ fn coverage_refusals(
             )),
         ),
     };
-    let named_unmanaged = intent_named_unmanaged(config, workspace, &files);
+    // Every file, not the branch's own: one pending on the base can never be
+    // honoured either.
+    let named_unmanaged = intent_named_unmanaged(config, workspace, &reading.files);
     let uncovered_lines: Vec<String> = changed
         .iter()
         .filter(|package| !package.is_covered())
@@ -1799,7 +1776,7 @@ fn coverage_refusals(
     unseen_lines.extend(unreadable_worktree);
     // Unlike changed-but-unmanaged, which is `status`'s alone: a commit asking
     // for a release is intent this run would otherwise drop without a word.
-    unseen_lines.extend(dropped.lines());
+    unseen_lines.extend(reading.dropped.lines());
     // The refusal names the first offender; the detail names the rest.
     let unmanaged = named_unmanaged.first().map(|id| Refusal {
         error: CliError::new(intent_names_unmanaged(&id.name)),

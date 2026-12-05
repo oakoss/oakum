@@ -18,6 +18,7 @@ See [ADR-0002](../decisions/0002-single-crate-until-io.md).
 
 - **Pending plan** (`PendingPlan`, `src/cli/release_state.rs`): the pending intent aggregated and composed. `status`, `version`, and `check`'s changelogs look and `--explain` all compose through it; `check` holds one per run.
 - **Tag history** (`TagHistory`, `src/cli/tags.rs`): the reachable tags and the retirement pass over them, each read on first use. A run builds one beside its workspace (`check`'s `Loaded`, `status` and `version`'s `Discovered`) and every tag reader shares it, so a run lists tags once.
+- **Coverage reading** (`CoverageReading`, `src/cli/coverage.rs`): the branch's own intent, its bump files and releaseless commits, and the `generate` hint, read against one base. `check`'s coverage look and `status` both build theirs here and differ only in the answer they ask of it.
 - **Tag naming** (`src/cli/tag_name.rs`): the `tag-format` template, what it renders for a package version, and whether that reads back; `release` cuts these names and the other commands advise them.
 
 ## Integration tests

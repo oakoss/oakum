@@ -12,10 +12,10 @@ use oakum::plan::{
 use oakum::state::{Coverage, CoverageOutcome, ReleaseState, RenderTarget, Unlinked};
 
 use super::config::{intent_names_unmanaged, LoadedConfig, PlanIntentSource};
-use super::coverage::{self, BranchBumpFiles, Covering};
+use super::coverage::{self, CoverageReading};
 use super::generate::resolve_from_ref;
 use super::git::Git;
-use super::intent::{load_coverage_intent, load_plan_intent, DroppedIntent, PlanIntent};
+use super::intent::{load_plan_intent, DroppedIntent, PlanIntent};
 use super::lockfiles;
 use super::preconditions;
 use super::render::NextStep;
@@ -166,25 +166,28 @@ pub(super) fn release_state(
         updates,
         dropped,
     } = Discovered::read(repo, config, from)?;
-    // `generate` writes intent for every commit in the range, so, as in
-    // `check`, it is offered only while the branch has no bump file of its own.
     let mut generate_from = None;
     let coverage = resolve_coverage(
-        covering(repo, config, &git, &workspace, &files, from).and_then(|(covering, base)| {
-            if covering.files().is_empty() {
-                generate_from = Some(super::tags::shell_quote(&base));
-            }
-            coverage::changed_by_standing(&git, &workspace, &covering, from, |package| {
-                config.standing(package)
-            })
-        }),
+        resolve_from_ref(&git, from)
+            .map_err(CliError::from)
+            .and_then(|base| CoverageReading::read(&git, repo, &workspace, config, &base))
+            .and_then(|reading| {
+                generate_from = reading.generate_from(config);
+                coverage::changed_by_standing(
+                    &git,
+                    &workspace,
+                    &reading.covering,
+                    from,
+                    |package| config.standing(package),
+                )
+            }),
         mode,
     )?;
     let next = match config.plan_intent_source()? {
         PlanIntentSource::ChangeFiles => NextStep::BumpFiles {
             pending: files.len(),
             generate: config.generate_allowed(),
-            generate_from: generate_from.filter(|_| config.generate_allowed()),
+            generate_from,
         },
         PlanIntentSource::CommitsOnly => NextStep::Commits,
     };
@@ -254,33 +257,6 @@ fn unlinked(
         .filter(|(_, installed)| *installed == PnpmInstalled::Fetched)
         .map(|((_, entry), _)| entry)
         .collect())
-}
-
-/// The branch's own intent, as `check` reads it for coverage: the plan's also
-/// holds what is pending on the base branch.
-fn covering(
-    repo: &repository::Repository,
-    config: &LoadedConfig,
-    git: &Git,
-    workspace: &Workspace,
-    files: &[BumpFile],
-    from: Option<&str>,
-) -> Result<(Covering, String), CliError> {
-    let base = resolve_from_ref(git, from)?;
-    let covering = match config.plan_intent_source()? {
-        PlanIntentSource::ChangeFiles => Covering::ChangeFiles {
-            files: BranchBumpFiles::read(git, &base)?.own(files),
-            commits: super::intent::releaseless_commits(git, workspace, config, &base)?,
-        },
-        PlanIntentSource::CommitsOnly => {
-            let intent = load_coverage_intent(git, repo, workspace, config, &base)?;
-            Covering::CommitsOnly {
-                commits: intent.files,
-                types: intent.commit_types.unwrap_or_default(),
-            }
-        }
-    };
-    Ok((covering, base))
 }
 
 /// One plan pipeline for every renderer, under the config's version selection.
