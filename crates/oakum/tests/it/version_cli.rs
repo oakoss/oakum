@@ -4185,6 +4185,185 @@ fn untagged_repo(label: &str, version: &str, changelog: Option<&str>) -> Fixture
     root
 }
 
+/// What a changelog holds for a hand-set row.
+#[derive(Clone, Copy)]
+enum Changelog {
+    Absent,
+    Section(&'static str),
+    /// A directory where the file should be.
+    NotAFile,
+    NotUtf8,
+}
+
+struct HandSetRow {
+    label: &'static str,
+    version: &'static str,
+    tag: Option<&'static str>,
+    changelog: Changelog,
+    level: &'static str,
+    /// `check`'s exit, `status`'s exit, the hand-set entries `status --json`
+    /// lists (`-1` when it writes no document), and `version`'s exit.
+    expected: [i64; 4],
+}
+
+const fn planned(
+    label: &'static str,
+    version: &'static str,
+    tag: Option<&'static str>,
+    changelog: Changelog,
+    expected: [i64; 4],
+) -> HandSetRow {
+    HandSetRow {
+        label,
+        version,
+        tag,
+        changelog,
+        level: "patch",
+        expected,
+    }
+}
+
+/// Where `check`, `status` and `version` agree on a version set by hand, and
+/// where they differ: ADR-0014 makes `check` report a placeholder above its
+/// tag that `version` bumps, and leaves an unread placeholder changelog to
+/// each command's role.
+#[test]
+fn hand_set_versions_by_command() {
+    use Changelog::{Absent, NotAFile, NotUtf8, Section};
+    let (tag_011, tag_001, tag_020) = (Some("v0.1.1"), Some("v0.0.1"), Some("v0.2.0"));
+    let rows = [
+        planned("above tag", "0.1.2", tag_011, Absent, [1, 0, 1, 1]),
+        planned(
+            "above tag, sectioned",
+            "0.1.2",
+            tag_011,
+            Section("0.1.2"),
+            [1, 0, 0, 0],
+        ),
+        planned(
+            "placeholder above tag",
+            "0.1.0",
+            tag_001,
+            Section("0.0.1"),
+            [1, 0, 1, 1],
+        ),
+        planned(
+            "fresh placeholder above tag",
+            "0.1.0",
+            tag_001,
+            Absent,
+            [1, 0, 0, 0],
+        ),
+        planned("below tag", "0.1.1", tag_020, Absent, [1, 0, 1, 1]),
+        planned(
+            "placeholder below tag",
+            "0.1.0",
+            tag_020,
+            Absent,
+            [1, 0, 0, 0],
+        ),
+        planned("at tag", "0.1.1", tag_011, Absent, [0, 0, 0, 0]),
+        planned("untagged", "0.1.1", None, Absent, [1, 0, 1, 1]),
+        planned(
+            "untagged, sectioned",
+            "0.1.1",
+            None,
+            Section("0.1.1"),
+            [1, 0, 0, 0],
+        ),
+        planned("untagged placeholder", "0.1.0", None, Absent, [0, 0, 0, 0]),
+        planned(
+            "untagged, not a file",
+            "0.1.1",
+            None,
+            NotAFile,
+            [1, 2, -1, 2],
+        ),
+        planned("untagged, not UTF-8", "0.1.1", None, NotUtf8, [1, 2, -1, 2]),
+        planned(
+            "placeholder above tag, not a file",
+            "0.1.0",
+            tag_001,
+            NotAFile,
+            [1, 2, -1, 1],
+        ),
+        planned(
+            "placeholder above tag, not UTF-8",
+            "0.1.0",
+            tag_001,
+            NotUtf8,
+            [1, 2, -1, 1],
+        ),
+        planned(
+            "untagged placeholder, not a file",
+            "0.1.0",
+            None,
+            NotAFile,
+            [2, 0, 0, 1],
+        ),
+        planned(
+            "placeholder below tag, not a file",
+            "0.1.0",
+            tag_020,
+            NotAFile,
+            [1, 0, 1, 1],
+        ),
+        HandSetRow {
+            level: "none",
+            ..planned(
+                "untagged, out of the plan",
+                "0.1.1",
+                None,
+                Absent,
+                [1, 0, 0, 0],
+            )
+        },
+    ];
+    let wrong: Vec<String> = rows.iter().filter_map(hand_set_row_mismatch).collect();
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+fn hand_set_row_mismatch(row: &HandSetRow) -> Option<String> {
+    let root = support::fixture::git_repo("version", "hand-set-table");
+    write_config(&root, "");
+    support::repo_files::pin_oakum(&root);
+    cargo_package(&root, "demo", row.version);
+    let changelog = root.join("CHANGELOG.md");
+    match row.changelog {
+        Changelog::Absent => {}
+        Changelog::Section(at) => {
+            fs::write(&changelog, format!("# Changelog\n\n## {at}\n\n- notes\n"))
+                .expect("changelog");
+        }
+        Changelog::NotAFile => fs::create_dir_all(changelog.join("inner")).expect("dir"),
+        Changelog::NotUtf8 => {
+            fs::write(&changelog, b"# Changelog\n\n## 0.0.1 \xff\n").expect("changelog");
+        }
+    }
+    support::fixture::commit(&root, "init");
+    if let Some(tag) = row.tag {
+        support::fixture::git(&root, &["tag", tag]);
+    }
+    write_changeset(&root, "demo", row.level);
+    support::fixture::commit(&root, "bump");
+    let (check, _, check_err) = support::fixture::oakum_exit(&root, &["check"]);
+    let (status, stdout, status_err) = support::fixture::oakum_exit(&root, &["status", "--json"]);
+    let listed = serde_json::from_str::<serde_json::Value>(&stdout).map_or(-1, |document| {
+        document["hand_set"]
+            .as_array()
+            .map_or(0, |entries| i64::try_from(entries.len()).expect("count"))
+    });
+    let (version, _, version_err) = support::fixture::oakum_exit(&root, &["version"]);
+    let exit = |code: Option<i32>| code.map_or(-9, i64::from);
+    let got = [exit(check), exit(status), listed, exit(version)];
+    (got != row.expected).then(|| {
+        format!(
+            "{}: expected {:?}, got {got:?}\n  check: {check_err}\n  status: {status_err}\n  version: {version_err}",
+            row.label, row.expected
+        )
+    })
+}
+
 /// ADR-0014: an untagged version with no changelog section was set by hand,
 /// and `check` asks for it to be tagged. `version` must not step over it.
 #[test]
