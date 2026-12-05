@@ -14,6 +14,24 @@ Have it upload into the release oakum created rather than creating its own: oaku
 
 oakum's own release workflow, [`release.yml`](../../.github/workflows/release.yml), started from cargo-dist's and is maintained by hand ([ADR-0042](../decisions/0042-own-the-release-pipeline.md)). Each recipe below is the step that publishes one channel there.
 
+### Archives
+
+The `build-local-artifacts` job builds each target on its own runner, the list in its matrix, and packs it with [`scripts/release-archive.sh`](../../scripts/release-archive.sh): a `.tar.xz` holding `oakum-<target>/`, or a flat `.zip` on Windows, beside its `.sha256`. On a gnu target the script takes the runner's glibc, which `ldd --version` prints:
+
+```sh
+rustup target add "$TARGET"
+cargo install cargo-auditable --version 0.7.8 --locked
+cargo auditable build --release --locked -p oakum --target "$TARGET"
+scripts/release-archive.sh "$TARGET" target/distrib "$GLIBC"
+```
+
+`cargo auditable` embeds the dependency tree, which `cargo audit bin` reads back. The Windows build sets `RUSTFLAGS=-C target-feature=+crt-static`, so `oakum.exe` does not need the Visual C++ redistributable, and the job refuses a build that imports it; the job also refuses a musl build that is not `static-pie linked`. On a tag, [`actions/attest`](https://github.com/actions/attest) signs each archive's provenance. Check it:
+
+```sh
+gh release download v<version> -p 'oakum-x86_64-unknown-linux-musl.tar.xz'
+gh attestation verify oakum-x86_64-unknown-linux-musl.tar.xz --repo oakoss/oakum
+```
+
 ### Homebrew
 
 [`scripts/homebrew-formula.sh`](../../scripts/homebrew-formula.sh) renders the formula from the archives' `.sha256` files, so its checksums are the release's. The global build job writes it beside the archives, with `VERSION` read from dist's plan:
