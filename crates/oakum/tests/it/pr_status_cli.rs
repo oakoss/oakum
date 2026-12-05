@@ -229,6 +229,46 @@ fn an_unreadable_payload_is_a_contributor_pull_request_and_says_so() {
             && stderr.contains("treating this run as a contributor pull request"),
         "{stderr}"
     );
+    assert_eq!(stderr.matches("could not be read").count(), 1, "{stderr}");
+    listed.assert();
+    posted.assert();
+}
+
+/// Off the version branch the payload is read only for the pull request, the
+/// commit and the run it names; one that cannot be read says so once and the
+/// run falls back to `GITHUB_REF` and the environment.
+#[test]
+fn an_unreadable_payload_on_a_contributor_branch_is_said_once() {
+    let root = planned_repo("contributor-unreadable-payload");
+    let event = root.join("event.json");
+    fs::write(&event, "{not json").expect("event");
+    let server = MockServer::start();
+    let listed = server.mock(|when, then| {
+        when.method(GET)
+            .path("/repos/oakoss/oakum/issues/4/comments");
+        then.status(200).json_body(json!([]));
+    });
+    let posted = server.mock(|when, then| {
+        when.method(POST)
+            .path("/repos/oakoss/oakum/issues/4/comments");
+        then.status(201).json_body(json!({ "id": 1 }));
+    });
+    let output = bin(&root)
+        .args(["ci", "pr-status", "--from", "HEAD~1"])
+        .env("GITHUB_API_URL", server.base_url())
+        .env("GITHUB_TOKEN", "token")
+        .env("GITHUB_REPOSITORY", "oakoss/oakum")
+        .env("GITHUB_HEAD_REF", "feature")
+        .env("GITHUB_REF", "refs/pull/4/merge")
+        .env("GITHUB_EVENT_PATH", &event)
+        .env("GITHUB_STEP_SUMMARY", root.join("summary.md"))
+        .env_remove("GH_TOKEN")
+        .output()
+        .expect("oakum ci pr-status");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "stderr: {stderr}");
+    assert!(stderr.contains("where they can say"), "{stderr}");
+    assert_eq!(stderr.matches("could not be read").count(), 1, "{stderr}");
     listed.assert();
     posted.assert();
 }
