@@ -425,6 +425,59 @@ fn summary(root: &Fixture, args: &[&str]) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned()
 }
 
+#[test]
+fn a_from_naming_no_ref_is_refused_in_every_config() {
+    for (label, config) in [
+        ("from-change-files", "conventional-commits = false\n"),
+        (
+            "from-commits-only",
+            "change-files = false\nconventional-commits = true\n",
+        ),
+        (
+            "from-dependency-updates",
+            "dependency-updates = \"release\"\n",
+        ),
+    ] {
+        let root = next_step_repo(label, config);
+        for json in [false, true] {
+            let mut command = oakum(&root);
+            command.args(["status", "--from", "no-such-ref"]);
+            if json {
+                command.arg("--json");
+            }
+            let output = command.output().expect("run");
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(output.status.code(), Some(1), "{label}: {stderr}");
+            assert!(
+                stderr.contains("no base ref to diff from (git has no `no-such-ref`)"),
+                "{label}: {stderr}"
+            );
+            assert!(output.stdout.is_empty(), "{label}: no report on a refusal");
+            // Refused before planning, so no look ran on the missing ref.
+            assert!(!stderr.contains("unverified"), "{label}: {stderr}");
+        }
+        // A ref git has still plans.
+        summary(&root, &["--from", "HEAD~1"]);
+    }
+}
+
+/// A `rev-parse` that fails rather than saying no is not read as a missing
+/// ref, nor as one that exists: `--all` reaches it as an option, and git
+/// prints every ref and exits 1.
+#[test]
+fn a_from_git_cannot_answer_for_is_its_failure_not_a_refusal() {
+    let root = next_step_repo("from-git-fails", "conventional-commits = false\n");
+    let output = oakum(&root)
+        .args(["status", "--from=--all"])
+        .output()
+        .expect("run");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("rev-parse --verify"), "{stderr}");
+    assert!(!stderr.contains("no base ref to diff from"), "{stderr}");
+    assert!(output.stdout.is_empty(), "{stderr}");
+}
+
 const ADD_HINT: &str = "No bump file is pending in `.changeset`. `oakum add` writes one";
 const GENERATE_HINT: &str = "and `oakum generate` writes one from conventional commits";
 
