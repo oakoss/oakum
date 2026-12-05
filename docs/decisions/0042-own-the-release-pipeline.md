@@ -53,6 +53,8 @@ The steps, in order:
 
 `dist-workspace.toml` stays until the last step, so any earlier step reverts to cargo-dist with one commit.
 
+**Amended 2026-12-05 (`okm-orpr.2`):** two parts of step 1 could not be done as written. `allow-dirty = ["ci"]` stays until cargo-dist goes: without it, dist 0.34.0's `dist plan` exits 255 and refuses `release.yml` as out of date (measured). And no step is proven on a throwaway tag, since the trigger matches any tag holding `x.y.z` and such a tag is a release run. A step is proven by the pull-request build instead, which builds every archive, checks them with `scripts/release-assets.sh` and skips host and every publish job; what only a release exercises waits for one.
+
 ### The asset contract
 
 The release assets stay the ones v0.15.0 published, pinned by a test that lists the assets and unpacks each archive:
@@ -78,7 +80,7 @@ The release assets stay the ones v0.15.0 published, pinned by a test that lists 
 
 ### Confirmation
 
-Each step's pull-request build and dry run pass, and the asset test passes unchanged from step 1 to the cutover. Revisit if keeping the archive contract costs more than the regeneration routine did.
+Each step's pull-request build passes, and the asset test passes unchanged from step 1 to the cutover. Revisit if keeping the archive contract costs more than the regeneration routine did.
 
 ## More Information
 

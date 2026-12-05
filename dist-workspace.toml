@@ -32,21 +32,16 @@ install-updater = false
 tap = "oakoss/homebrew-tap"
 # Publish the Homebrew formula on release
 publish-jobs = ["homebrew"]
-# Don't run on PRs (CI handles PR validation)
-pr-run-mode = "skip"
+# Build every archive on the pull requests release.yml's `paths` select;
+# nothing is published there.
+pr-run-mode = "upload"
 # Enable GitHub artifact attestations (SLSA provenance)
 github-attestations = true
 # Embed dependency tree in binaries for security scanning (cargo audit bin)
 cargo-auditable = true
-# Allow Renovate SHA pins and hand-edited host/publish jobs in release.yml
-# without fighting `dist generate --mode=ci`. Hand-edits: App-token
-# Homebrew publish; the publish-npm and publish-crates-io jobs, which dist does
-# not generate; host uploads into the oakum-created release instead
-# of always `gh release create`; `# vX.Y.Z` comments on every `uses:` pin
-# (Renovate reads them); top-level `contents: read` with `contents: write` on
-# host only. Remove temporarily when regenerating, then
-# run `dprint fmt` (dist emits double-quoted YAML; dprint's preferSingle
-# rewrites it) and re-apply.
+# release.yml is maintained by hand (ADR-0042) and never regenerated; `dist
+# plan` refuses it as out of date without this (measured, dist 0.34.0), so it
+# stays until cargo-dist is removed.
 allow-dirty = ["ci"]
 
 # Use ubuntu-latest so Renovate doesn't create PRs for runner updates
@@ -54,7 +49,7 @@ allow-dirty = ["ci"]
 global = "ubuntu-latest"
 
 # Pin GitHub Actions to specific commit SHAs (supply-chain hardening, matching
-# linesmith). `dist generate` writes these into release.yml. A Renovate regex
+# linesmith). release.yml carries the same pins by hand now. A Renovate regex
 # manager reads the `# vX.Y.Z` comment, so keep one exact version on each line.
 [dist.github-action-commits]
 "actions/checkout" = "d23441a48e516b6c34aea4fa41551a30e30af803" # v6.1.0
