@@ -644,4 +644,4 @@ A repository that posts the emitted body with its own script, looking up its com
 
 ## Publishing
 
-`oakum release` stops at the tag and the GitHub release. Registry publishing is out of scope; cargo-dist owns artifacts. On this repository, `release.yml` uploads into the release oakum created. It creates a release only when `gh release view` reports the tag missing; other view failures fail the job. A later oakum publish path would target trusted publishing rather than tokens: npm revoked classic tokens in December 2025, and granular tokens expire every 90 days.
+`oakum release` stops at the tag and the GitHub release. Building and publishing binaries is a workflow that reacts to the tag: [Publishing after the tag](publishing.md) covers cargo-dist and the recipes oakum's own workflow uses. A later oakum publish path would target trusted publishing rather than tokens: npm revoked classic tokens in December 2025, and granular tokens expire every 90 days.

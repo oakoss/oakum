@@ -61,6 +61,7 @@ on:
       - 'README.md'
       - 'LICENSE'
       - 'scripts/release-assets.*'
+      - 'scripts/homebrew-formula.sh'
 
 # Every tag shares one group, so a release waits for the one before it (and its
 # Homebrew push) instead of racing it; a pull request's builds queue apart.
@@ -240,6 +241,14 @@ jobs:
           echo "EOF" >> "$GITHUB_OUTPUT"
 
           cp dist-manifest.json "$BUILD_MANIFEST_NAME"
+      # Replaces the formula dist wrote, under the name the upload already lists
+      # (ADR-0042).
+      - name: Write the Homebrew formula
+        env:
+          VERSION: ${{ fromJson(needs.plan.outputs.val).releases[0].app_version }}
+        run: |
+          scripts/homebrew-formula.sh "$VERSION" target/distrib > target/distrib/oakum.rb
+          ruby -c target/distrib/oakum.rb
       # Before host can upload anything: installers and pins read these names.
       - name: Check the asset contract
         run: scripts/release-assets.sh target/distrib
