@@ -1,0 +1,18 @@
+# The release assets ADR-0042 keeps. The shell and PowerShell installers and
+# dist-manifest.json are left out: they go at the cutover.
+oakum-aarch64-apple-darwin.tar.xz
+oakum-aarch64-apple-darwin.tar.xz.sha256
+oakum-aarch64-unknown-linux-gnu.tar.xz
+oakum-aarch64-unknown-linux-gnu.tar.xz.sha256
+oakum-x86_64-apple-darwin.tar.xz
+oakum-x86_64-apple-darwin.tar.xz.sha256
+oakum-x86_64-pc-windows-msvc.zip
+oakum-x86_64-pc-windows-msvc.zip.sha256
+oakum-x86_64-unknown-linux-gnu.tar.xz
+oakum-x86_64-unknown-linux-gnu.tar.xz.sha256
+oakum-x86_64-unknown-linux-musl.tar.xz
+oakum-x86_64-unknown-linux-musl.tar.xz.sha256
+oakum.rb
+sha256.sum
+source.tar.gz
+source.tar.gz.sha256
