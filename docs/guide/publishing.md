@@ -16,15 +16,11 @@ oakum's own release workflow, [`release.yml`](../../.github/workflows/release.ym
 
 ### Homebrew
 
-[`scripts/homebrew-formula.sh`](../../scripts/homebrew-formula.sh) renders the formula from the archives' `.sha256` files, so its checksums are the release's. The global build job writes it beside the archives:
+[`scripts/homebrew-formula.sh`](../../scripts/homebrew-formula.sh) renders the formula from the archives' `.sha256` files, so its checksums are the release's. The global build job writes it beside the archives, with `VERSION` read from dist's plan:
 
-```yaml
-- name: Write the Homebrew formula
-  env:
-    VERSION: ${{ fromJson(needs.plan.outputs.val).releases[0].app_version }}
-  run: |
-    scripts/homebrew-formula.sh "$VERSION" target/distrib > target/distrib/oakum.rb
-    ruby -c target/distrib/oakum.rb
+```sh
+scripts/homebrew-formula.sh "$VERSION" target/distrib > target/distrib/oakum.rb
+ruby -c target/distrib/oakum.rb
 ```
 
 The `publish-homebrew-formula` job commits it to the tap as `Formula/oakum.rb`, authenticated with a short-lived GitHub App token scoped to the tap rather than a personal access token.
