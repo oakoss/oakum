@@ -69,10 +69,14 @@ else
   environment='"indeterminate"'
   linkage='{}'
 fi
+# The executable's path and the checksum file are the plan's: dist lists a
+# second executable when the path disagrees, and can drop `checksum` when it
+# is missing.
 jq -n --arg archive "$archive" --arg target "$target" --arg sum "$sum" --arg id "$id" \
-  --arg system "$system" --argjson environment "$environment" --argjson linkage "$linkage" '{
+  --arg exe "$exe" --arg system "$system" --argjson environment "$environment" \
+  --argjson linkage "$linkage" '{
   artifacts: {($archive): {name: $archive, kind: "executable-zip", target_triples: [$target],
-    checksums: {sha256: $sum}, assets: [{id: $id, name: "oakum", path: "oakum", kind: "executable"}]}},
+    checksum: ($archive + ".sha256"), checksums: {sha256: $sum}, assets: [{id: $id, name: "oakum", path: $exe, kind: "executable"}]}},
   assets: {($id): ({id: $id, name: "oakum", system: $system, target_triples: [$target]}
     + (if $linkage == {} then {} else {linkage: $linkage} end))},
   systems: {($system): {id: $system, build_environment: $environment}}
