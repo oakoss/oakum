@@ -7,11 +7,13 @@ use oakum::state::{BumpName, ChangedPackage, CoverSource, Coverage, ReleasingCom
 use oakum::tags::Declared;
 
 use super::changelog;
+use super::config::{LoadedConfig, PlanIntentSource};
 use super::dependency_updates::{self, Ask, HeadPackages, Verdicts};
 use super::generate::{resolve_from_ref, CommitTypes};
 use super::git::{Commit, Followed, Git, Op};
-use super::intent::BranchCommits;
+use super::intent::{load_coverage_intent, BranchCommits, DroppedIntent, PlanIntent};
 use super::reasons;
+use super::repository::Repository;
 use super::root_files::{self, RootReach};
 use super::CliError;
 
@@ -39,6 +41,69 @@ pub(super) enum Covering {
         commits: Vec<BumpFile>,
         types: CommitTypes,
     },
+}
+
+/// What a branch's coverage is judged against, read the same way for `check`
+/// and `status` (ADR-0029, `okm-eng0`): the branch's own intent, and under
+/// change files the bump files its base lacks.
+pub(super) struct CoverageReading {
+    pub(super) covering: Covering,
+    /// `None` under commits-only intent, which has no bump files to own.
+    pub(super) branch: Option<BranchBumpFiles>,
+    /// Every pending bump file, the base branch's included; under commits-only,
+    /// the branch's own commits.
+    pub(super) files: Vec<BumpFile>,
+    pub(super) dropped: DroppedIntent,
+    base: String,
+}
+
+impl CoverageReading {
+    /// # Errors
+    ///
+    /// Intent or the branch's bump files that cannot be read against `base`.
+    pub(super) fn read(
+        git: &Git,
+        repo: &Repository,
+        workspace: &Workspace,
+        config: &LoadedConfig,
+        base: &str,
+    ) -> Result<Self, CliError> {
+        let PlanIntent {
+            files,
+            commit_types,
+            dropped,
+            ..
+        } = load_coverage_intent(git, repo, workspace, config, base)?;
+        let branch = match config.plan_intent_source()? {
+            PlanIntentSource::ChangeFiles => Some(BranchBumpFiles::read(git, base)?),
+            PlanIntentSource::CommitsOnly => None,
+        };
+        let covering = match &branch {
+            Some(branch) => Covering::ChangeFiles {
+                files: branch.own(&files),
+                commits: super::intent::releaseless_commits(git, workspace, config, base)?,
+            },
+            None => Covering::CommitsOnly {
+                commits: files.clone(),
+                types: commit_types.unwrap_or_default(),
+            },
+        };
+        Ok(Self {
+            covering,
+            branch,
+            files,
+            dropped,
+            base: base.to_owned(),
+        })
+    }
+
+    /// The base to name in `oakum generate`, offered only while the branch has
+    /// no bump file of its own: `generate` writes intent for every commit in
+    /// the range, so it would duplicate one.
+    pub(super) fn generate_from(&self, config: &LoadedConfig) -> Option<String> {
+        (config.generate_allowed() && self.covering.files().is_empty())
+            .then(|| super::tags::shell_quote(&self.base))
+    }
 }
 
 impl Covering {
