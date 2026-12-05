@@ -7,7 +7,6 @@ use std::path::{Path, PathBuf};
 use clap::{Args, Subcommand};
 use oakum::config::PrStatus;
 use oakum::state::{ReleaseState, RenderTarget};
-use serde_json::Value;
 
 use super::changelog::{self, ReleaseNote};
 use super::config::{load_config, LoadedConfig};
@@ -16,6 +15,7 @@ use super::github::{self, FileAddition, FileChanges, FileDeletion, Look};
 use super::release_state;
 use super::render;
 use super::repository;
+use super::run_context::RunContext;
 use super::stale;
 use super::template::load_template_body;
 use super::version::{self, VersionArgs, VersionWritePlan};
@@ -89,6 +89,7 @@ fn run_pr_status(args: &PrStatusArgs) -> Result<(), CliError> {
     if let Some(dir) = args.emit_comment.as_deref() {
         reset_emitted(dir)?;
     }
+    let run = RunContext::from_env();
     let repo = repository::discover()?;
     let config = load_config(&repo)?;
     if config.is_default() {
@@ -107,12 +108,12 @@ fn run_pr_status(args: &PrStatusArgs) -> Result<(), CliError> {
         if let Some(dir) = emit {
             return emit_no_comment(dir);
         }
-        clear_stale_comment(&repo);
+        clear_stale_comment(&repo, &run);
         return Ok(());
     }
     // The version PR already carries the release plan in its body; bump files
     // were consumed to produce it. Coverage comments are for contributor PRs.
-    if on_version_packages_branch() {
+    if run.on_version_packages_branch() {
         say_err(&format!(
             "this is the version pull request, which carries the plan in its body, so {} written.",
             nothing_was(channels)
@@ -120,7 +121,7 @@ fn run_pr_status(args: &PrStatusArgs) -> Result<(), CliError> {
         if let Some(dir) = emit {
             emit_no_comment(dir)?;
         } else if matches!(channels, PrStatus::Comment | PrStatus::Both) {
-            clear_stale_comment(&repo);
+            clear_stale_comment(&repo, &run);
         }
         return Ok(());
     }
@@ -131,7 +132,7 @@ fn run_pr_status(args: &PrStatusArgs) -> Result<(), CliError> {
         // the plan for a commit nobody checked.
         Err(err) => {
             if want_comment {
-                mark_stale(&repo, emit, &err.detail());
+                mark_stale(&repo, &run, emit, &err.detail());
             } else if let Some(dir) = emit {
                 // The comment channel is off, as on a run that succeeds.
                 if let Err(also) = emit_no_comment(dir) {
@@ -154,14 +155,14 @@ fn run_pr_status(args: &PrStatusArgs) -> Result<(), CliError> {
             // not upload yesterday's plan when this run has nothing to say.
             emit_no_comment(dir)?;
         } else if want_comment {
-            clear_stale_comment(&repo);
+            clear_stale_comment(&repo, &run);
         }
         return Ok(());
     };
-    let comment = with_provenance(&comment, &Provenance::of_this_run(&repo));
+    let comment = with_provenance(&comment, &Provenance::of_this_run(&repo, &run));
     let summary = render::render_summary(&state, Some(&next));
     if want_summary {
-        write_step_summary(&summary)?;
+        write_step_summary(&run, &summary)?;
     }
     if let Some(dir) = emit {
         if !want_comment {
@@ -175,52 +176,38 @@ fn run_pr_status(args: &PrStatusArgs) -> Result<(), CliError> {
     if !want_comment {
         return Ok(());
     }
-    post_or_degrade(&repo, &comment, want_summary, &summary)
+    post_or_degrade(&repo, &run, &comment, want_summary, &summary)
 }
 
 /// Posts the plan, or writes it to the job summary when the comment cannot
 /// go up, saying why.
 fn post_or_degrade(
     repo: &repository::Repository,
+    run: &RunContext,
     comment: &str,
     want_summary: bool,
     summary: &str,
 ) -> Result<(), CliError> {
-    match post_pr_comment(repo, comment) {
+    let degrade = |message: &str| degrade_to_summary(run, message, want_summary, summary);
+    match post_pr_comment(repo, run, comment) {
         Ok(None) => Ok(()),
         // The plan is up; only an older copy stayed, so nothing falls back.
         Ok(Some(left)) => {
             say_err(&left);
             Ok(())
         }
-        Err(CommentBlocked::Forbidden) => {
-            degrade_to_summary(
-                "comment requested but this run has no write permission (fork pull request); wrote the plan to the job summary instead.",
-                want_summary,
-                summary,
-            )
-        }
-        Err(CommentBlocked::NoToken) => {
-            degrade_to_summary(
-                "comment requested but GITHUB_TOKEN is unset; wrote the plan to the job summary instead.",
-                want_summary,
-                summary,
-            )
-        }
-        Err(CommentBlocked::NoPullNumber) => {
-            degrade_to_summary(
-                "comment requested but no pull request number could be read from GITHUB_EVENT_PATH or GITHUB_REF; wrote the plan to the job summary instead.",
-                want_summary,
-                summary,
-            )
-        }
-        Err(CommentBlocked::Failed(err)) => degrade_to_summary(
-            &format!(
-                "comment requested but GitHub did not accept the comment ({err}); wrote the plan to the job summary instead."
-            ),
-            want_summary,
-            summary,
+        Err(CommentBlocked::Forbidden) => degrade(
+            "comment requested but this run has no write permission (fork pull request); wrote the plan to the job summary instead.",
         ),
+        Err(CommentBlocked::NoToken) => degrade(
+            "comment requested but GITHUB_TOKEN is unset; wrote the plan to the job summary instead.",
+        ),
+        Err(CommentBlocked::NoPullNumber) => degrade(
+            "comment requested but no pull request number could be read from GITHUB_EVENT_PATH or GITHUB_REF; wrote the plan to the job summary instead.",
+        ),
+        Err(CommentBlocked::Failed(err)) => degrade(&format!(
+            "comment requested but GitHub did not accept the comment ({err}); wrote the plan to the job summary instead."
+        )),
     }
 }
 
@@ -233,8 +220,8 @@ struct Provenance {
 }
 
 impl Provenance {
-    fn of_this_run(repo: &repository::Repository) -> Self {
-        let commit = event_head_sha().or_else(|| {
+    fn of_this_run(repo: &repository::Repository, run: &RunContext) -> Self {
+        let commit = run.event_head_sha().or_else(|| {
             Git::at_repository(repo)
                 .ok()
                 .and_then(|git| git.head().ok())
@@ -242,16 +229,16 @@ impl Provenance {
         });
         Self {
             commit,
-            run: actions_run(),
+            run: run.actions_run(),
         }
     }
 
     /// The poster's own event names the run that failed: a `workflow_run`
     /// poster's run is not the emitting one.
-    fn of_poster() -> Self {
+    fn of_poster(run: &RunContext) -> Self {
         Self {
-            commit: event_head_sha(),
-            run: workflow_run_run().or_else(actions_run),
+            commit: run.event_head_sha(),
+            run: run.workflow_run_run().or_else(|| run.actions_run()),
         }
     }
 
@@ -277,65 +264,17 @@ impl Provenance {
     }
 }
 
-/// The pull request's head commit, which is what a reviewer sees: on a
-/// `pull_request` event the checkout is a merge commit nobody pushed.
-fn event_head_sha() -> Option<String> {
-    let bytes = std::fs::read(std::env::var("GITHUB_EVENT_PATH").ok()?).ok()?;
-    let value = serde_json::from_slice::<Value>(&bytes).ok()?;
-    ["/pull_request/head/sha", "/workflow_run/head_sha"]
-        .into_iter()
-        .find_map(|pointer| value.pointer(pointer).and_then(Value::as_str))
-        .filter(|sha| sha.len() >= 7 && sha.bytes().all(|b| b.is_ascii_hexdigit()))
-        .map(str::to_owned)
-}
-
-/// This Actions run's number and page, when the environment names all of it.
-fn actions_run() -> Option<(String, String)> {
-    let var = |name: &str| {
-        std::env::var(name)
-            .ok()
-            .map(|value| value.trim().to_owned())
-            .filter(|value| !value.is_empty())
-    };
-    let digits = |name: &str| var(name).filter(|value| value.bytes().all(|b| b.is_ascii_digit()));
-    // Anything that could close the link or start a new line is not a run.
-    let plain = |name: &str| {
-        var(name).filter(|value| !value.contains(|c: char| c.is_whitespace() || "()[]".contains(c)))
-    };
-    let url = format!(
-        "{}/{}/actions/runs/{}",
-        plain("GITHUB_SERVER_URL")?,
-        plain("GITHUB_REPOSITORY")?,
-        digits("GITHUB_RUN_ID")?
-    );
-    Some((digits("GITHUB_RUN_NUMBER")?, url))
-}
-
-/// The emitting run a `workflow_run` event names.
-fn workflow_run_run() -> Option<(String, String)> {
-    let bytes = std::fs::read(std::env::var("GITHUB_EVENT_PATH").ok()?).ok()?;
-    let value = serde_json::from_slice::<Value>(&bytes).ok()?;
-    let number = value.pointer("/workflow_run/run_number")?.as_u64()?;
-    let url = value
-        .pointer("/workflow_run/html_url")?
-        .as_str()
-        .filter(|url| {
-            !url.is_empty() && !url.contains(|c: char| c.is_whitespace() || "()[]".contains(c))
-        })?;
-    Some((number.to_string(), url.to_owned()))
-}
-
 /// A failed run marks oakum's comment stale: emitted for the trusted job to
 /// compose, or composed and posted here. Said on stderr, never instead of the
 /// run's own failure.
-fn mark_stale(repo: &repository::Repository, emit: Option<&Path>, reason: &str) {
+fn mark_stale(repo: &repository::Repository, run: &RunContext, emit: Option<&Path>, reason: &str) {
     if let Some(dir) = emit {
         if let Err(err) = emit_failed(dir, reason) {
             say_err(&format!("could not emit the stale-plan banner: {err}"));
         }
         return;
     }
-    match post_stale(repo, reason) {
+    match post_stale(repo, run, reason) {
         Ok(marked) => {
             say_err(&marked.said);
             if let Some(left) = marked.left {
@@ -364,13 +303,17 @@ struct Marked {
     left: Option<String>,
 }
 
-fn post_stale(repo: &repository::Repository, reason: &str) -> Result<Marked, CommentBlocked> {
-    let token = actions_token().ok_or(CommentBlocked::NoToken)?;
-    let number = pull_number().ok_or(CommentBlocked::NoPullNumber)?;
+fn post_stale(
+    repo: &repository::Repository,
+    run: &RunContext,
+    reason: &str,
+) -> Result<Marked, CommentBlocked> {
+    let token = run.token().ok_or(CommentBlocked::NoToken)?;
+    let number = run.pull_number().ok_or(CommentBlocked::NoPullNumber)?;
     let git = Git::at_repository(repo).map_err(CliError::from)?;
     let (owner, name) = repository_slug(&git)?;
     let client = github::Client::new(token)?;
-    let checked = Provenance::of_this_run(repo).checked();
+    let checked = Provenance::of_this_run(repo, run).checked();
     Ok(post_stale_with(
         &client, &owner, &name, number, reason, &checked,
     )?)
@@ -433,13 +376,14 @@ const fn nothing_was(channels: PrStatus) -> &'static str {
 }
 
 fn degrade_to_summary(
+    run: &RunContext,
     message: &str,
     summary_already_written: bool,
     summary: &str,
 ) -> Result<(), CliError> {
     say_err(message);
     if !summary_already_written {
-        write_step_summary(summary)?;
+        write_step_summary(run, summary)?;
     }
     Ok(())
 }
@@ -594,6 +538,7 @@ const MAX_BODY_CHARS: usize = 65_536;
 /// where the token writes: the pull request comes from this job's own event,
 /// and the body must be one oakum rendered whole, marker to end.
 fn run_post_comment(args: &PostCommentArgs) -> Result<(), CliError> {
+    let run = RunContext::from_env();
     let dir = &args.dir;
     let format = emitted_format(dir)?;
     let body_path = dir.join(EMITTED_COMMENT_FILE);
@@ -641,15 +586,15 @@ fn run_post_comment(args: &PostCommentArgs) -> Result<(), CliError> {
     let failed = failed
         .map(|text| emitted_reason(&failed_path, &text))
         .transpose()?;
-    let token = actions_token().ok_or_else(|| {
+    let token = run.token().ok_or_else(|| {
         CliError::new("`oakum ci post-comment` needs GITHUB_TOKEN with pull-requests: write")
     })?;
-    let number = post_pull_number().ok_or_else(|| {
+    let number = run.post_pull_number().ok_or_else(|| {
         CliError::new(
             "`oakum ci post-comment` takes the pull request from its own event (a `pull_request`, or a `workflow_run` from a same-repository pull request) and found none; a fork's `workflow_run` names no pull request",
         )
     })?;
-    let (owner, name) = env_repository_slug()?;
+    let (owner, name) = run.repository_slug()?;
     let client = github::Client::new(token).map_err(CliError::from)?;
     let refused = |err: github::Error| {
         match err {
@@ -660,7 +605,7 @@ fn run_post_comment(args: &PostCommentArgs) -> Result<(), CliError> {
     }
     };
     if let Some(reason) = failed {
-        let checked = Provenance::of_poster().checked();
+        let checked = Provenance::of_poster(&run).checked();
         let marked = post_stale_with(&client, &owner, &name, number, &reason, &checked).map_err(
             |err| match err {
                 github::Error::Forbidden { .. } => CliError::unverified(format!(
@@ -760,44 +705,6 @@ fn read_emitted(path: &Path) -> Result<Option<String>, CliError> {
         .map_err(|err| unread(format!("could not be read: {err}")))
 }
 
-/// [`pull_number`], and a `workflow_run` naming exactly one pull request: the
-/// trusted job a same-repository pull request's run starts. A fork's names
-/// none, and two name no single one.
-fn post_pull_number() -> Option<u64> {
-    pull_number().or_else(|| {
-        let bytes = std::fs::read(std::env::var("GITHUB_EVENT_PATH").ok()?).ok()?;
-        let value = serde_json::from_slice::<Value>(&bytes).ok()?;
-        workflow_run_pull_number(&value)
-    })
-}
-
-fn workflow_run_pull_number(value: &Value) -> Option<u64> {
-    match value
-        .pointer("/workflow_run/pull_requests")
-        .and_then(Value::as_array)
-        .map(Vec::as_slice)
-    {
-        Some([only]) => only.pointer("/number").and_then(Value::as_u64),
-        _ => None,
-    }
-}
-
-/// `owner/name` from `GITHUB_REPOSITORY`: the poster has no checkout to read
-/// a remote from.
-fn env_repository_slug() -> Result<(String, String), CliError> {
-    let value = std::env::var("GITHUB_REPOSITORY").unwrap_or_default();
-    value
-        .trim()
-        .split_once('/')
-        .filter(|(owner, name)| !owner.is_empty() && !name.is_empty() && !name.contains('/'))
-        .map(|(owner, name)| (owner.to_owned(), name.to_owned()))
-        .ok_or_else(|| {
-            CliError::new(format!(
-                "GITHUB_REPOSITORY is `{value}`, not `owner/name`, so the pull request cannot be found"
-            ))
-        })
-}
-
 fn pr_status_state(
     repo: &repository::Repository,
     config: &LoadedConfig,
@@ -814,8 +721,8 @@ fn pr_status_state(
     )
 }
 
-fn write_step_summary(text: &str) -> Result<(), CliError> {
-    if let Ok(path) = std::env::var("GITHUB_STEP_SUMMARY") {
+fn write_step_summary(run: &RunContext, text: &str) -> Result<(), CliError> {
+    if let Some(path) = run.step_summary() {
         let path = path.trim();
         if !path.is_empty() {
             use std::io::Write as _;
@@ -845,10 +752,11 @@ fn write_step_summary(text: &str) -> Result<(), CliError> {
 /// removed, kept apart from a plan that was not posted.
 fn post_pr_comment(
     repo: &repository::Repository,
+    run: &RunContext,
     body: &str,
 ) -> Result<Option<String>, CommentBlocked> {
-    let token = actions_token().ok_or(CommentBlocked::NoToken)?;
-    let number = pull_number().ok_or(CommentBlocked::NoPullNumber)?;
+    let token = run.token().ok_or(CommentBlocked::NoToken)?;
+    let number = run.pull_number().ok_or(CommentBlocked::NoPullNumber)?;
     let git = Git::at_repository(repo).map_err(CliError::from)?;
     let (owner, name) = repository_slug(&git)?;
     let client = github::Client::new(token)?;
@@ -866,96 +774,8 @@ fn older_copies_left(number: u64, err: &github::Error) -> String {
     format!("posted the plan comment on #{number}, but removing its older copies failed: {err}")
 }
 
-fn actions_token() -> Option<String> {
-    match std::env::var("GITHUB_TOKEN") {
-        Ok(token) if !token.is_empty() => Some(token),
-        _ => None,
-    }
-}
-
-fn pull_number() -> Option<u64> {
-    if let Ok(path) = std::env::var("GITHUB_EVENT_PATH") {
-        if let Ok(bytes) = std::fs::read(path) {
-            if let Ok(value) = serde_json::from_slice::<Value>(&bytes) {
-                if let Some(number) = pull_number_from_event(&value) {
-                    return Some(number);
-                }
-            }
-        }
-    }
-    pull_number_from_ref(std::env::var("GITHUB_REF").ok().as_deref())
-}
-
-/// True when this Actions run is the bot's own version-packages PR. A fork or a
-/// collaborator can use the branch name, so the payload must also say the head
-/// repository is this one and that both the author and the sender are bots: the
-/// four terms the scaffolded workflow tests. Anything short of that is "not the
-/// version PR", because a wrong answer that way costs a redundant coverage
-/// comment, and the other way costs a contributor's unreported coverage gap.
-fn on_version_packages_branch() -> bool {
-    let head = std::env::var("GITHUB_HEAD_REF").ok();
-    if head.as_deref().is_some_and(|head| head != VERSION_BRANCH) {
-        return false;
-    }
-    let Ok(path) = std::env::var("GITHUB_EVENT_PATH") else {
-        if head.is_some() {
-            say_err("GITHUB_EVENT_PATH is not set, so the version pull request cannot be recognised; treating this run as a contributor pull request");
-        }
-        return false;
-    };
-    // Still "not the version PR"; the line only makes that cost diagnosable.
-    let value = match std::fs::read(&path)
-        .map_err(|err| err.to_string())
-        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).map_err(|err| err.to_string()))
-    {
-        Ok(value) => value,
-        Err(err) => {
-            say_err(&format!(
-                "event payload at {path} could not be read ({err}); treating this run as a contributor pull request"
-            ));
-            return false;
-        }
-    };
-    let text = |pointer: &str| value.pointer(pointer).and_then(Value::as_str);
-    if text("/pull_request/head/ref") != Some(VERSION_BRANCH) {
-        return false;
-    }
-    let Ok(this_repo) = std::env::var("GITHUB_REPOSITORY") else {
-        say_err("GITHUB_REPOSITORY is not set, so the version pull request cannot be recognised; treating this run as a contributor pull request");
-        return false;
-    };
-    text("/pull_request/head/repo/full_name") == Some(this_repo.as_str())
-        && text("/pull_request/user/type") == Some("Bot")
-        && text("/sender/type") == Some("Bot")
-}
-
-fn pull_number_from_event(value: &Value) -> Option<u64> {
-    if let Some(number) = value
-        .pointer("/pull_request/number")
-        .and_then(Value::as_u64)
-    {
-        return Some(number);
-    }
-    if value
-        .pointer("/issue/pull_request")
-        .is_some_and(|value| !value.is_null())
-    {
-        return value.pointer("/issue/number").and_then(Value::as_u64);
-    }
-    None
-}
-
-fn pull_number_from_ref(value: Option<&str>) -> Option<u64> {
-    let value = value?.trim();
-    let mut parts = value.split('/');
-    if parts.next()? != "refs" || parts.next()? != "pull" {
-        return None;
-    }
-    parts.next()?.parse().ok()
-}
-
-fn clear_stale_comment(repo: &repository::Repository) {
-    match delete_pr_comment(repo) {
+fn clear_stale_comment(repo: &repository::Repository, run: &RunContext) {
+    match delete_pr_comment(repo, run) {
         Ok(()) => {}
         // Expected states, not failures — but the caller has already said what this
         // run did not write, and a reader takes that for "nothing was left
@@ -972,9 +792,12 @@ fn clear_stale_comment(repo: &repository::Repository) {
     }
 }
 
-fn delete_pr_comment(repo: &repository::Repository) -> Result<(), CommentBlocked> {
-    let token = actions_token().ok_or(CommentBlocked::NoToken)?;
-    let number = pull_number().ok_or(CommentBlocked::NoPullNumber)?;
+fn delete_pr_comment(
+    repo: &repository::Repository,
+    run: &RunContext,
+) -> Result<(), CommentBlocked> {
+    let token = run.token().ok_or(CommentBlocked::NoToken)?;
+    let number = run.pull_number().ok_or(CommentBlocked::NoPullNumber)?;
     let git = Git::at_repository(repo).map_err(CliError::from)?;
     let (owner, name) = repository_slug(&git)?;
     let client = github::Client::new(token)?;
@@ -1553,15 +1376,14 @@ fn pr_body_tail(prepared: &VersionWritePlan) -> String {
 mod tests {
     use super::{
         commit_headline, github_len, github_path, parse_github_origin, parse_slug, pr_body,
-        pr_title, pull_number_from_event, pull_number_from_ref, release_notes_section,
-        workflow_run_pull_number, ReleaseNote, VersionWritePlan, MAX_BODY_CHARS, VERSION_HEADLINE,
+        pr_title, release_notes_section, ReleaseNote, VersionWritePlan, MAX_BODY_CHARS,
+        VERSION_HEADLINE,
     };
     use crate::cli::intent::DroppedIntent;
     use crate::cli::repository;
     use crate::cli::write_set::{Consume, PlannedWrite};
     use oakum::plan::Plan;
     use oakum::state::{CoverageOutcome, ReleaseState, RenderTarget, UnresolvedScope};
-    use serde_json::json;
     use std::path::PathBuf;
 
     fn stub_plan(writes: Vec<PlannedWrite>, consume: Consume) -> VersionWritePlan {
@@ -2015,41 +1837,6 @@ mod tests {
             github_path(std::path::Path::new("foo\\bar.md")).expect("path"),
             "foo/bar.md"
         );
-    }
-
-    #[test]
-    fn pull_number_parses_actions_ref() {
-        assert_eq!(pull_number_from_ref(Some("refs/pull/12/merge")), Some(12));
-        assert_eq!(pull_number_from_ref(Some("refs/heads/main")), None);
-        assert_eq!(pull_number_from_ref(None), None);
-    }
-
-    #[test]
-    fn pull_number_from_event_accepts_pr_shapes_only() {
-        assert_eq!(
-            pull_number_from_event(&json!({"pull_request":{"number":4}})),
-            Some(4)
-        );
-        assert_eq!(
-            pull_number_from_event(&json!({"issue":{"number":4,"pull_request":{}}})),
-            Some(4)
-        );
-        assert_eq!(pull_number_from_event(&json!({"issue":{"number":4}})), None);
-        assert_eq!(
-            pull_number_from_event(&json!({"issue":{"number":4,"pull_request":null}})),
-            None
-        );
-        // `pr-status` posts from the pull request's own run, never a
-        // `workflow_run`; only `post-comment` reads one.
-        let run = json!({"workflow_run":{"pull_requests":[{"number":7}]}});
-        assert_eq!(pull_number_from_event(&run), None);
-        assert_eq!(workflow_run_pull_number(&run), Some(7));
-        for none in [json!([]), json!([{"number":7},{"number":8}])] {
-            assert_eq!(
-                workflow_run_pull_number(&json!({"workflow_run":{"pull_requests":none}})),
-                None
-            );
-        }
     }
 
     /// `commit-message` and `title` render with the `ReleaseState` document,

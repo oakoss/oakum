@@ -35,6 +35,7 @@ mod render;
 mod repository;
 mod retired;
 mod root_files;
+mod run_context;
 mod stale;
 mod status;
 mod tag_name;
