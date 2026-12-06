@@ -1759,6 +1759,34 @@ fn a_workspace_setting_in_a_version_commit_asks_for_coverage() {
     }
 }
 
+/// `version` never writes `.yarnrc.yml`, so one riding along in a version
+/// commit is a change like any other.
+#[test]
+fn a_yarnrc_in_a_version_commit_asks_for_coverage() {
+    let root = root_package_repo(
+        "root-package-version-yarnrc",
+        "conventional-commits = false\n",
+    );
+    fs::write(
+        root.join(".changeset/one.md"),
+        "---\napp: minor\nutil: patch\n---\n\nA thing.\n",
+    )
+    .expect("bump file");
+    commit(&root, "feat: a thing");
+    let (code, _, stderr) = oakum_exit(&root, &["version"]);
+    assert_eq!(code, Some(0), "{stderr}");
+    fs::write(root.join(".yarnrc.yml"), "nodeLinker: node-modules\n").expect(".yarnrc.yml");
+    commit(&root, "chore(release): version packages");
+    git(&root, &["tag", "app/v0.2.0"]);
+    git(&root, &["tag", "util/v0.1.1"]);
+    let (code, _, stderr) = oakum_exit(&root, &["check", "--strict", "--from", "HEAD^"]);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(
+        stderr.contains("app (cargo): changed") && stderr.contains("with no covering intent"),
+        "{stderr}"
+    );
+}
+
 /// A member `helper 0.1.0` using `log 0.3`, and `cli` using a path crate
 /// outside the workspace, `vendor/helper 0.2.0`, which uses `log 0.4`.
 fn helper_twice_lock(cli: &str, outer_log: &str) -> String {
