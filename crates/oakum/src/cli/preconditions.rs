@@ -847,7 +847,7 @@ fn resolved_base(git: &Git, from: Option<&str>) -> Result<String, String> {
     if from.is_none() {
         return Ok(base);
     }
-    match git.predicate(Op::RefExists { reference: &base }) {
+    match super::release_state::names_a_ref(git, &base) {
         Ok(true) => Ok(base),
         Ok(false) => Err(format!("git has no `{base}`")),
         Err(err) => Err(err.detail()),

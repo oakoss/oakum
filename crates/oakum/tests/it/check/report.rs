@@ -173,6 +173,30 @@ fn an_unresolvable_explicit_from_is_not_announced_as_a_base() {
     let (code, _, stderr) = oakum_exit(&root, &["check", "--from", "no-such-ref-xyz"]);
     assert_eq!(code, Some(2), "{stderr}");
     assert!(stderr.contains("unverified: git has no"), "{stderr}");
+
+    // `rev-parse --verify` echoes a full sha it does not have.
+    let absent = "0123456789abcdef0123456789abcdef01234567";
+    let (code, stdout, stderr) = oakum_exit(&root, &["check", "--from", absent]);
+    assert_eq!(code, Some(2), "{stderr}");
+    assert!(stdout.contains("no base ref to diff from"), "{stdout}");
+    assert!(!stdout.contains(&format!("diffing `{absent}")), "{stdout}");
+    // The notes look reads the base, so with none it did not look.
+    let (code, document, stderr) = oakum_exit(&root, &["check", "--json", "--from", absent]);
+    assert_eq!(code, Some(2), "{stderr}");
+    let parsed: serde_json::Value =
+        serde_json::from_str(&document).unwrap_or_else(|err| panic!("{err}: {document}"));
+    let notes = parsed["looks"]
+        .as_array()
+        .expect("looks")
+        .iter()
+        .find(|row| row["look"] == "notes")
+        .expect("notes row")
+        .clone();
+    assert_eq!(notes["outcome"], "unverified", "{document}");
+    assert!(
+        parsed["scope"]["base_unavailable"].is_string(),
+        "{document}"
+    );
 }
 
 /// ADR-0034 exists so a caller can tell "we measured a failure" from "we could
