@@ -2,8 +2,8 @@
 // Usage: node npm/build.mjs <version> <archives-dir> <out-dir>
 //
 // Writes one package directory per entry in platforms.json, then the
-// @oakoss/oakum package that depends on them, from cargo-dist's release
-// archives. publish.mjs publishes them in that order.
+// @oakoss/oakum package that depends on them, from the release archives.
+// publish.mjs publishes them in that order.
 
 import { execFileSync } from 'node:child_process';
 import {
@@ -77,7 +77,7 @@ function extract(archive, target, into) {
   } catch (err) {
     throw new Error(`could not unpack ${archive}: ${String(err.stderr || err.message).trim()}`);
   }
-  // cargo-dist's tarballs hold one `oakum-<target>/` directory; its zips are flat.
+  // The tarballs hold one `oakum-<target>/` directory; the zip is flat.
   const nested = join(into, `oakum-${target}`);
   return existsSync(nested) ? nested : into;
 }

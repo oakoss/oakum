@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Checks a directory of release assets against the contract ADR-0042 keeps:
 # every asset `scripts/release-assets.txt` names is there, each archive holds
-# what installers unpack, and every checksum matches the file it names.
+# what Homebrew and npm unpack, and every checksum matches the file it names.
 #
 # Usage: scripts/release-assets.sh <dir>
 set -euo pipefail
@@ -55,10 +55,19 @@ check_sums() {
   fi
 }
 
-# Installers unpack these names, so a renamed or moved member breaks them.
+# Homebrew and npm unpack these names, so a renamed or moved member breaks
+# them.
 check_archive() {
   local name=$1 expected actual stem
   case $name in
+  source.tar.gz)
+    actual=$(tar -tzf "$dir/$name")
+    stem=$(cut -d/ -f1 <<<"$actual" | sort -u)
+    if [[ ! $stem =~ ^oakum-[0-9][^/[:space:]]*$ ]] || ! grep -qxF "$stem/crates/oakum/Cargo.toml" <<<"$actual"; then
+      fail "$name holds top-level"$'\n'"$stem"$'\n'"not one oakum-<version>/ holding crates/oakum/Cargo.toml"
+    fi
+    return
+    ;;
   *.tar.xz)
     stem=${name%.tar.xz}
     expected=$(printf '%s\n' "$stem/" "$stem/CHANGELOG.md" "$stem/LICENSE" "$stem/README.md" \

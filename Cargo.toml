@@ -49,10 +49,3 @@ codegen-units = 1
 strip = true
 panic = "abort"
 opt-level = "z"
-
-# cargo-dist uses a 'dist' profile for release artifact builds. Inherit from
-# release so the six-target matrix gets the same size-optimized binary
-# settings. rc.1 measured the cost of omitting this: every build job failed
-# with `profile `dist` is not defined`.
-[profile.dist]
-inherits = "release"

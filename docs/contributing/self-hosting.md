@@ -23,10 +23,19 @@ Dogfood CI splits across two workflow files:
 - `$/.github/actions/harden-checkout` — harden-runner + checkout (no bundled mise setup)
 - `$/.github/actions/app-token` — mint an org App installation token
 - `$/.github/actions/setup` — mise toolchain
-- `mise run oakum -- ci version-pr` and `mise run oakum -- release` both use the App token (`GITHUB_TOKEN` does not start cargo-dist on tag push)
+- `mise run oakum -- ci version-pr` and `mise run oakum -- release` both use the App token (`GITHUB_TOKEN` does not start the release workflow on tag push)
 - Release job re-checks out with `persist-credentials: true` and configures git identity from the App token before `oakum release`
 
-The generated `release.yml` host job uploads into the release oakum already created.
+**Tags** — [`.github/workflows/release.yml`](../../.github/workflows/release.yml), maintained by hand ([ADR-0042](../decisions/0042-own-the-release-pipeline.md), [Publishing after the tag](../guide/publishing.md)): builds every target, writes the source archive, checksums and Homebrew formula, uploads them into the release oakum created, and publishes to Homebrew, npm and crates.io.
+
+### Changing release.yml
+
+A tag is a release: the trigger matches any tag holding `x.y.z`, so there is no throwaway tag to try a change on. Prove it on the pull request instead.
+
+- **The pull-request build.** A pull request touching `release.yml`, the manifests, the changelog, `README.md`, `LICENSE` or `scripts/release-*` runs the whole build: every target's archive, the source archive and sums, the formula, and the asset check. `host` and every publish job skip, since `publishing` is false off a tag.
+- **The asset contract.** [`scripts/release-assets.sh`](../../scripts/release-assets.sh) checks the built assets against [`scripts/release-assets.txt`](../../scripts/release-assets.txt) in that build. A change to what ships changes the list in the same pull request.
+- **What only a release runs.** `host`, the attestation and the publish jobs run only on a tag. After a release that changed them, check it with the commands in [Publishing after the tag](../guide/publishing.md): the asset contract, the formula against its archives, `gh attestation verify`, and each registry's version.
+- **The layout tests** in `crates/oakum/tests/it/layout.rs` pin the upload step's guards and the tap checkout, and `npm/npm.test.mjs` pins `npm/platforms.json` to the matrix's targets.
 
 ## Measured on oakum (2026-09-01)
 

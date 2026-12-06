@@ -12,17 +12,17 @@ Have it upload into the release oakum created rather than creating its own: oaku
 
 ## Route 2: own the workflow
 
-oakum's own release workflow, [`release.yml`](../../.github/workflows/release.yml), started from cargo-dist's and is maintained by hand ([ADR-0042](../decisions/0042-own-the-release-pipeline.md)). Each recipe below is the step that publishes one channel there.
+oakum's own release workflow, [`release.yml`](../../.github/workflows/release.yml), started from cargo-dist's and is maintained by hand; since 0.17.0 it runs no cargo-dist at all ([ADR-0042](../decisions/0042-own-the-release-pipeline.md)). Its releases carry no shell or PowerShell installer: install oakum with `brew install oakoss/tap/oakum`, `pnpm add -D @oakoss/oakum@<version>` (or npm), `cargo install oakum` or `cargo binstall oakum`, mise's `github:oakoss/oakum` backend, or taiki-e/install-action. Its `plan` job reads the version from the tag, refusing one that is not `crates/oakum`'s version ([`scripts/release-version.sh`](../../scripts/release-version.sh)), and a version with a `-` before any `+` build metadata is a prerelease, which publishes no package. Each recipe below is the step that publishes one channel there.
 
 ### Archives
 
-The `build-local-artifacts` job builds each target on its own runner, the list in its matrix, and packs it with [`scripts/release-archive.sh`](../../scripts/release-archive.sh): a `.tar.xz` holding `oakum-<target>/`, or a flat `.zip` on Windows, beside its `.sha256`. On a gnu target the script takes the runner's glibc, which `ldd --version` prints:
+The `build-local-artifacts` job builds each target on its own runner, the list in its matrix, and packs it with [`scripts/release-archive.sh`](../../scripts/release-archive.sh): a `.tar.xz` holding `oakum-<target>/`, or a flat `.zip` on Windows, beside its `.sha256`:
 
 ```sh
 rustup target add "$TARGET"
 cargo install cargo-auditable --version 0.7.8 --locked
 cargo auditable build --release --locked -p oakum --target "$TARGET"
-scripts/release-archive.sh "$TARGET" target/distrib "$GLIBC"
+scripts/release-archive.sh "$TARGET" target/distrib
 ```
 
 `cargo auditable` embeds the dependency tree, which `cargo audit bin` reads back. The Windows build sets `RUSTFLAGS=-C target-feature=+crt-static`, so `oakum.exe` does not need the Visual C++ redistributable, and the job refuses a build that imports it; the job also refuses a musl build that is not `static-pie linked`. On a tag, [`actions/attest`](https://github.com/actions/attest) signs each archive's provenance. Check it:
@@ -32,9 +32,24 @@ gh release download v<version> -p 'oakum-x86_64-unknown-linux-musl.tar.xz'
 gh attestation verify oakum-x86_64-unknown-linux-musl.tar.xz --repo oakoss/oakum
 ```
 
+### Source archive and checksums
+
+[`scripts/release-source.sh`](../../scripts/release-source.sh) writes what spans every target, once the archives are in: `source.tar.gz`, the tagged commit's tracked files under `oakum-<version>/`, with its `.sha256`, and `sha256.sum`, every archive's line and the source's, sorted by name:
+
+```sh
+scripts/release-source.sh "$VERSION" target/distrib
+```
+
+Check a release's sums against its files:
+
+```sh
+gh release download v<version> -D sums
+(cd sums && sha256sum -c sha256.sum)
+```
+
 ### Homebrew
 
-[`scripts/homebrew-formula.sh`](../../scripts/homebrew-formula.sh) renders the formula from the archives' `.sha256` files, so its checksums are the release's. The global build job writes it beside the archives, with `VERSION` read from dist's plan:
+[`scripts/homebrew-formula.sh`](../../scripts/homebrew-formula.sh) renders the formula from the archives' `.sha256` files, so its checksums are the release's. The global build job writes it beside the archives, with `VERSION` read from the tag:
 
 ```sh
 scripts/homebrew-formula.sh "$VERSION" target/distrib > target/distrib/oakum.rb
@@ -54,9 +69,13 @@ No output means the published formula is the one the archives produce.
 
 ### The asset contract
 
-[`scripts/release-assets.sh`](../../scripts/release-assets.sh) checks a directory of release assets against [`scripts/release-assets.txt`](../../scripts/release-assets.txt) before anything is uploaded: every pinned asset is present, each archive holds the layout installers unpack, and every checksum matches. Run it on a release:
+[`scripts/release-assets.sh`](../../scripts/release-assets.sh) checks a directory of release assets against [`scripts/release-assets.txt`](../../scripts/release-assets.txt) before anything is uploaded: every pinned asset is present, each archive holds the layout Homebrew and npm unpack, and every checksum matches. Run it on a release:
 
 ```sh
 gh release download v<version> -D assets
 scripts/release-assets.sh assets
 ```
+
+### The release body
+
+The `host` job uploads every asset into the release `oakum release` created and leaves its body, the version's changelog section, as written. Only when that release is missing does it create one, with the same section read from `crates/oakum/CHANGELOG.md`.
