@@ -350,6 +350,12 @@ fn incomplete_tag_history(git: &Git, scope: TagScope) -> Result<Option<String>, 
     )))
 }
 
+/// Why this clone cannot hold every tag on HEAD's history, or `None` when it
+/// can.
+pub(super) fn tag_history_gap(git: &Git) -> Result<Option<String>, CliError> {
+    incomplete_tag_history(git, TagScope::Reachable)
+}
+
 pub(super) fn is_shallow(git: &Git) -> Result<bool, CliError> {
     git.shallow(|| parse_is_shallow(&git.text(Op::IsShallow)?))
 }

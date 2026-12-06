@@ -1456,8 +1456,8 @@ fn unverified(unread: &[String], found: &[HandSet]) -> Result<(), CliError> {
 ///
 /// Only packages the plan bumps count: a hand-set version elsewhere is
 /// `check`'s to report, and must not stop a release that leaves it alone. Tags
-/// are read whenever the plan bumps a package oakum tags, tagged yet or not,
-/// other than a fresh placeholder.
+/// are read whenever the plan bumps a package oakum tags, tagged yet or not;
+/// for a plan of fresh placeholders only, see [`fresh_placeholders_can_be_checked`].
 pub(super) fn hand_set_versions<T>(
     git: &Git,
     history: &tags::TagHistory,
@@ -1494,9 +1494,8 @@ pub(super) fn hand_set_versions<T>(
             Ok(false) => None,
             Err(err) => Some(err),
         };
-        // A placeholder is hand-set only above a tag, so tags are read for one
-        // only when its changelog has an earlier section: a fresh package
-        // never needs them. One whose changelog could not be read, as opposed
+        // A placeholder is hand-set above a tag only when its changelog has an
+        // earlier section. One whose changelog could not be read, as opposed
         // to one read and refused, waits for the tags to say whether that
         // mattered.
         if oakum::tags::is_placeholder(package.version()) {
@@ -1518,21 +1517,16 @@ pub(super) fn hand_set_versions<T>(
         }
         candidates.push((package, owner, read));
     }
-    // A fresh placeholder is below a tag only if its changelog lost every
-    // earlier section, so under change files it reads no tags and versions in
-    // a shallow clone. Commits-only planning has read them already.
+    // Commits-only planning has read the tags, so a failed read is its refusal.
     let commits_only = matches!(config.plan_intent_source()?, PlanIntentSource::CommitsOnly);
-    let needs_tags: BTreeSet<&PackageId> = planned
-        .iter()
-        .map(|package| package.id())
-        .filter(|id| commits_only || !fresh.contains(id))
-        .collect();
-    if needs_tags.is_empty() {
+    let must_read = commits_only || planned.iter().any(|package| !fresh.contains(package.id()));
+    if !must_read && !fresh_placeholders_can_be_checked(git)? {
         return Ok(look);
     }
     let tagged = history
         .tagged_versions(git, workspace, config)
         .map_err(|err| naming_unread(err, placeholders_unread.iter().map(|(_, unread)| unread)))?;
+    let needs_tags: BTreeSet<&PackageId> = planned.iter().map(|package| package.id()).collect();
     look.placeholders_unread = placeholders_unread
         .into_iter()
         .filter(|(package, _)| {
@@ -1573,6 +1567,36 @@ pub(super) fn hand_set_versions<T>(
             .push(HandSet::new(id.clone(), version.clone(), fix));
     }
     Ok(look)
+}
+
+/// ADR-0014, amended 2026-12-05: with no commit there is no tag to compare,
+/// and a clone missing tags is skipped aloud rather than refused.
+fn fresh_placeholders_can_be_checked(git: &Git) -> Result<bool, CliError> {
+    let context = |err: CliError| {
+        let detail = format!(
+            "{}; checking a new package's version against released tags",
+            err.detail()
+        );
+        err.recast(detail)
+    };
+    match git.predicate(Op::RefExists { reference: "HEAD" }) {
+        Ok(true) => {}
+        Ok(false) => return Ok(false),
+        Err(err) if err.detail().contains("not a git repository") => return Ok(false),
+        Err(err) => {
+            return Err(CliError::unverified(format!(
+                "unverified: {}",
+                context(err).detail()
+            )));
+        }
+    }
+    if let Some(why) = super::tags::tag_history_gap(git).map_err(context)? {
+        super::say_err(&format!(
+            "note: tags not read ({why}), so a new package's version is not checked against released tags"
+        ));
+        return Ok(false);
+    }
+    Ok(true)
 }
 
 /// The packages whose tags stay history, for `status`: `None` when the tags
