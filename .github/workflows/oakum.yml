@@ -1,5 +1,5 @@
 # Dogfood via mise. App token on version-pr (bot PRs run CI) and release
-# (GITHUB_TOKEN does not start cargo-dist on tag push).
+# (GITHUB_TOKEN does not start release.yml on tag push).
 # PR check + pr-status live in ci.yml (gated by CI Summary).
 name: oakum
 

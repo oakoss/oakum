@@ -26,17 +26,12 @@ const unix = { skip: process.platform === 'win32' && 'needs sh, xz tar and zip' 
 const scratch = mkdtempSync(join(tmpdir(), 'oakum-npm-test-'));
 after(() => rmSync(scratch, { recursive: true, force: true }));
 
-// release.yml builds the archives and dist writes the installers that fetch
-// them, so the two lists and this table name the same targets.
+// release.yml's matrix is the one list of release targets.
 test('every release target is packaged or excluded with a reason', () => {
   const workflow = readFileSync(join(here, '..', '.github', 'workflows', 'release.yml'), 'utf8');
   const built = [...workflow.matchAll(/^ {10}- target: (\S+)$/gm)].map((m) => m[1]).sort();
-  const toml = readFileSync(join(here, '..', 'dist-workspace.toml'), 'utf8');
-  const block = toml.match(/^targets = \[([^\]]*)\]/m)[1];
-  const installed = [...block.replace(/#.*$/gm, '').matchAll(/"([^"]+)"/g)].map((m) => m[1]);
   const covered = [...table.packages.map((p) => p.target), ...Object.keys(table.excluded)];
   assert.ok(built.length > 0, 'no `- target:` lines in release.yml');
-  assert.deepEqual(installed.sort(), built);
   assert.deepEqual(covered.sort(), built);
 });
 

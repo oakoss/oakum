@@ -646,7 +646,7 @@ fn oakum_workflow_dogfoods_the_workspace_binary() {
         text.contains("$/.github/actions/app-token")
             && text.contains("resolve-identity: true")
             && text.contains("steps.app-token.outputs.token"),
-        "{} release job must use the App token so tag pushes start cargo-dist",
+        "{} release job must use the App token so tag pushes start the release workflow",
         path.display()
     );
     let release_section = text.split("  release:").nth(1).unwrap_or("");
@@ -965,7 +965,7 @@ fn first_executable_line_containing<'a>(script: &'a str, needle: &str) -> Option
     })
 }
 
-/// cargo-dist uploads into the GitHub Release oakum already created (linesmith shape).
+/// release.yml uploads into the GitHub Release oakum already created.
 #[test]
 fn release_workflow_uploads_into_existing_github_release() {
     let path = support::workspace_root().join(".github/workflows/release.yml");
