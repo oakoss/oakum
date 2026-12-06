@@ -974,6 +974,115 @@ fn forbidden_comment_writes_summary_and_exits_zero() {
     assert!(summary_text.contains("## Release plan"), "{summary_text}");
 }
 
+/// A `--from` git does not have is refused in `check`'s words before any
+/// plan is built, so no comment or summary describes a range nobody read.
+#[test]
+fn a_from_naming_no_ref_is_refused_in_every_config() {
+    for (label, config) in [
+        ("from-change-files", "conventional-commits = false\n"),
+        (
+            "from-commits-only",
+            "change-files = false\nconventional-commits = true\n",
+        ),
+        (
+            "from-dependency-updates",
+            "dependency-updates = \"release\"\n",
+        ),
+    ] {
+        let root = planned_repo(label);
+        write_config(&root, config);
+        let summary = root.join("summary.md");
+        // A full sha git lacks reads as present to `rev-parse --verify`
+        // unless it is looked up.
+        for missing in ["no-such-ref", ABSENT_SHA] {
+            let output = bin(&root)
+                .args(["ci", "pr-status", "--from", missing])
+                .env_remove("GITHUB_TOKEN")
+                .env_remove("GH_TOKEN")
+                .env("GITHUB_REPOSITORY", "oakoss/oakum")
+                .env("GITHUB_EVENT_PATH", event_path(&root, 4))
+                .env("GITHUB_STEP_SUMMARY", &summary)
+                .output()
+                .expect("oakum ci pr-status");
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(output.status.code(), Some(1), "{label} {missing}: {stderr}");
+            assert!(
+                stderr.contains(&format!(
+                    "no base ref to diff from (git has no `{missing}`)"
+                )),
+                "{label} {missing}: {stderr}"
+            );
+            assert!(
+                !stderr.contains("unverified"),
+                "{label} {missing}: {stderr}"
+            );
+            assert!(
+                output.stdout.is_empty(),
+                "{label} {missing}: no plan on a refusal"
+            );
+            assert!(
+                !summary.exists(),
+                "{label} {missing}: no summary on a refusal"
+            );
+        }
+    }
+}
+
+/// A full object id no object in this repository has.
+const ABSENT_SHA: &str = "0123456789abcdef0123456789abcdef01234567";
+
+/// The lookup that catches an absent full sha is only for a full sha: on
+/// `:/<message>` it would join the search pattern and refuse a ref git has.
+#[test]
+fn a_from_in_any_form_git_resolves_still_plans() {
+    let root = planned_repo("from-forms");
+    let full = String::from_utf8(
+        std::process::Command::new("git")
+            .current_dir(&root)
+            .args(["rev-parse", "HEAD~1"])
+            .output()
+            .expect("rev-parse")
+            .stdout,
+    )
+    .expect("utf-8");
+    for (n, from) in ["HEAD~1", full.trim(), ":/init"].into_iter().enumerate() {
+        let summary = root.join(format!("summary-{n}.md"));
+        let output = bin(&root)
+            .args(["ci", "pr-status", "--from", from])
+            .env_remove("GITHUB_TOKEN")
+            .env_remove("GH_TOKEN")
+            .env("GITHUB_REPOSITORY", "oakoss/oakum")
+            .env("GITHUB_EVENT_PATH", event_path(&root, 4))
+            .env("GITHUB_STEP_SUMMARY", &summary)
+            .output()
+            .expect("oakum ci pr-status");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{from}: {stderr}");
+        let text = fs::read_to_string(&summary).unwrap_or_default();
+        assert!(text.contains("demo"), "{from}: {stderr}");
+    }
+}
+
+/// A `rev-parse` that fails rather than saying no is not read as a missing
+/// ref, nor as one that exists: `--all` reaches it as an option, and git
+/// prints every ref and exits 1.
+#[test]
+fn a_from_git_cannot_answer_for_is_its_failure_not_a_refusal() {
+    let root = planned_repo("from-git-fails");
+    let output = bin(&root)
+        .args(["ci", "pr-status", "--from=--all"])
+        .env_remove("GITHUB_TOKEN")
+        .env_remove("GH_TOKEN")
+        .env("GITHUB_REPOSITORY", "oakoss/oakum")
+        .env("GITHUB_EVENT_PATH", event_path(&root, 4))
+        .output()
+        .expect("oakum ci pr-status");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("rev-parse --verify"), "{stderr}");
+    assert!(!stderr.contains("no base ref to diff from"), "{stderr}");
+}
+
 #[test]
 fn missing_token_degrades_to_summary() {
     let root = planned_repo("no-token");

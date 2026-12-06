@@ -5,7 +5,6 @@ use clap::Args;
 use oakum::state::RenderTarget;
 
 use super::config::load_config;
-use super::git::{Git, Op};
 use super::release_state::{release_state, CoverageMode};
 use super::render::render_summary;
 use super::repository;
@@ -31,9 +30,6 @@ pub(super) fn run(args: &StatusArgs) -> Result<(), CliError> {
     if config.is_default() {
         say_err(super::config::DEFAULTS_NOTE);
     }
-    if let Some(from) = args.from.as_deref() {
-        require_ref(&Git::at_repository(&repo)?, from)?;
-    }
     let (state, next) = release_state(
         &repo,
         &config,
@@ -50,17 +46,6 @@ pub(super) fn run(args: &StatusArgs) -> Result<(), CliError> {
     deliver_report(&render_summary(&state, Some(&next)))
         .map_err(|err| CliError::undelivered("report", &err))?;
     Ok(())
-}
-
-/// A `--from` git does not have is refused in `check`'s words, whatever the
-/// config reads intent from.
-fn require_ref(git: &Git, from: &str) -> Result<(), CliError> {
-    if git.predicate(Op::RefExists { reference: from })? {
-        return Ok(());
-    }
-    Err(CliError::new(format!(
-        "no base ref to diff from (git has no `{from}`)"
-    )))
 }
 
 fn presentation(args: &StatusArgs) -> Result<RenderTarget, CliError> {

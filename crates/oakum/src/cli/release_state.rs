@@ -14,7 +14,7 @@ use oakum::state::{Coverage, CoverageOutcome, ReleaseState, RenderTarget, Unlink
 use super::config::{intent_names_unmanaged, LoadedConfig, PlanIntentSource};
 use super::coverage::{self, CoverageReading};
 use super::generate::resolve_from_ref;
-use super::git::Git;
+use super::git::{Git, Op};
 use super::intent::{load_plan_intent, DroppedIntent, PlanIntent};
 use super::lockfiles;
 use super::preconditions;
@@ -148,9 +148,9 @@ pub(super) enum CoverageMode {
 /// `NotAsked` rather than a look that failed.
 ///
 /// Takes the config rather than loading one, so the config that chose the
-/// channel is the config that built the plan; the workspace and git are
-/// discovered here, once. Measured before this: `ci pr-status` opened
-/// `_config.toml` twice.
+/// channel is the config that built the plan; the workspace is discovered
+/// here, once. Measured before this: `ci pr-status` opened `_config.toml`
+/// twice.
 pub(super) fn release_state(
     repo: &repository::Repository,
     config: &LoadedConfig,
@@ -158,6 +158,9 @@ pub(super) fn release_state(
     target: RenderTarget,
     mode: CoverageMode,
 ) -> Result<(ReleaseState, NextStep), CliError> {
+    if let Some(from) = from {
+        require_ref(&Git::at_repository(repo)?, from)?;
+    }
     let Discovered {
         workspace,
         git,
@@ -215,6 +218,34 @@ pub(super) fn release_state(
         state
     };
     Ok((state, next))
+}
+
+/// A `--from` git does not have is refused in `check`'s words before any
+/// look reads it, whatever the config reads intent from.
+fn require_ref(git: &Git, from: &str) -> Result<(), CliError> {
+    if names_a_ref(git, from)? {
+        return Ok(());
+    }
+    Err(CliError::new(format!(
+        "no base ref to diff from (git has no `{from}`)"
+    )))
+}
+
+/// Whether git has the `--from` a user typed; `check` asks the same.
+pub(super) fn names_a_ref(git: &Git, from: &str) -> Result<bool, CliError> {
+    // `rev-parse --verify` echoes a full object id without looking it up;
+    // `^{object}` does. Only for an id: after `:/` it would join the pattern.
+    let lookup = if is_object_id(from) {
+        format!("{from}^{{object}}")
+    } else {
+        from.to_owned()
+    };
+    git.predicate(Op::RefExists { reference: &lookup })
+}
+
+/// A full SHA-1 or SHA-256 object id.
+fn is_object_id(from: &str) -> bool {
+    matches!(from.len(), 40 | 64) && from.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 /// For `status` alone: on a pull request's comment or job summary a deliberate
