@@ -1372,11 +1372,6 @@ fn hand_set_above_tag_line(
 pub(super) struct HandSetLook {
     found: Vec<HandSet>,
     unread: Vec<String>,
-    /// Placeholders above their tag, or with tags unread, whose changelog
-    /// could not be read to tell whether they were released. `version`'s
-    /// changelog write refuses each; `status` never writes, so for it the
-    /// look did not happen.
-    placeholders_unread: Vec<String>,
 }
 
 impl HandSetLook {
@@ -1401,8 +1396,7 @@ impl HandSetLook {
     /// changelog it could not read leaves the plan unverified, naming what
     /// was found anyway.
     pub(super) fn reported(self) -> Result<Vec<HandSet>, CliError> {
-        let unread = [self.unread, self.placeholders_unread].concat();
-        unverified(&unread, &self.found)?;
+        unverified(&self.unread, &self.found)?;
         Ok(self.found)
     }
 }
@@ -1455,7 +1449,9 @@ fn unverified(unread: &[String], found: &[HandSet]) -> Result<(), CliError> {
 /// it to a version already released or below one.
 ///
 /// Only packages the plan bumps count: a hand-set version elsewhere is
-/// `check`'s to report, and must not stop a release that leaves it alone. Tags
+/// `check`'s to report, and must not stop a release that leaves it alone.
+/// Each of their changelogs is one `version` writes, so one it could not read
+/// leaves the plan unverified whatever the tags say. Tags
 /// are read whenever the plan bumps a package oakum tags, tagged yet or not;
 /// for a plan of fresh placeholders only, see [`fresh_placeholders_can_be_checked`].
 pub(super) fn hand_set_versions<T>(
@@ -1469,7 +1465,6 @@ pub(super) fn hand_set_versions<T>(
     let mut look = HandSetLook {
         found: Vec::new(),
         unread: Vec::new(),
-        placeholders_unread: Vec::new(),
     };
     let planned: Vec<&Package> = workspace
         .packages()
@@ -1480,11 +1475,12 @@ pub(super) fn hand_set_versions<T>(
         return Ok(look);
     }
     let mut candidates = Vec::new();
-    let mut placeholders_unread = Vec::new();
+    let mut unread = Vec::new();
     let mut fresh = BTreeSet::new();
     for &package in &planned {
         let owner = changelog::Owner::of(workspace, config, package);
-        let mut read = match changelog::has_version_section(repo.dir(), package, owner) {
+        // A changelog read and refused (exit 1) names its fix below.
+        let read = match changelog::has_version_section(repo.dir(), package, owner) {
             Ok(true) => {
                 if is_fresh_placeholder(repo, package, owner) {
                     fresh.insert(package.id());
@@ -1492,17 +1488,15 @@ pub(super) fn hand_set_versions<T>(
                 continue;
             }
             Ok(false) => None,
-            Err(err) => Some(err),
-        };
-        // A placeholder is hand-set above a tag only when its changelog has an
-        // earlier section. One whose changelog could not be read, as opposed
-        // to one read and refused, waits for the tags to say whether that
-        // mattered.
-        if oakum::tags::is_placeholder(package.version()) {
-            if let Some(err) = read.take_if(|err| err.exit_code() != 1) {
-                placeholders_unread.push((package, err));
+            Err(err) if err.exit_code() == 1 => Some(err),
+            Err(err) => {
+                unread.push(err);
                 continue;
             }
+        };
+        // A placeholder is hand-set above a tag only when its changelog has an
+        // earlier section.
+        if oakum::tags::is_placeholder(package.version()) {
             match changelog::has_earlier_section(repo.dir(), package, owner) {
                 Ok(true) => {}
                 Ok(false) => {
@@ -1510,13 +1504,17 @@ pub(super) fn hand_set_versions<T>(
                     continue;
                 }
                 Err(err) => {
-                    placeholders_unread.push((package, err));
+                    unread.push(err);
                     continue;
                 }
             }
         }
         candidates.push((package, owner, read));
     }
+    // Packages sharing a changelog share its failure.
+    let mut named = BTreeSet::new();
+    unread.retain(|err| named.insert(err.detail()));
+    look.unread = unread.iter().map(CliError::detail).collect();
     // Commits-only planning has read the tags, so a failed read is its refusal.
     let commits_only = matches!(config.plan_intent_source()?, PlanIntentSource::CommitsOnly);
     let must_read = commits_only || planned.iter().any(|package| !fresh.contains(package.id()));
@@ -1525,17 +1523,8 @@ pub(super) fn hand_set_versions<T>(
     }
     let tagged = history
         .tagged_versions(git, workspace, config)
-        .map_err(|err| naming_unread(err, placeholders_unread.iter().map(|(_, unread)| unread)))?;
+        .map_err(|err| naming_unread(err, unread.iter()))?;
     let needs_tags: BTreeSet<&PackageId> = planned.iter().map(|package| package.id()).collect();
-    look.placeholders_unread = placeholders_unread
-        .into_iter()
-        .filter(|(package, _)| {
-            tagged
-                .get(package.id())
-                .is_some_and(|tag| package.version().cmp_precedence(tag).is_gt())
-        })
-        .map(|(_, err)| err.detail())
-        .collect();
     look.found.extend(
         oakum::tags::behind(workspace, &tagged, |package| {
             needs_tags.contains(package.id())
@@ -1557,11 +1546,7 @@ pub(super) fn hand_set_versions<T>(
                 Some(tag) => hand_set_above_tag_line(id, version, tag, tag_name(id, version)),
                 None => hand_set_line(id, version, tag_name(id, version), owner.shared()),
             },
-            Some(err) if err.exit_code() == 1 => err.detail(),
-            Some(err) => {
-                look.unread.push(err.detail());
-                continue;
-            }
+            Some(err) => err.detail(),
         };
         look.found
             .push(HandSet::new(id.clone(), version.clone(), fix));

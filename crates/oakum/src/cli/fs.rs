@@ -571,10 +571,9 @@ pub(super) fn read_text(dir: &Dir, path: &str) -> Result<Option<String>, CliErro
 /// rather than read. Every failure is `unverified`: the look did not happen.
 pub(super) fn read_resolved_text(dir: &Dir, path: &Path) -> Result<Option<String>, CliError> {
     let unreadable = |err: io::Error| {
-        CliError::unverified(format!(
-            "unverified: failed to read `{}`: {err}",
-            repo_path_display(path)
-        ))
+        let detail = outside_repository_message(dir, path, &err)
+            .unwrap_or_else(|| format!("failed to read `{}`: {err}", repo_path_display(path)));
+        CliError::unverified(format!("unverified: {detail}"))
     };
     let not_regular = || {
         CliError::unverified(format!(

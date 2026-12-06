@@ -4363,11 +4363,10 @@ const fn planned(
 
 /// Where `check`, `status` and `version` agree on a version set by hand, and
 /// where they differ: ADR-0014 makes `check` report a placeholder above its
-/// tag that `version` bumps, refuses one below its tag everywhere, and leaves
-/// an unread placeholder changelog to each command's role.
+/// tag that `version` bumps, and refuses one below its tag everywhere.
 #[test]
 fn hand_set_versions_by_command() {
-    use Changelog::{Absent, NotAFile, NotUtf8, Section};
+    use Changelog::{Absent, Section};
     let (tag_011, tag_001, tag_020) = (Some("v0.1.1"), Some("v0.0.1"), Some("v0.2.0"));
     let rows = [
         planned("above tag", "0.1.2", tag_011, Absent, [1, 0, 1, 1]),
@@ -4417,6 +4416,29 @@ fn hand_set_versions_by_command() {
             [1, 0, 0, 0],
         ),
         planned("untagged placeholder", "0.1.0", None, Absent, [0, 0, 0, 0]),
+        HandSetRow {
+            level: "none",
+            ..planned(
+                "untagged, out of the plan",
+                "0.1.1",
+                None,
+                Absent,
+                [1, 0, 0, 0],
+            )
+        },
+    ];
+    let wrong: Vec<String> = rows.iter().filter_map(hand_set_row_mismatch).collect();
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// `version` writes the changelog of every package it bumps, so one none can
+/// read leaves `status` and `version` unverified, tag or no tag; a version
+/// below its tag is still refused.
+#[test]
+fn unread_planned_changelogs_by_command() {
+    use Changelog::{NotAFile, NotUtf8};
+    let (tag_011, tag_001, tag_020) = (Some("v0.1.1"), Some("v0.0.1"), Some("v0.2.0"));
+    let rows = [
         planned(
             "untagged, not a file",
             "0.1.1",
@@ -4430,39 +4452,43 @@ fn hand_set_versions_by_command() {
             "0.1.0",
             tag_001,
             NotAFile,
-            [1, 2, -1, 1],
+            [1, 2, -1, 2],
         ),
         planned(
             "placeholder above tag, not UTF-8",
             "0.1.0",
             tag_001,
             NotUtf8,
-            [1, 2, -1, 1],
+            [1, 2, -1, 2],
         ),
         planned(
             "untagged placeholder, not a file",
             "0.1.0",
             None,
             NotAFile,
-            [2, 0, 0, 1],
+            [2, 2, -1, 2],
         ),
         planned(
             "placeholder below tag, not a file",
             "0.1.0",
             tag_020,
             NotAFile,
-            [1, 0, 1, 1],
+            [1, 2, -1, 1],
         ),
-        HandSetRow {
-            level: "none",
-            ..planned(
-                "untagged, out of the plan",
-                "0.1.1",
-                None,
-                Absent,
-                [1, 0, 0, 0],
-            )
-        },
+        planned(
+            "placeholder at tag, not a file",
+            "0.1.0",
+            Some("v0.1.0"),
+            NotAFile,
+            [2, 2, -1, 2],
+        ),
+        planned(
+            "at tag, not a file",
+            "0.1.1",
+            tag_011,
+            NotAFile,
+            [2, 2, -1, 2],
+        ),
     ];
     let wrong: Vec<String> = rows.iter().filter_map(hand_set_row_mismatch).collect();
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
@@ -4890,13 +4916,12 @@ fn every_hand_set_version_and_unread_changelog_is_named_at_once() {
     }
 }
 
-/// A placeholder above its tag whose changelog cannot be read cannot say
-/// whether it was set by hand: `version`'s write refuses it, and `status`,
-/// which writes nothing, cannot call the plan unblocked. Untagged or at its
-/// tag, it owes nothing either way.
+/// `version` writes the changelog of every package it bumps, so one it cannot
+/// read leaves the plan unverified for `status` and `version` alike, above,
+/// at, or without a tag.
 #[test]
-fn an_unreadable_placeholder_changelog_leaves_status_unverified_above_its_tag() {
-    for (tag, code) in [(Some("v0.0.1"), 2), (Some("v0.1.0"), 0), (None, 0)] {
+fn an_unreadable_placeholder_changelog_leaves_the_plan_unverified() {
+    for tag in [Some("v0.0.1"), Some("v0.1.0"), None] {
         let root = untagged_repo("hand-set-placeholder-unreadable", "0.1.0", None);
         if let Some(tag) = tag {
             support::fixture::git(&root, &["tag", tag]);
@@ -4904,14 +4929,13 @@ fn an_unreadable_placeholder_changelog_leaves_status_unverified_above_its_tag() 
         fs::write(root.join("CHANGELOG.md"), b"# Changelog\n\n## 0.0.1 \xff\n").expect("changelog");
 
         let (status, stdout, stderr) = support::fixture::oakum_exit(&root, &["status", "--json"]);
-        assert_eq!(status, Some(code), "{tag:?}: {stderr}");
-        if code == 2 {
-            assert!(stderr.contains("CHANGELOG.md"), "{stderr}");
-            assert!(stdout.is_empty(), "{stdout}");
-        }
+        assert_eq!(status, Some(2), "{tag:?}: {stderr}");
+        assert!(stderr.contains("CHANGELOG.md"), "{tag:?}: {stderr}");
+        assert!(stdout.is_empty(), "{tag:?}: {stdout}");
 
         let (version, _, stderr) = support::fixture::oakum_exit(&root, &["version"]);
-        assert_eq!(version, Some(1), "{tag:?}: {stderr}");
+        assert_eq!(version, Some(2), "{tag:?}: {stderr}");
+        assert!(stderr.contains("CHANGELOG.md"), "{tag:?}: {stderr}");
     }
 }
 
@@ -4943,11 +4967,10 @@ fn unreadable_tags_name_an_unread_placeholder_changelog_too() {
     );
 }
 
-/// A dangling changelog link is unreadable for both reads of a placeholder,
-/// so above its tag `status` cannot call the plan unblocked.
+/// A dangling changelog link is unreadable for both reads of a placeholder.
 #[cfg(unix)]
 #[test]
-fn a_dangling_placeholder_changelog_leaves_status_unverified_above_its_tag() {
+fn a_dangling_placeholder_changelog_leaves_the_plan_unverified() {
     let root = untagged_repo("hand-set-placeholder-dangling", "0.1.0", None);
     support::fixture::git(&root, &["tag", "v0.0.1"]);
     std::os::unix::fs::symlink("missing.md", root.join("CHANGELOG.md")).expect("symlink");
@@ -4961,7 +4984,7 @@ fn a_dangling_placeholder_changelog_leaves_status_unverified_above_its_tag() {
     assert!(stdout.is_empty(), "{stdout}");
 
     let (code, _, stderr) = support::fixture::oakum_exit(&root, &["version"]);
-    assert_eq!(code, Some(1), "{stderr}");
+    assert_eq!(code, Some(2), "{stderr}");
 }
 
 /// A placeholder changelog that was read, and that `version` refuses for
@@ -5045,8 +5068,8 @@ fn a_package_that_is_not_tag_managed_is_bumped() {
     assert_eq!(code, Some(0), "{stderr}");
 }
 
-/// A changelog symlink oakum cannot use is named as one, at the exit code it
-/// already had: a dangling one, one that leads out of the repository, and an
+/// A changelog symlink oakum cannot use is named as one: a dangling one, which
+/// leaves the plan unverified, one that leads out of the repository, and an
 /// absolute one, which cap-std refuses even when it names a file inside.
 #[cfg(unix)]
 #[test]
@@ -5059,7 +5082,7 @@ fn a_changelog_symlink_oakum_cannot_use_is_named() {
     symlink("missing.md", root.join("CHANGELOG.md")).unwrap();
     write_patch_changeset(&root, "demo");
     let (code, _, stderr) = support::fixture::oakum_exit(&root, &["version"]);
-    assert_eq!(code, Some(1), "{stderr}");
+    assert_eq!(code, Some(2), "{stderr}");
     assert!(
         stderr.contains("`CHANGELOG.md` is a symlink whose target does not exist"),
         "{stderr}"
@@ -5076,8 +5099,8 @@ fn a_changelog_symlink_oakum_cannot_use_is_named() {
     let check = support::fixture::oakum_exit(&root, &["check"]);
     fs::remove_file(&outside).unwrap();
     let escape = "`CHANGELOG.md` is reached through a path that leaves the repository, or through a symlink with an absolute target";
-    for ((code, _, stderr), expected) in [(version, 1), (check, 2)] {
-        assert_eq!(code, Some(expected), "{stderr}");
+    for (code, _, stderr) in [version, check] {
+        assert_eq!(code, Some(2), "{stderr}");
         assert!(stderr.contains(escape), "{stderr}");
     }
 
@@ -5090,7 +5113,7 @@ fn a_changelog_symlink_oakum_cannot_use_is_named() {
     symlink(format!("../{back}/notes.md"), root.join("CHANGELOG.md")).unwrap();
     write_patch_changeset(&root, "demo");
     let (code, _, stderr) = support::fixture::oakum_exit(&root, &["version"]);
-    assert_eq!(code, Some(1), "{stderr}");
+    assert_eq!(code, Some(2), "{stderr}");
     assert!(stderr.contains(escape), "{stderr}");
 
     // Through an absolute link to a file inside: cap-std refuses it as an
@@ -5103,7 +5126,7 @@ fn a_changelog_symlink_oakum_cannot_use_is_named() {
     symlink("abs-docs/notes.md", root.join("CHANGELOG.md")).unwrap();
     write_patch_changeset(&root, "demo");
     let (code, _, stderr) = support::fixture::oakum_exit(&root, &["version"]);
-    assert_eq!(code, Some(1), "{stderr}");
+    assert_eq!(code, Some(2), "{stderr}");
     assert!(stderr.contains(escape), "{stderr}");
     assert!(!stderr.contains("leads outside"), "{stderr}");
 
@@ -5113,7 +5136,7 @@ fn a_changelog_symlink_oakum_cannot_use_is_named() {
     symlink(root.join("notes.md"), root.join("CHANGELOG.md")).unwrap();
     write_patch_changeset(&root, "demo");
     let (code, _, stderr) = support::fixture::oakum_exit(&root, &["version"]);
-    assert_eq!(code, Some(1), "{stderr}");
+    assert_eq!(code, Some(2), "{stderr}");
     assert!(
         stderr.contains("`CHANGELOG.md` is a symlink with an absolute target"),
         "{stderr}"
@@ -5131,7 +5154,7 @@ fn a_changelog_symlink_oakum_cannot_use_is_named() {
     let (code, _, stderr) = support::fixture::oakum_exit(&root, &["version"]);
     fs::set_permissions(root.join("notes.md"), fs::Permissions::from_mode(0o644)).unwrap();
     if enforced {
-        assert_eq!(code, Some(1), "{stderr}");
+        assert_eq!(code, Some(2), "{stderr}");
         assert!(stderr.contains("Permission denied"), "{stderr}");
         assert!(!stderr.contains("outside the repository"), "{stderr}");
         assert!(!stderr.contains("absolute target"), "{stderr}");
