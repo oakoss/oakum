@@ -1045,21 +1045,21 @@ fn a_from_in_any_form_git_resolves_still_plans() {
             .stdout,
     )
     .expect("utf-8");
-    for from in ["HEAD~1", full.trim(), ":/init"] {
+    for (n, from) in ["HEAD~1", full.trim(), ":/init"].into_iter().enumerate() {
+        let summary = root.join(format!("summary-{n}.md"));
         let output = bin(&root)
             .args(["ci", "pr-status", "--from", from])
             .env_remove("GITHUB_TOKEN")
             .env_remove("GH_TOKEN")
             .env("GITHUB_REPOSITORY", "oakoss/oakum")
             .env("GITHUB_EVENT_PATH", event_path(&root, 4))
+            .env("GITHUB_STEP_SUMMARY", &summary)
             .output()
             .expect("oakum ci pr-status");
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(output.status.success(), "{from}: {stderr}");
-        assert!(
-            String::from_utf8_lossy(&output.stdout).contains("demo"),
-            "{from}: {stderr}"
-        );
+        let text = fs::read_to_string(&summary).unwrap_or_default();
+        assert!(text.contains("demo"), "{from}: {stderr}");
     }
 }
 
