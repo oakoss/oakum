@@ -4073,7 +4073,7 @@ fn a_hand_set_version_above_an_older_tag_is_refused() {
 
 /// A placeholder whose changelog shows an earlier release may be hand-set above
 /// its tag, so a shallow clone that cannot read tags must not bump past it; a
-/// fresh one owes no tag, and versions without reading any.
+/// fresh one versions, saying the tags were not read.
 #[test]
 fn a_shallow_clone_reads_tags_only_after_an_earlier_release() {
     for (changelog, code) in [
@@ -4113,15 +4113,43 @@ fn a_shallow_clone_reads_tags_only_after_an_earlier_release() {
                     .contains("version = \"0.1.1\""),
                 "{stderr}"
             );
+            assert!(
+                stderr.contains("note: tags not read (shallow clone"),
+                "{changelog:?}: {stderr}"
+            );
         }
     }
 }
 
-/// A sibling's bare older heading in a shared changelog is no section of a
-/// fresh package's, so its first release reads no tags, whose `v0.0.1` would
-/// be ambiguous between the two.
+/// A clone told not to fetch tags cannot say whether a fresh placeholder sits
+/// below one, so it versions as a shallow clone does; a complete clone with
+/// the same tag refuses.
 #[test]
-fn a_siblings_bare_heading_leaves_a_fresh_package_untagged() {
+fn a_tag_suppressed_clone_versions_a_fresh_placeholder() {
+    for (suppressed, code) in [(true, 0), (false, 1)] {
+        let root = untagged_repo("tag-suppressed", "0.1.0", None);
+        support::fixture::git(&root, &["tag", "v0.2.0", "HEAD"]);
+        support::fixture::git(&root, &["remote", "add", "origin", "."]);
+        if suppressed {
+            support::fixture::git(&root, &["config", "remote.origin.tagOpt", "--no-tags"]);
+        }
+        let (actual, _, stderr) = support::fixture::oakum_exit(&root, &["version"]);
+        assert_eq!(actual, Some(code), "suppressed {suppressed}: {stderr}");
+        if suppressed {
+            assert!(stderr.contains("note: tags not read"), "{stderr}");
+        } else {
+            assert!(
+                stderr.contains("manifest 0.1.0 is below tagged 0.2.0"),
+                "{stderr}"
+            );
+        }
+    }
+}
+
+/// A sibling's bare heading is no section of the fresh package's, but its
+/// `v0.0.1` is ambiguous between the two, so the tags cannot answer.
+#[test]
+fn a_siblings_ambiguous_tag_leaves_a_fresh_package_unverified() {
     let root = untagged_repo(
         "shared-changelog-bare-sibling",
         "0.1.0",
@@ -4137,13 +4165,123 @@ fn a_siblings_bare_heading_leaves_a_fresh_package_untagged() {
 
     let (code, _, stderr) = support::fixture::oakum_exit(&root, &["version"]);
 
-    assert_eq!(code, Some(0), "{stderr}");
+    assert_eq!(code, Some(2), "{stderr}");
+    assert!(
+        stderr.contains("leftover tag ambiguity: v0.0.1"),
+        "{stderr}"
+    );
     assert!(
         fs::read_to_string(root.join("Cargo.toml"))
             .unwrap()
-            .contains("version = \"0.1.1\""),
+            .contains("version = \"0.1.0\""),
         "{stderr}"
     );
+}
+
+/// Beside a package that needs tags anyway, a fresh placeholder below its own
+/// tag is caught from the same read.
+#[test]
+fn a_fresh_placeholder_below_its_tag_is_refused_beside_another_package() {
+    let root = support::fixture::git_repo("version", "mixed-plan-below-tag");
+    write_config(&root, "");
+    support::repo_files::pin_oakum(&root);
+    fs::write(
+        root.join("Cargo.toml"),
+        "[workspace]\nresolver = \"2\"\nmembers = [\"crates/a\", \"crates/b\"]\n",
+    )
+    .expect("workspace");
+    for (name, version) in [("a", "0.1.0"), ("b", "0.2.0")] {
+        fs::create_dir_all(root.join(format!("crates/{name}/src"))).expect("dir");
+        fs::write(
+            root.join(format!("crates/{name}/Cargo.toml")),
+            format!("[package]\nname = \"{name}\"\nversion = \"{version}\"\nedition = \"2021\"\n"),
+        )
+        .expect("manifest");
+        fs::write(root.join(format!("crates/{name}/src/lib.rs")), "").expect("lib");
+    }
+    support::fixture::commit(&root, "init");
+    support::fixture::git(&root, &["tag", "a/v0.2.0"]);
+    support::fixture::git(&root, &["tag", "b/v0.2.0"]);
+    fs::write(
+        root.join(".changeset/both.md"),
+        "---\na: patch\nb: patch\n---\n\nA fix.\n",
+    )
+    .expect("bump file");
+
+    let (code, _, stderr) = support::fixture::oakum_exit(&root, &["version"]);
+
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(
+        stderr.contains("a (cargo): manifest 0.1.0 is below tagged 0.2.0"),
+        "{stderr}"
+    );
+}
+
+/// A git that dies reading the tags is a look that did not happen, not one
+/// that found nothing below the manifest.
+#[cfg(unix)]
+#[test]
+fn a_tag_read_that_dies_leaves_a_fresh_package_unverified() {
+    use support::tools::{ambient_tool, path_shim};
+
+    for dies_on in [
+        "*for-each-ref*--merged*",
+        "\"rev-parse --verify --quiet HEAD\"",
+    ] {
+        let root = untagged_repo("tag-read-dies", "0.1.0", None);
+        support::fixture::git(&root, &["tag", "v0.2.0", "HEAD"]);
+        let shim = path_shim(
+            &root,
+            "git",
+            format!(
+                "#!/bin/sh\ncase \"$*\" in {dies_on}) kill -9 $$ ;; esac\nexec {} \"$@\"\n",
+                ambient_tool("git").display()
+            ),
+        );
+        let out = oakum(&root)
+            .arg("version")
+            .env("PATH", path_prefixed_by(&shim))
+            .output()
+            .expect("oakum");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(2), "{dies_on}: {stderr}");
+        assert!(
+            fs::read_to_string(root.join("Cargo.toml"))
+                .unwrap()
+                .contains("version = \"0.1.0\""),
+            "{dies_on}: {stderr}"
+        );
+    }
+}
+
+/// A readable `v0.2.0` hidden by ambiguity elsewhere must not let `0.1.0`
+/// bump below it.
+#[test]
+fn an_unreadable_tag_history_leaves_a_fresh_package_unverified() {
+    for (label, tags) in [
+        ("two-on-one", &["v0.2.0", "v0.3.0"][..]),
+        (
+            "other-package",
+            &["other@1.0.0", "other@1.1.0", "v0.2.0"][..],
+        ),
+    ] {
+        let root = untagged_repo(label, "0.1.0", None);
+        for tag in tags {
+            support::fixture::git(&root, &["tag", tag, "HEAD"]);
+        }
+        let (code, _, stderr) = support::fixture::oakum_exit(&root, &["version"]);
+        assert_eq!(code, Some(2), "{label}: {stderr}");
+        assert!(
+            stderr.contains("leftover tag ambiguity"),
+            "{label}: {stderr}"
+        );
+        assert!(
+            fs::read_to_string(root.join("Cargo.toml"))
+                .unwrap()
+                .contains("version = \"0.1.0\""),
+            "{label}: {stderr}"
+        );
+    }
 }
 
 /// A bare heading in a shared changelog may be either package's, so bumping
@@ -4225,8 +4363,8 @@ const fn planned(
 
 /// Where `check`, `status` and `version` agree on a version set by hand, and
 /// where they differ: ADR-0014 makes `check` report a placeholder above its
-/// tag that `version` bumps, and leaves an unread placeholder changelog to
-/// each command's role.
+/// tag that `version` bumps, refuses one below its tag everywhere, and leaves
+/// an unread placeholder changelog to each command's role.
 #[test]
 fn hand_set_versions_by_command() {
     use Changelog::{Absent, NotAFile, NotUtf8, Section};
@@ -4260,7 +4398,14 @@ fn hand_set_versions_by_command() {
             "0.1.0",
             tag_020,
             Absent,
-            [1, 0, 0, 0],
+            [1, 0, 1, 1],
+        ),
+        planned(
+            "placeholder below tag, sectioned",
+            "0.1.0",
+            tag_020,
+            Section("0.1.0"),
+            [1, 0, 1, 1],
         ),
         planned("at tag", "0.1.1", tag_011, Absent, [0, 0, 0, 0]),
         planned("untagged", "0.1.1", None, Absent, [1, 0, 1, 1]),
