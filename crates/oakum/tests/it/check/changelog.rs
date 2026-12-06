@@ -57,7 +57,7 @@ fn a_dangling_changelog_symlink_is_unverified() {
         "{stderr}"
     );
     let (code, _, stderr) = oakum_exit(&root, &["version"]);
-    assert_eq!(code, Some(1), "version cannot write through it: {stderr}");
+    assert_eq!(code, Some(2), "version cannot write through it: {stderr}");
     assert!(
         stderr.contains("`CHANGELOG.md` is a symlink whose target does not exist"),
         "{stderr}"
@@ -92,6 +92,24 @@ fn a_shared_dangling_changelog_is_reported_once() {
         1,
         "{stderr}"
     );
+
+    fs::write(
+        root.join(".changeset/both.md"),
+        "---\ndemo: patch\nweb: patch\n---\nfix\n",
+    )
+    .expect("bump");
+    commit(&root, "bump");
+    for args in [&["status", "--json"][..], &["version"][..]] {
+        let (code, _, stderr) = oakum_exit(&root, args);
+        assert_eq!(code, Some(2), "{args:?}: {stderr}");
+        assert_eq!(
+            stderr
+                .matches("CHANGELOG.md` is a symlink whose target does not exist")
+                .count(),
+            1,
+            "{args:?}: {stderr}"
+        );
+    }
 }
 
 /// okm-vf53: a first `0.1.0` a `## <name>@<version>` template wrote is owed a
