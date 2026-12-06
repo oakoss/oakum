@@ -55,6 +55,8 @@ The steps, in order:
 
 **Amended 2026-12-05 (`okm-orpr.2`):** two parts of step 1 could not be done as written. `allow-dirty = ["ci"]` stays until cargo-dist goes: without it, dist 0.34.0's `dist plan` exits 255 and refuses `release.yml` as out of date (measured). And no step is proven on a throwaway tag, since the trigger matches any tag holding `x.y.z` and such a tag is a release run. A step is proven by the pull-request build instead, which builds every archive, checks them with `scripts/release-assets.sh` and skips host and every publish job; what only a release exercises waits for one.
 
+**Done 2026-12-06 (`okm-orpr.6`, 0.17.0):** cargo-dist is removed after 0.16.0, the first release built by the owned archive build and formula, passed every check in [Publishing after the tag](../guide/publishing.md). `dist-workspace.toml`, its Renovate managers and Cargo's `dist` profile are gone. The tag check in `plan` replaces `dist plan`; `scripts/release-source.sh` writes `source.tar.gz` (`git archive` under `oakum-<version>/`) and `sha256.sum`, both matching what dist published for v0.16.0 file for file; `host` uploads with `gh` and leaves the body `oakum release` wrote, without dist's install notes. The installers and `dist-manifest.json` are no longer published, and `release.yml`'s matrix is the one list of release targets.
+
 ### The asset contract
 
 The release assets stay the ones v0.15.0 published, pinned by a test that lists the assets and unpacks each archive:

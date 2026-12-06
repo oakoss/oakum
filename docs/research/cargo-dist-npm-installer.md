@@ -13,7 +13,7 @@
 - `dist --version` → `cargo-dist 0.32.0`, the version installed locally (2026-08-18)
 - `axodotdev/cargo-dist`, `cargo-dist/templates/installer/npm/`, listed and read through the GitHub API, 2026-08-18; sizes and `binary.js` re-read 2026-08-19
 - Published `@oakoss/oakum@0.1.4` on the npm registry, 2026-09-07: `npm view @oakoss/oakum@0.1.4 --json`, `npm pack @oakoss/oakum@0.1.4 --dry-run`, and reading `install.js` / `binary.js` / `binary-install.js` from the unpacked tarball
-- This repo's [dist-workspace.toml](../../dist-workspace.toml): `installers` / `publish-jobs` include `npm`, `npm-scope = "@oakoss"`
+- This repo's `dist-workspace.toml` (removed in 0.17.0): `installers` / `publish-jobs` include `npm`, `npm-scope = "@oakoss"`
 
 ## Findings
 
@@ -58,7 +58,7 @@ Proxy support is the largest single concern: 14 distinct spellings — tokens co
 
 It resolves a target triple before fetching, and the Linux branch is three-way: `libc.familySync() == "musl"` selects `unknown-linux-musl-dynamic`; `libc.isNonGlibcLinuxSync()` warns *"Your libc is neither glibc nor musl; trying static musl binary instead"* and selects `unknown-linux-musl-static`; otherwise it compares the host's `libc.versionSync()` against a `glibcMinimum` baked in at build time and, on a mismatched major or an older minor, warns *"Your glibc isn't compatible; trying static musl binary instead"* and falls back to static musl again.
 
-oakum's [dist-workspace.toml](../../dist-workspace.toml) builds `x86_64-unknown-linux-musl` among its targets, so the shim's musl fallback can resolve for that triple. A host that needs `unknown-linux-musl-static` (or another triple not in `targets`) still fails with a platform-unsupported message that does not name glibc.
+oakum's `dist-workspace.toml` (removed in 0.17.0) built `x86_64-unknown-linux-musl` among its targets, so the shim's musl fallback can resolve for that triple. A host that needs `unknown-linux-musl-static` (or another triple not in `targets`) still fails with a platform-unsupported message that does not name glibc.
 
 ## Conclusions
 
