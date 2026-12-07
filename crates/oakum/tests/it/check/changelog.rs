@@ -495,7 +495,7 @@ fn a_template_with_an_unreadable_heading_is_refused_while_a_bump_file_is_pending
     let refusal = "the changelog template renders no heading oakum can read back for demo (cargo) 0.1.1; start the section with `## {{ version }}`";
     assert_eq!(code, Some(1), "{stderr}");
     assert!(
-        stderr.contains("1 pending changelog entry(ies) `oakum version` would refuse to write"),
+        stderr.contains("1 problem(s) `oakum version` would refuse this plan for"),
         "{stderr}"
     );
     assert!(stderr.contains(refusal), "{stderr}");
@@ -521,6 +521,15 @@ fn a_template_is_not_rendered_without_a_pending_bump_file() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(0), "{stderr}");
     assert!(stderr.is_empty(), "{stderr}");
+
+    // `status` reads the same planning, so it is quiet too.
+    let out = oakum(&root)
+        .args(["status", "--json"])
+        .env("GITHUB_REPOSITORY", "not-a-slug")
+        .output()
+        .expect("status");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{stderr}");
 }
 
 /// A cascade carries no notes; only the real plan has one, so a template
@@ -594,7 +603,10 @@ fn a_repo_url_heading_renders_on_a_github_remote() {
 
     let (code, stderr) = check(&root);
     assert_eq!(code, Some(1), "no remote, no `repo`: {stderr}");
-    assert!(stderr.contains("pending changelog entry"), "{stderr}");
+    assert!(
+        stderr.contains("`oakum version` would refuse this plan for"),
+        "{stderr}"
+    );
 
     git(
         &root,
@@ -628,7 +640,7 @@ fn a_note_leaving_a_pre_block_open_is_refused_naming_the_bump_file() {
         serde_json::from_str(&document).unwrap_or_else(|err| panic!("{err}: {document}"));
     let row = parsed["looks"]
         .as_array()
-        .and_then(|looks| looks.iter().find(|row| row["look"] == "changelogs"))
+        .and_then(|looks| looks.iter().find(|row| row["look"] == "version"))
         .unwrap_or_else(|| panic!("{document}"));
     assert_eq!(row["outcome"], "error", "{document}");
     assert_eq!(
@@ -667,7 +679,7 @@ fn without_github_repository(root: &Path, args: &[&str]) -> (Option<i32>, String
 }
 
 const STOOD_IN: &str =
-    "changelogs: 1 pending entry(ies) rendered with stand-ins for the commit and pull request";
+    "version: 1 pending entry(ies) rendered with stand-ins for the commit and pull request";
 
 /// On the branch, the bump file's commit has no `(#N)` yet; the squash merge
 /// gives it one, and `version` then writes the entry.
@@ -833,7 +845,7 @@ fn a_shallow_clone_reads_no_provenance_from_its_graft() {
     let (code, stderr) =
         without_github_repository(&clone, &["check", "--strict", "--from", "origin/main"]);
     assert!(
-        !stderr.contains("would refuse to write"),
+        !stderr.contains("would refuse this plan for"),
         "a graft's subject is no pull request: {stderr}"
     );
     assert!(stderr.contains(STOOD_IN), "{stderr}");
@@ -1150,7 +1162,7 @@ fn a_template_refused_whatever_the_merge_records_is_an_error() {
     let (code, stderr) = without_github_repository(&root, &["check"]);
     assert_eq!(code, Some(1), "{stderr}");
     assert!(
-        stderr.contains("1 pending changelog entry(ies) `oakum version` would refuse to write"),
+        stderr.contains("1 problem(s) `oakum version` would refuse this plan for"),
         "{stderr}"
     );
     assert!(!stderr.contains(STOOD_IN), "{stderr}");

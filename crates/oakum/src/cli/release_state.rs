@@ -23,6 +23,7 @@ use super::repository;
 use super::say_err;
 use super::tags::TagHistory;
 use super::verdict::verdict_line;
+use super::version::MergeInto;
 use super::workspace::discover_validated;
 use super::CliError;
 
@@ -208,22 +209,24 @@ pub(super) fn release_state(
         target,
         RenderTarget::Status | RenderTarget::Comment | RenderTarget::Summary
     ) {
-        let base = match resolve_from_ref(&git, from).ok() {
-            Some(base) if !on_base_branch(&git, from)? => Some(base),
-            _ => None,
-        };
-        blocked.extend(super::version::blocked_by_planning(
-            &super::version::PlanningInput {
-                repo,
-                config,
-                workspace: &workspace,
-                git: &git,
-                intent: &intent,
-                plan: &plan,
-                consume_ids: &consume_ids,
-                merge_base: base.as_deref(),
-            },
-        )?);
+        let base = resolve_from_ref(&git, from).map_err(|err| err.to_string());
+        let merge_into = merge_into(&git, from, base.as_deref().map_err(String::as_str))?;
+        blocked.extend(
+            super::version::blocked_by_planning(
+                &super::version::PlanningInput {
+                    repo,
+                    config,
+                    workspace: &workspace,
+                    git: &git,
+                    intent: &intent,
+                    plan: &plan,
+                    consume_ids: &consume_ids,
+                    merge_into,
+                },
+                None,
+            )?
+            .blocked,
+        );
     }
     let state = dropped
         .report(ReleaseState::from_plan(&plan, coverage, target))
@@ -249,6 +252,19 @@ pub(super) fn release_state(
 
 /// There `version` runs on this tree, with no merge to supply provenance; CI's
 /// detached pull-request checkout is not on it.
+/// Where `status` and `check` read provenance from; the branch is asked only
+/// once a base resolved, so a directory git cannot open reports as before.
+pub(super) fn merge_into<'a>(
+    git: &Git,
+    from: Option<&str>,
+    base: Result<&'a str, &'a str>,
+) -> Result<MergeInto<'a>, CliError> {
+    Ok(match base {
+        Ok(_) if on_base_branch(git, from)? => MergeInto::BaseBranch,
+        base => MergeInto::Base(base),
+    })
+}
+
 fn on_base_branch(git: &Git, from: Option<&str>) -> Result<bool, CliError> {
     let Some(branch) = git.optional_text(Op::CurrentBranch)? else {
         return Ok(false);

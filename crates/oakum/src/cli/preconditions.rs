@@ -15,7 +15,7 @@ use oakum::tags::{Behind, Drift, Untagged};
 use semver::Version;
 use serde::Serialize;
 
-use super::changelog::{self, EntryRefusal};
+use super::changelog;
 use super::check_report::{CheckReport, ScopeRow};
 use super::config::{
     intent_names_unmanaged, load_config, require_config, LoadedConfig, PlanIntentSource,
@@ -485,6 +485,7 @@ impl LookPlan {
                 INSTALL_PIN,
                 SCHEMA,
                 CHANGELOGS,
+                VERSION,
                 STAGING,
                 LOCKFILES,
                 notes_look(gate),
@@ -1020,65 +1021,75 @@ impl Loaded {
 /// reads the title line; it takes the `## <version>` section and falls back
 /// to the release title only when that section is missing or empty.
 fn evaluate_changelogs(context: &LookContext<'_>) -> LookReport {
-    let (refused, stood_in) = refused_entries(context);
-    let mut report = LookReport::refusing(
+    LookReport::refusing(
         foreign_changelogs(context.repo, context.loaded)
             .into_iter()
-            .chain(refused)
+            .collect(),
+    )
+}
+
+/// What `oakum version` would refuse for the pending plan, read from
+/// `version`'s own planning (ADR-0043), so a pull request cannot merge a plan
+/// the version job then refuses. Hand-set versions are the tag look's.
+const VERSION: Look = Look {
+    name: "version",
+    run: Run::Plain(evaluate_version),
+};
+
+/// An entry that renders only with the merge's commit and pull request
+/// passes, and its note names what stood in: a pull request cannot supply
+/// them.
+fn evaluate_version(context: &LookContext<'_>) -> LookReport {
+    let look = match planning_look(context) {
+        Ok(look) => look,
+        Err(err) => return LookReport::refusing(vec![Refusal::bare(err)]),
+    };
+    let lines: Vec<String> = look
+        .blocked
+        .iter()
+        .map(|entry| entry.detail().to_owned())
+        .collect();
+    let mut report = LookReport::refusing(
+        (!lines.is_empty())
+            .then(|| Refusal {
+                error: CliError::new(format!(
+                    "{} problem(s) `oakum version` would refuse this plan for",
+                    lines.len()
+                )),
+                lines,
+            })
+            .into_iter()
             .collect(),
     );
-    report.lines = stood_in;
+    if !look.lifted.is_empty() {
+        report.lines = std::iter::once(format!(
+            "version: {} pending entry(ies) rendered with stand-ins for the commit and pull request of bump files the base does not hold yet; `version` renders them with the real ones if the merge's subject carries the pull request:",
+            look.lifted.len()
+        ))
+        .chain(look.lifted.into_iter().map(|line| format!("  {line}")))
+        .collect();
+    }
     report
 }
 
-/// The pending plan's entries, rendered as `version` renders them. One `version`
-/// would refuse after the merge whatever it records is an error here. One that
-/// renders only with stand-ins for the commit and pull request of bump files
-/// the base lacks passes, and its note names what stood in: a PR cannot
-/// supply them.
-fn refused_entries(context: &LookContext<'_>) -> (Vec<Refusal>, Vec<String>) {
-    let entries = match context.intent().map_err(Into::into).and_then(|intent| {
-        super::version::refused_entries(
-            context.repo,
-            context.git,
-            context.loaded,
-            &intent.files,
-            || context.pending(),
-            context.base,
-            context.notes_file,
-        )
-    }) {
-        Ok(entries) => entries,
-        Err(err) => return (vec![Refusal::bare(CliError::from(err))], Vec::new()),
-    };
-    let (mut refused, mut unsettled) = (Vec::new(), Vec::new());
-    for entry in entries {
-        match entry {
-            EntryRefusal::Refused(line) => refused.push(line),
-            EntryRefusal::Unsettled(line) => unsettled.push(line),
-        }
-    }
-    let mut refusals = Vec::new();
-    if !refused.is_empty() {
-        refusals.push(Refusal {
-            error: CliError::new(format!(
-                "{} pending changelog entry(ies) `oakum version` would refuse to write",
-                refused.len()
-            )),
-            lines: refused,
-        });
-    }
-    let stood_in = if unsettled.is_empty() {
-        Vec::new()
-    } else {
-        std::iter::once(format!(
-            "changelogs: {} pending entry(ies) rendered with stand-ins for the commit and pull request of bump files the base does not hold yet; `version` renders them with the real ones if the merge's subject carries the pull request:",
-            unsettled.len()
-        ))
-        .chain(unsettled.into_iter().map(|line| format!("  {line}")))
-        .collect()
-    };
-    (refusals, stood_in)
+fn planning_look(context: &LookContext<'_>) -> Result<super::version::PlanningLook, CliError> {
+    let intent = context.intent()?;
+    let pending = context.pending()?;
+    let consume_ids = super::version::consumed_ids(&context.loaded.config, &intent.files)?;
+    let merge_into = super::release_state::merge_into(context.git, context.from, context.base)?;
+    super::version::blocked_by_planning(
+        &super::version::PlanningInput {
+            repo: context.repo,
+            config: &context.loaded.config,
+            workspace: &context.loaded.workspace,
+            git: context.git,
+            intent: &pending.intent,
+            plan: &pending.plan,
+            consume_ids: &consume_ids,
+            merge_into,
+        },
+        context.notes_file,
+    )
 }
 
 fn foreign_changelogs(repo: &Repository, loaded: &Loaded) -> Option<Refusal> {
@@ -2117,6 +2128,7 @@ mod tests {
                 "install pin",
                 "schema",
                 "changelogs",
+                "version",
                 "staging",
                 "lockfiles",
                 "notes",
