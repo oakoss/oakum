@@ -645,15 +645,16 @@ mod tests {
         );
     }
 
-    /// `true` exits 0 without reading stdin, so a megabyte of input breaks
-    /// the pipe while the child reports success.
+    /// The child closes stdin before exiting 0, so a megabyte of input breaks
+    /// the pipe while the child reports success, however the write and the
+    /// exit are scheduled. The deadline is no part of the question.
     #[cfg(unix)]
     #[test]
     fn input_a_successful_child_never_took_is_a_failed_exchange() {
         let input = vec![b'x'; 1 << 20];
         let err = output_within_reading(
-            &mut Command::new("true"),
-            Duration::from_secs(5),
+            Command::new("sh").args(["-c", "exec 0<&-; sleep 0.2"]),
+            Duration::from_secs(30),
             Some(&input),
         )
         .expect_err("an unread input is not an answer");
