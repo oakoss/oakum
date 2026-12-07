@@ -16,7 +16,8 @@ use oakum::manifest::{
     PnpmCatalogChange, PnpmCatalogRef, PnpmImporterChange,
 };
 use oakum::plan::{
-    BumpFile, ChangeSource, DeclaredRange, Ecosystem, Package, PackageId, Plan, Workspace,
+    AggregatedBump, BumpFile, ChangeSource, DeclaredRange, Ecosystem, Package, PackageId, Plan,
+    Workspace,
 };
 use oakum::state::{CoverageOutcome, ReleaseState, RenderTarget};
 use semver::Version;
@@ -217,76 +218,116 @@ pub(super) fn plan_writes(
     } = PendingPlan::compose(&config, &workspace, files, updates, dropped)?;
     preconditions::hand_set_versions(&git, &history, &repo, &config, &workspace, plan.changes())?
         .refuse()?;
-
-    let (
+    let PlannedWrites {
         writes,
         consume,
-        tool_version,
-        title,
-        commit_message,
         lockfile_left,
         anchor_notes,
         release_notes,
-    ) = {
-        let dir = repo.dir();
-        let new_versions = versions_from_plan(&plan);
-        let mut write_set = WriteSet::new();
-        let (inherited, anchor_notes) = plan_inherited_writes(dir, &workspace, &new_versions)?;
-        write_set.extend(inherited);
-        plan_member_writes(dir, &workspace, &plan, &mut write_set)?;
-        plan_extra_file_writes(dir, &workspace, &plan, &config, &mut write_set)?;
-        write_set.extend(plan_lock_writes(dir, &workspace, &plan)?);
-        let (pnpm_lock, lockfile_left) = plan_pnpm_lock_write(dir, &workspace, &plan, &write_set)?;
-        write_set.extend(pnpm_lock);
-        let date = utc_date(SystemTime::now())?;
-        let tool_version = env!("CARGO_PKG_VERSION").to_owned();
-        let template_body = changelog_template(&repo, &config)?;
-        let supplied_notes = load_supplied_notes(&repo, args.notes_file.as_deref())?;
-        let links = changelog_links(
-            &git,
-            template_body.as_deref(),
-            supplied_notes.is_some(),
-            &consume_ids,
-        )?;
-        let (changelogs, release_notes) = plan_changelog_writes(
-            dir,
-            &workspace,
-            &config,
-            &plan,
-            &intent,
-            &ChangelogPlan::new(
-                &date,
-                &tool_version,
-                template_body.as_deref(),
-                supplied_notes.as_deref(),
-                links.as_ref(),
-            ),
-        )?;
-        write_set.extend(changelogs);
-        let consume = plan_consume(dir, &consume_ids)?;
-        (
-            write_set.writes(),
-            consume,
-            tool_version,
-            config.title().cloned(),
-            config.commit_message().cloned(),
-            lockfile_left,
-            anchor_notes,
-            release_notes,
-        )
-    };
+    } = planned_writes(
+        &PlanningInput {
+            repo: &repo,
+            config: &config,
+            workspace: &workspace,
+            git: &git,
+            intent: &intent,
+            plan: &plan,
+            consume_ids: &consume_ids,
+        },
+        args.notes_file.as_deref(),
+    )?;
     Ok(VersionWritePlan {
-        repo,
         writes,
         consume,
         plan,
-        tool_version,
-        title,
-        commit_message,
+        tool_version: env!("CARGO_PKG_VERSION").to_owned(),
+        title: config.title().cloned(),
+        commit_message: config.commit_message().cloned(),
         lockfile_left,
         anchor_notes,
         release_notes,
         dropped,
+        repo,
+    })
+}
+
+/// What [`planned_writes`] reads: a composed plan and the repository it
+/// describes, after the calling command's own preconditions.
+pub(super) struct PlanningInput<'a> {
+    pub(super) repo: &'a repository::Repository,
+    pub(super) config: &'a LoadedConfig,
+    pub(super) workspace: &'a Workspace,
+    pub(super) git: &'a Git,
+    pub(super) intent: &'a BTreeMap<PackageId, AggregatedBump>,
+    pub(super) plan: &'a Plan,
+    pub(super) consume_ids: &'a [String],
+}
+
+/// Every file `version` would write for a plan, held in memory.
+pub(super) struct PlannedWrites {
+    pub(super) writes: Vec<PlannedWrite>,
+    pub(super) consume: Consume,
+    pub(super) lockfile_left: Vec<String>,
+    pub(super) anchor_notes: Vec<String>,
+    pub(super) release_notes: Vec<ReleaseNote>,
+}
+
+/// `version`'s planning, writing nothing.
+pub(super) fn planned_writes(
+    input: &PlanningInput<'_>,
+    notes_file: Option<&Path>,
+) -> Result<PlannedWrites, Box<dyn std::error::Error>> {
+    let PlanningInput {
+        repo,
+        config,
+        workspace,
+        git,
+        intent,
+        plan,
+        consume_ids,
+    } = *input;
+    let dir = repo.dir();
+    let new_versions = versions_from_plan(plan);
+    let mut write_set = WriteSet::new();
+    let (inherited, anchor_notes) = plan_inherited_writes(dir, workspace, &new_versions)?;
+    write_set.extend(inherited);
+    plan_member_writes(dir, workspace, plan, &mut write_set)?;
+    plan_extra_file_writes(dir, workspace, plan, config, &mut write_set)?;
+    write_set.extend(plan_lock_writes(dir, workspace, plan)?);
+    let (pnpm_lock, lockfile_left) = plan_pnpm_lock_write(dir, workspace, plan, &write_set)?;
+    write_set.extend(pnpm_lock);
+    let date = utc_date(SystemTime::now())?;
+    let tool_version = env!("CARGO_PKG_VERSION");
+    let template_body = changelog_template(repo, config)?;
+    let supplied_notes = load_supplied_notes(repo, notes_file)?;
+    let links = changelog_links(
+        git,
+        template_body.as_deref(),
+        supplied_notes.is_some(),
+        consume_ids,
+    )?;
+    let (changelogs, release_notes) = plan_changelog_writes(
+        dir,
+        workspace,
+        config,
+        plan,
+        intent,
+        &ChangelogPlan::new(
+            &date,
+            tool_version,
+            template_body.as_deref(),
+            supplied_notes.as_deref(),
+            links.as_ref(),
+        ),
+    )?;
+    write_set.extend(changelogs);
+    let consume = plan_consume(dir, consume_ids)?;
+    Ok(PlannedWrites {
+        writes: write_set.writes(),
+        consume,
+        lockfile_left,
+        anchor_notes,
+        release_notes,
     })
 }
 
