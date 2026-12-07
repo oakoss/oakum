@@ -58,7 +58,7 @@ serde-saphyr = { version = "2", default-features = false, features = [
 ] }
 # `raw_value`: a package.json `name` or `version` is read without parsing a
 # value pnpm accepts and serde_json refuses (`1e400`, a lone surrogate).
-serde_json = { version = "1", features = ["raw_value"] }
+serde_json = { version = "1.0.157", features = ["raw_value"] }
 # Path-linked vs authored `version = "*"` both report `req: "*"` from metadata;
 # discovery peeks the dependent Cargo.toml for a `version` key (ADR-0026).
 toml = { version = "1", default-features = false, features = [
