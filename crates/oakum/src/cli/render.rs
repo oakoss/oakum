@@ -4,7 +4,8 @@
 use std::fmt::Write;
 
 use oakum::state::{
-    ChangedPackage, CoverageLook, EcosystemName, PackageRef, ReleaseSource, ReleaseState,
+    BlockedReason, ChangedPackage, CoverageLook, EcosystemName, PackageRef, ReleaseSource,
+    ReleaseState,
 };
 
 use super::config::{unresolved_scope_line, UNMANAGED_FIX};
@@ -82,6 +83,11 @@ pub(super) fn render_summary(state: &ReleaseState, next: Option<&NextStep>) -> S
             );
         }
     } else {
+        // Before the table, so it does not first promise a release `version`
+        // will refuse.
+        if push_blocked(&mut out, state) {
+            out.push('\n');
+        }
         out.push_str("| Package | From | To | Bump | Source |\n");
         out.push_str("| --- | --- | --- | --- | --- |\n");
         for pkg in state.packages() {
@@ -145,7 +151,6 @@ pub(super) fn render_summary(state: &ReleaseState, next: Option<&NextStep>) -> S
             package_list(state.updates_unread())
         );
     }
-    push_hand_set(&mut out, state);
     // The JSON separates a look that ran from one that did not; this render is
     // what a reviewer reads, and stderr does not travel into a step
     // summary or a pull-request body.
@@ -272,16 +277,25 @@ fn reason_and_fix(pkg: &ChangedPackage) -> Option<String> {
     })
 }
 
-fn push_hand_set(out: &mut String, state: &ReleaseState) {
-    if state.hand_set().is_empty() {
-        return;
+/// Whether it wrote anything.
+fn push_blocked(out: &mut String, state: &ReleaseState) -> bool {
+    let blocked = state.blocked();
+    if blocked.is_empty() {
+        return false;
     }
-    out.push_str(
-        "\nBlocked by a version set by hand; `oakum version` refuses this plan until each is fixed:\n\n",
-    );
-    for entry in state.hand_set() {
-        let _ = writeln!(out, "- {}", entry.fix());
+    out.push_str("\nBlocked; `oakum version` refuses this plan until each is fixed:\n\n");
+    for entry in blocked {
+        let _ = writeln!(out, "- {}", entry.detail());
     }
+    // A hand-set version changes the section `version` writes, so the rest can
+    // move once it is fixed.
+    let hand_set = blocked
+        .iter()
+        .any(|entry| entry.reason() == BlockedReason::HandSet);
+    if hand_set && blocked.len() > 1 {
+        out.push_str("\nFixing a version set by hand can change the entries after it.\n");
+    }
+    true
 }
 
 /// Filled for `status` alone (`release_state::unlinked`).
@@ -351,7 +365,7 @@ pub(super) fn render_comment(state: &ReleaseState, next: Option<&NextStep>) -> O
     out.push('\n');
     // Before the list, so the comment does not first promise a release that
     // `version` will refuse.
-    push_hand_set(&mut out, state);
+    push_blocked(&mut out, state);
     push_releases(&mut out, state);
     if !state.uncovered().is_empty() {
         out.push_str("\nUncovered:\n\n");
@@ -454,8 +468,8 @@ mod renders {
         ResolvesDependenciesAt, Versioning, Workspace,
     };
     use oakum::state::{
-        ChangedPackage, CoverSource, Coverage, CoverageOutcome, HandSet, ReleaseState,
-        ReleasingCommit, RenderTarget,
+        Blocked, BlockedReason, ChangedPackage, CoverSource, Coverage, CoverageOutcome, HandSet,
+        ReleaseState, ReleasingCommit, RenderTarget,
     };
     use semver::Version;
 
@@ -840,20 +854,40 @@ mod renders {
                              "bump":"patch","source":{"kind":"intent"}}]}"#,
         )
         .expect("state");
-        let state = planned.with_hand_set(vec![HandSet::new(
+        let hand_set = HandSet::new(
             cargo("demo"),
             Version::new(0, 1, 1),
             String::from("demo (cargo): tag it"),
-        )]);
+        );
+        let state = planned
+            .with_hand_set(vec![hand_set.clone()])
+            .with_blocked(vec![
+                Blocked::hand_set(&hand_set),
+                Blocked::new(
+                    BlockedReason::ExtraFile,
+                    Some(cargo("demo")),
+                    String::from("plugin.json has no version"),
+                ),
+            ]);
         let body = render_comment(&state).expect("a block is worth saying");
         let block = body.find("- demo (cargo): tag it").expect(&body);
         assert!(
             block < body.find("These packages will release").expect(&body),
             "{body}"
         );
+        let summary = render_summary(&state);
         assert!(
-            render_summary(&state).contains("version set by hand; `oakum version` refuses this plan until each is fixed:\n\n- demo (cargo): tag it"),
-            "{state:?}"
+            summary.contains("Blocked; `oakum version` refuses this plan until each is fixed:\n\n- demo (cargo): tag it\n- plugin.json has no version\n"),
+            "{summary}"
+        );
+        assert!(
+            summary.find("Blocked;").expect(&summary)
+                < summary.find("| Package |").expect(&summary),
+            "{summary}"
+        );
+        assert!(
+            summary.contains("can change the entries after it"),
+            "{summary}"
         );
     }
 

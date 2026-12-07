@@ -244,6 +244,10 @@ pub struct ReleaseState {
     /// plan until each is tagged or its changelog names it. Only planned ones,
     /// since a hand-set version the plan leaves alone does not stop it.
     hand_set: Vec<HandSet>,
+    /// Every refusal `version`'s planning would make, hand-set versions first:
+    /// empty exactly when planning refuses nothing. `version`'s own
+    /// preconditions (a config, an install pin) are not planning's.
+    blocked: Vec<Blocked>,
     /// Dependencies named like a member that pnpm installs from the registry.
     /// Reported, never gated: a deliberate registry pin reads the same as a
     /// stale one meant as `workspace:`. Empty unless `unlinked_look` is `Ran`.
@@ -301,6 +305,8 @@ struct Wire {
     #[serde(default)]
     hand_set: Vec<HandSet>,
     #[serde(default)]
+    blocked: Vec<Blocked>,
+    #[serde(default)]
     unlinked: Vec<Unlinked>,
     #[serde(default)]
     unlinked_look: UnlinkedLook,
@@ -338,6 +344,7 @@ impl From<Wire> for ReleaseState {
             awaiting_tag: wire.awaiting_tag,
             updates_unread: wire.updates_unread,
             hand_set: wire.hand_set,
+            blocked: wire.blocked,
             unlinked: wire.unlinked,
             unlinked_look: wire.unlinked_look,
             unlinked_failure: wire.unlinked_failure,
@@ -376,6 +383,7 @@ impl ReleaseState {
             awaiting_tag: Vec::new(),
             updates_unread: Vec::new(),
             hand_set: Vec::new(),
+            blocked: Vec::new(),
             unlinked: Vec::new(),
             unlinked_look: UnlinkedLook::NotAsked,
             unlinked_failure: None,
@@ -562,6 +570,19 @@ impl ReleaseState {
     #[must_use]
     pub fn hand_set(&self) -> &[HandSet] {
         &self.hand_set
+    }
+
+    /// Set by the caller that planned `version`'s writes, which a plan does
+    /// not carry.
+    #[must_use]
+    pub fn with_blocked(mut self, blocked: Vec<Blocked>) -> Self {
+        self.blocked = blocked;
+        self.normalized()
+    }
+
+    #[must_use]
+    pub fn blocked(&self) -> &[Blocked] {
+        &self.blocked
     }
 
     /// Set by the caller that read the lockfile, which a plan does not carry.
@@ -944,6 +965,60 @@ impl PackageRef {
     }
 }
 
+/// What `version` refuses, as a stable code a reader can branch on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BlockedReason {
+    HandSet,
+    Template,
+    Manifest,
+    ExtraFile,
+    Lockfile,
+    Changelog,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Blocked {
+    reason: BlockedReason,
+    package: Option<PackageRef>,
+    detail: String,
+}
+
+impl Blocked {
+    #[must_use]
+    pub fn new(reason: BlockedReason, package: Option<PackageId>, detail: String) -> Self {
+        Self {
+            reason,
+            package: package.map(PackageRef::from),
+            detail,
+        }
+    }
+
+    #[must_use]
+    pub fn hand_set(entry: &HandSet) -> Self {
+        Self {
+            reason: BlockedReason::HandSet,
+            package: Some(entry.id.clone()),
+            detail: entry.fix.clone(),
+        }
+    }
+
+    #[must_use]
+    pub const fn reason(&self) -> BlockedReason {
+        self.reason
+    }
+
+    #[must_use]
+    pub fn package(&self) -> Option<&PackageRef> {
+        self.package.as_ref()
+    }
+
+    #[must_use]
+    pub fn detail(&self) -> &str {
+        &self.detail
+    }
+}
+
 /// A version set by hand, and the fix `version`'s refusal names for it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HandSet {
@@ -1243,6 +1318,7 @@ mod tests {
             awaiting_tag: vec![],
             updates_unread: vec![],
             hand_set: vec![],
+            blocked: vec![],
             unlinked: vec![],
             unlinked_look: UnlinkedLook::NotAsked,
             unlinked_failure: None,
