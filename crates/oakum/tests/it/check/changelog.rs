@@ -594,6 +594,18 @@ fn a_template_is_not_rendered_without_a_pending_bump_file() {
     assert_eq!(out.status.code(), Some(0), "{stderr}");
     assert!(stderr.is_empty(), "{stderr}");
 
+    // The look still plans, so it reads the notes `version` would be given.
+    let out = oakum(&root)
+        .args(["check", "--notes-file", "missing.md"])
+        .output()
+        .expect("check");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{stderr}");
+    assert!(
+        stderr.contains("unverified: failed to resolve --notes-file"),
+        "{stderr}"
+    );
+
     // `status` reads the same planning, and `version` has nothing to plan.
     for args in [&["status", "--json"][..], &["version"][..]] {
         let out = oakum(&root)
