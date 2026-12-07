@@ -56,12 +56,43 @@ fn a_dangling_changelog_symlink_is_unverified() {
         stderr.contains("unverified: 1 changelog(s) `oakum version` would refuse to append to"),
         "{stderr}"
     );
+    assert_eq!(
+        stderr
+            .matches("is a symlink whose target does not exist")
+            .count(),
+        1,
+        "the version look stops on the same link: {stderr}"
+    );
     let (code, _, stderr) = oakum_exit(&root, &["version"]);
     assert_eq!(code, Some(2), "version cannot write through it: {stderr}");
     assert!(
         stderr.contains("`CHANGELOG.md` is a symlink whose target does not exist"),
         "{stderr}"
     );
+}
+
+/// The lockfile is planned before the changelog, so its refusal is found
+/// before planning stops on the link.
+#[cfg(unix)]
+#[test]
+fn a_stop_keeps_the_refusals_found_before_it() {
+    let root = temp_git_repo("changelog-dangling-after-lock");
+    cargo_package(&root, "demo", "0.1.0");
+    fs::write(root.join("Cargo.lock"), "version = 4\n").expect("lock");
+    std::os::unix::fs::symlink("docs/CHANGELOG.md", root.join("CHANGELOG.md")).expect("link");
+    write_pinned_config(&root, BINARY_VERSION, "");
+    fs::write(
+        root.join(".changeset/fix.md"),
+        "---\ndemo: patch\n---\nfix\n",
+    )
+    .expect("bump");
+    commit(&root, "init");
+    git(&root, &["tag", "v0.1.0"]);
+
+    let refusal = "Cargo.lock has no local package demo at 0.1.0";
+    let (code, _, stderr) = oakum_exit(&root, &["check"]);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(stderr.contains(refusal), "{stderr}");
 }
 
 /// Two packages sharing one changelog get one report for it, not two.

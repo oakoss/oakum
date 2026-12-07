@@ -28,7 +28,7 @@ Chosen option: **run `version`'s planning in `status`**, because the two then ag
 
 What counts:
 
-- A refusal is content `version` read and refuses, or a file it looked for and did not find. A read that failed for another reason, or a look that could not happen, stops planning, and `status` reports the plan unverified (exit 2), not blocked.
+- A refusal is content `version` read and refuses, or a file it looked for and did not find. A read that failed for another reason, or a look that could not happen, stops planning, and `status` reports the plan unverified (exit 2), not blocked, naming any refusal found before the stop.
 - Off the base branch, including CI's detached pull-request checkout, `status` plans with the provenance a merge into the base records, so a changelog refusal the merge lifts is not reported; with the base unknown, every bump file's provenance is the merge's. On the base branch (`main` or `master`, or the branch `--from` names) no merge is coming, so only a bump file with no commit yet stands in, for the commit it will get. The merge's provenance only lifts a refusal; an entry it renders still meets its changelog's checks.
 - `blocked` describes a plain `version`: `status` takes no `--notes-file`.
 - `status` exits 0 when the plan is blocked; failing a pull request on it is `check`'s (`okm-dnbo.16`).

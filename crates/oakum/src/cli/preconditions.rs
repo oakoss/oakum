@@ -10,7 +10,7 @@ use clap::Args;
 
 use oakum::plan::aggregate::BumpFile;
 use oakum::plan::{Package, PackageId, Workspace};
-use oakum::state::{ChangedPackage, HandSet, RetiredPackage};
+use oakum::state::{BlockedReason, ChangedPackage, HandSet, RetiredPackage};
 use oakum::tags::{Behind, Drift, Untagged};
 use semver::Version;
 use serde::Serialize;
@@ -119,7 +119,7 @@ pub(super) struct CheckArgs {
     #[arg(long, value_name = "REF", help = super::FROM_PLAN)]
     from: Option<String>,
     /// The release notes body the version job passes `version`, so the
-    /// changelogs look renders the entries it will write. `-` reads stdin.
+    /// version look plans the entries it will write. `-` reads stdin.
     #[arg(long, value_name = "PATH")]
     notes_file: Option<PathBuf>,
     /// Fail when the newest local tags are missing from the remote.
@@ -1061,6 +1061,14 @@ fn evaluate_version(context: &LookContext<'_>) -> LookReport {
             .into_iter()
             .collect(),
     );
+    match look.stopped {
+        // The changelogs look already names a changelog `version` cannot
+        // append to, and the run is unverified on it.
+        Some((Some(BlockedReason::Changelog), _))
+            if foreign_changelogs(context.repo, context.loaded).is_some() => {}
+        Some((_, stop)) => report.refusals.push(Refusal::bare(stop)),
+        None => {}
+    }
     if !look.lifted.is_empty() {
         report.lines = std::iter::once(format!(
             "version: {} pending entry(ies) rendered with stand-ins for the commit and pull request of bump files the base does not hold yet; `version` renders them with the real ones if the merge's subject carries the pull request:",
@@ -1077,7 +1085,7 @@ fn planning_look(context: &LookContext<'_>) -> Result<super::version::PlanningLo
     let pending = context.pending()?;
     let consume_ids = super::version::consumed_ids(&context.loaded.config, &intent.files)?;
     let merge_into = super::release_state::merge_into(context.git, context.from, context.base)?;
-    super::version::blocked_by_planning(
+    Ok(super::version::blocked_by_planning(
         &super::version::PlanningInput {
             repo: context.repo,
             config: &context.loaded.config,
@@ -1089,7 +1097,7 @@ fn planning_look(context: &LookContext<'_>) -> Result<super::version::PlanningLo
             merge_into,
         },
         context.notes_file,
-    )
+    ))
 }
 
 fn foreign_changelogs(repo: &Repository, loaded: &Loaded) -> Option<Refusal> {

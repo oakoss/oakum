@@ -3328,7 +3328,7 @@ fn only_a_branch_headed_for_a_merge_counts_on_its_number() {
 #[cfg(unix)]
 #[test]
 fn status_is_unverified_when_planning_cannot_read() {
-    let (_root, pkg) = plugin_repo("blocked-unread", &[], PLUGIN_VERSION_KEY);
+    let (root, pkg) = plugin_repo("blocked-unread", &[], PLUGIN_VERSION_KEY);
     std::os::unix::fs::symlink("gone.json", pkg.join(".claude-plugin/plugin.json")).expect("link");
     let (code, stdout, stderr) = support::fixture::oakum_exit(&pkg, &["status", "--json"]);
     assert_eq!(code, Some(2), "{stderr}");
@@ -3337,6 +3337,16 @@ fn status_is_unverified_when_planning_cannot_read() {
         "{stderr}"
     );
     assert!(stdout.is_empty(), "{stdout}");
+
+    // The template is planned before the extra file it stops on.
+    let config = format!("template = \"## {{{{\"\n{PLUGIN_VERSION_KEY}");
+    fs::write(root.join(".changeset/_config.toml"), config).expect("config");
+    let (code, _, stderr) = support::fixture::oakum_exit(&pkg, &["status", "--json"]);
+    assert_eq!(code, Some(2), "{stderr}");
+    assert!(
+        stderr.contains("; before it, `oakum version` would refuse:\n  "),
+        "{stderr}"
+    );
 }
 
 /// Supplied notes skip the template's link read, so a template that does not

@@ -224,7 +224,8 @@ pub(super) fn release_state(
                     merge_into,
                 },
                 None,
-            )?
+            )
+            .or_unverified()?
             .blocked,
         );
     }
