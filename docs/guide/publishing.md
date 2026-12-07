@@ -25,7 +25,7 @@ cargo auditable build --release --locked -p oakum --target "$TARGET"
 scripts/release-archive.sh "$TARGET" target/distrib
 ```
 
-`cargo auditable` embeds the dependency tree, which `cargo audit bin` reads back. The Windows build sets `RUSTFLAGS=-C target-feature=+crt-static`, so `oakum.exe` does not need the Visual C++ redistributable, and the job refuses a build that imports it; the job also refuses a musl build that is not `static-pie linked`. On a tag, [`actions/attest`](https://github.com/actions/attest) signs each archive's provenance. Check it:
+`cargo auditable` embeds the dependency tree, which `cargo audit bin` reads back. The Windows builds, x64 and arm64, set `RUSTFLAGS=-C target-feature=+crt-static`, so `oakum.exe` does not need the Visual C++ redistributable, and the job refuses a build that imports it; the job also refuses a musl build that is not statically linked (`static-pie linked` on x86_64, `statically linked` on aarch64). On a tag, [`actions/attest`](https://github.com/actions/attest) signs each archive's provenance. Check it:
 
 ```sh
 gh release download v<version> -p 'oakum-x86_64-unknown-linux-musl.tar.xz'

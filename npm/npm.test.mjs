@@ -104,10 +104,13 @@ test('the main package pins every platform package at its own version', unix, ()
 test('os, cpu, and libc come from the hosts a package serves', unix, () => {
   const byName = Object.fromEntries(packages().map(manifest).map((m) => [m.name, m]));
   const win = byName['@oakoss/oakum-win32-x64'];
-  assert.deepEqual([win.os, win.cpu, win.libc], [['win32'], ['x64', 'arm64'], undefined]);
+  assert.deepEqual([win.os, win.cpu, win.libc], [['win32'], ['x64'], undefined]);
+  const winArm = byName['@oakoss/oakum-win32-arm64'];
+  assert.deepEqual([winArm.os, winArm.cpu, winArm.libc], [['win32'], ['arm64'], undefined]);
   const x64 = byName['@oakoss/oakum-linux-x64'];
   assert.deepEqual([x64.os, x64.cpu, x64.libc], [['linux'], ['x64'], undefined]);
-  assert.deepEqual(byName['@oakoss/oakum-linux-arm64'].libc, ['glibc']);
+  const arm = byName['@oakoss/oakum-linux-arm64'];
+  assert.deepEqual([arm.os, arm.cpu, arm.libc], [['linux'], ['arm64'], undefined]);
 });
 
 test('a missing archive writes nothing', unix, () => {

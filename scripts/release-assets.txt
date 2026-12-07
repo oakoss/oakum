@@ -1,8 +1,12 @@
 # The release assets ADR-0042 keeps.
 oakum-aarch64-apple-darwin.tar.xz
 oakum-aarch64-apple-darwin.tar.xz.sha256
+oakum-aarch64-pc-windows-msvc.zip
+oakum-aarch64-pc-windows-msvc.zip.sha256
 oakum-aarch64-unknown-linux-gnu.tar.xz
 oakum-aarch64-unknown-linux-gnu.tar.xz.sha256
+oakum-aarch64-unknown-linux-musl.tar.xz
+oakum-aarch64-unknown-linux-musl.tar.xz.sha256
 oakum-x86_64-apple-darwin.tar.xz
 oakum-x86_64-apple-darwin.tar.xz.sha256
 oakum-x86_64-pc-windows-msvc.zip
