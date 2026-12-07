@@ -1,0 +1,50 @@
+# Report what `version` would refuse from `version`'s own planning
+
+- Status: accepted
+- Date: 2026-12-07
+- Deciders: Jace Babin
+
+## Context and Problem Statement
+
+`status` showed a plan clear, and `version` then refused it. `status` named only the refusals someone had coded into it (hand-set versions, and from `okm-dnbo.14` an unreadable changelog), while `version` refuses whatever its planning meets: a changelog entry that leaves a comment open, an `extra-files` key it cannot find, a manifest or lockfile it cannot rewrite, a template that does not parse. Measured on 0.18.0: a package at its tag whose changelog leaves `<!--` open gave `status` exit 0 and `version` exit 1. How does `status` stay in step with `version` without a list kept by hand?
+
+## Decision Drivers
+
+- A pull request that leaves a plan `version` refuses should say so before it merges, not when the version-PR job on main fails.
+- `status` writes nothing ([ADR-0023](0023-name-every-verb-and-what-it-owns.md)); the planning it runs must not write either.
+- A look that could not happen is never reported as a finding (`AGENTS.md`).
+- `hand_set` is part of the documented `status --json` document and the template context, so changing it breaks readers.
+
+## Considered Options
+
+- Add each new refusal to `status` by hand, as `hand_set` was
+- Run `version`'s planning in `status`, reporting what it refuses
+
+## Decision Outcome
+
+Chosen option: **run `version`'s planning in `status`**, because the two then agree by construction rather than by upkeep. `planned_writes` holds every step `version` plans and writes nothing; `version` and `ci version-pr` run it after their own preconditions, and `status` and `ci pr-status` run it to report. It collects every refusal rather than stopping at the first, so `version` names them all in one run too.
+
+`status --json` gains `blocked`: every refusal, hand-set versions first, each with a stable `reason` (`hand_set`, `template`, `manifest`, `extra_file`, `lockfile`, `changelog`), the package where there is one (`null` for a template, a lockfile, or a changelog shared by several packages), and the detail. It is empty exactly when `version`'s planning refuses nothing; `version`'s own preconditions, a config and an install pin, are reported where they always were. `hand_set` stays as it was, a subset `blocked` repeats, so nothing that reads it breaks. The text and the pull-request comment put the Blocked section before the plan.
+
+What counts:
+
+- A refusal is content `version` read and refuses, or a file it looked for and did not find. A read that failed for another reason, or a look that could not happen, stops planning, and `status` reports the plan unverified (exit 2), not blocked.
+- Off the base branch, including CI's detached pull-request checkout, `status` plans with the provenance a merge into the base records, as `check`'s changelog look does, so a changelog refusal the merge lifts is not reported. On the base branch (`main` or `master`, or the branch `--from` names) it plans the tree as it is, since no merge is coming.
+- `blocked` describes a plain `version`: `status` takes no `--notes-file`.
+- `status` exits 0 when the plan is blocked; failing a pull request on it is `check`'s (`okm-dnbo.16`).
+
+### Consequences
+
+- Good, because a refusal `version` gains reaches `status` without a change to `status`
+- Good, because `version` names every problem in one run instead of revealing them one at a time
+- Bad, because `status` runs `version`'s planning on every call: measured on a 300-crate workspace with every crate planned, release build, `status` went from 302 ms to 494 ms
+- Neutral, because `blocked` is in the template context too, where it is always empty: templates render only when `version` runs
+
+### Confirmation
+
+`status_blocks_exactly_what_version_refuses` in `tests/it/version_cli.rs` pins, per kind of refusal, that `status` lists a plan as blocked exactly when `version` refuses it, and that `status` leaves the tree unchanged.
+
+## More Information
+
+- Extends [ADR-0020](0020-one-precondition-path.md)'s one precondition path from `check` and `release` to `status` and `version`.
+- `check` previews changelog refusals through its own path until `okm-dnbo.16` routes it through `planned_writes`.

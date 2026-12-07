@@ -2,6 +2,7 @@
 
 use crate::support;
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
 use std::process::Stdio;
@@ -3158,6 +3159,174 @@ fn a_template_syntax_error_is_named_beside_other_refusals() {
     assert!(stderr.contains("plugin.json"), "{stderr}");
 }
 
+/// Every file under `root` outside `.git`, so a run that writes one shows.
+fn tree(root: &std::path::Path) -> BTreeMap<std::path::PathBuf, Vec<u8>> {
+    let mut files = BTreeMap::new();
+    let mut dirs = vec![root.to_path_buf()];
+    while let Some(dir) = dirs.pop() {
+        for entry in fs::read_dir(&dir).expect("read dir") {
+            let path = entry.expect("entry").path();
+            if path.file_name().is_some_and(|name| name == ".git") {
+                continue;
+            }
+            if path.is_dir() {
+                dirs.push(path);
+            } else {
+                let bytes = fs::read(&path).unwrap_or_default();
+                files.insert(path, bytes);
+            }
+        }
+    }
+    files
+}
+
+/// `status` lists a plan as blocked exactly when `version` refuses it, for the
+/// reasons `version` refuses it, and reads it without writing.
+#[test]
+fn status_blocks_exactly_what_version_refuses() {
+    let plugin = "plugins/review-cycle/.claude-plugin/plugin.json";
+    let versioned = "{\n  \"name\": \"x\",\n  \"version\": \"0.14.0\"\n}\n";
+    let unversioned = "{\n  \"name\": \"x\"\n}\n";
+    let cases: Vec<(&str, Fixture, std::path::PathBuf, Vec<&str>)> = vec![
+        {
+            let (root, pkg) =
+                plugin_repo("agree-clean", &[(plugin, versioned)], PLUGIN_VERSION_KEY);
+            ("clean", root, pkg, vec![])
+        },
+        {
+            let (root, pkg) =
+                plugin_repo("agree-extra", &[(plugin, unversioned)], PLUGIN_VERSION_KEY);
+            ("extra file", root, pkg, vec!["extra_file"])
+        },
+        {
+            let (root, pkg) = plugin_repo(
+                "agree-template",
+                &[(plugin, unversioned)],
+                &format!("template = \"## {{{{\"\n{PLUGIN_VERSION_KEY}"),
+            );
+            ("template", root, pkg, vec!["template", "extra_file"])
+        },
+        {
+            let root = untagged_workspace(
+                "agree-entries",
+                &[("alpha", "0.1.0", "", None), ("beta", "0.1.0", "", None)],
+            );
+            write_config(
+                &root,
+                "template = \"## {{ version }}\\n\\n<!-- {{ notes[0] }}\\n\"\n",
+            );
+            bump(&root, "both.md", &["alpha", "beta"]);
+            let dir = root.to_path_buf();
+            ("changelog", root, dir, vec!["changelog", "changelog"])
+        },
+        {
+            let root = untagged_repo("agree-hand-set", "0.1.1", None);
+            let dir = root.to_path_buf();
+            ("hand set", root, dir, vec!["hand_set"])
+        },
+    ];
+    for (label, root, dir, reasons) in cases {
+        let before = tree(&root);
+        let (code, json, stderr) = support::fixture::oakum_exit(&dir, &["status", "--json"]);
+        assert_eq!(code, Some(0), "{label}: {stderr}");
+        assert_eq!(tree(&root), before, "{label}: status wrote a file");
+        let state: serde_json::Value = serde_json::from_str(&json).expect("json");
+        let got: Vec<&str> = state["blocked"]
+            .as_array()
+            .expect("blocked")
+            .iter()
+            .map(|entry| entry["reason"].as_str().expect("reason"))
+            .collect();
+        assert_eq!(got, reasons, "{label}: {json}");
+        let (code, _, stderr) = support::fixture::oakum_exit(&dir, &["version"]);
+        let versioned = code == Some(0);
+        assert_eq!(versioned, reasons.is_empty(), "{label}: {stderr}");
+    }
+}
+
+/// A pull request's merge supplies its bump file's number, so a branch is not
+/// blocked on it; the base branch itself has no merge coming and is.
+#[test]
+fn only_a_branch_headed_for_a_merge_counts_on_its_number() {
+    let root = temp_repo("blocked-merge-number");
+    cargo_package(&root, "demo", "0.1.0");
+    write_config(
+        &root,
+        "template = \"## {{ version }}\\n\\n{% for c in changes %}- #{{ c.pr.number }}\\n{% endfor %}\"\n",
+    );
+    support::fixture::commit(&root, "init");
+    support::fixture::git(&root, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    write_patch_changeset(&root, "demo");
+    support::fixture::commit(&root, "fix: demo");
+    let reasons = |root: &std::path::Path| {
+        let (code, json, stderr) = support::fixture::oakum_exit(root, &["status", "--json"]);
+        assert_eq!(code, Some(0), "{stderr}");
+        let state: serde_json::Value = serde_json::from_str(&json).expect("json");
+        state["blocked"]
+            .as_array()
+            .expect("blocked")
+            .iter()
+            .map(|entry| entry["reason"].as_str().expect("reason").to_owned())
+            .collect::<Vec<_>>()
+    };
+
+    support::fixture::git(&root, &["checkout", "-q", "-B", "main"]);
+    assert_eq!(reasons(&root), ["changelog"], "on main");
+    let (code, _, stderr) = support::fixture::oakum_exit(&root, &["version"]);
+    assert_eq!(code, Some(1), "version on main refuses: {stderr}");
+
+    support::fixture::git(&root, &["checkout", "-q", "-b", "feature"]);
+    assert!(reasons(&root).is_empty(), "on a branch");
+
+    // An entry the merge's number lifts still goes through its changelog's
+    // own checks.
+    fs::write(root.join("CHANGELOG.md"), "# Changelog\n\n<!-- open\n").expect("changelog");
+    assert_eq!(reasons(&root), ["changelog"], "a changelog version refuses");
+    fs::remove_file(root.join("CHANGELOG.md")).expect("changelog");
+
+    // A base branch whose name holds a slash is still the base branch.
+    support::fixture::git(&root, &["checkout", "-q", "-b", "release/1.x"]);
+    support::fixture::git(
+        &root,
+        &["update-ref", "refs/remotes/origin/release/1.x", "HEAD~1"],
+    );
+    let (code, json, stderr) =
+        support::fixture::oakum_exit(&root, &["status", "--json", "--from", "origin/release/1.x"]);
+    assert_eq!(code, Some(0), "{stderr}");
+    let state: serde_json::Value = serde_json::from_str(&json).expect("json");
+    assert_eq!(state["blocked"][0]["reason"], "changelog", "{json}");
+    support::fixture::git(&root, &["checkout", "-q", "feature"]);
+
+    // The merge's number only lifts a refusal: a template that refuses only
+    // with it is not blocked, since `version` renders without it.
+    write_config(
+        &root,
+        "template = \"{% if changes[0].pr %}<!--{% endif %}\\n## {{ version }}\\n\"\n",
+    );
+    assert!(
+        reasons(&root).is_empty(),
+        "refused only with the merge's number"
+    );
+    let (code, _, stderr) = support::fixture::oakum_exit(&root, &["version"]);
+    assert_eq!(code, Some(0), "{stderr}");
+}
+
+/// Planning that could not read a file is a look that did not happen, so
+/// `status` cannot call the plan blocked or clear.
+#[cfg(unix)]
+#[test]
+fn status_is_unverified_when_planning_cannot_read() {
+    let (_root, pkg) = plugin_repo("blocked-unread", &[], PLUGIN_VERSION_KEY);
+    std::os::unix::fs::symlink("gone.json", pkg.join(".claude-plugin/plugin.json")).expect("link");
+    let (code, stdout, stderr) = support::fixture::oakum_exit(&pkg, &["status", "--json"]);
+    assert_eq!(code, Some(2), "{stderr}");
+    assert!(
+        stderr.contains("symlink whose target does not exist"),
+        "{stderr}"
+    );
+    assert!(stdout.is_empty(), "{stdout}");
+}
+
 /// Supplied notes skip the template's link read, so a template that does not
 /// parse is met where it renders, as before collection: an empty plan never
 /// renders it, and a planned entry names it `changelog`.
@@ -4797,9 +4966,13 @@ fn status_shows_the_hand_set_version_version_refuses_on() {
     );
     assert!(refusal.contains(fix), "{refusal}");
     assert!(
-        text.contains("Blocked by a version set by hand") && text.contains(fix),
+        text.contains("Blocked; `oakum version` refuses this plan") && text.contains(fix),
         "{text}"
     );
+    let blocked = &state["blocked"][0];
+    assert_eq!(blocked["reason"], "hand_set", "{json}");
+    assert_eq!(blocked["package"]["name"], "demo", "{json}");
+    assert_eq!(blocked["detail"], fix, "{json}");
 }
 
 /// Tags `status` could not read leave the block unknown, so it does not show a

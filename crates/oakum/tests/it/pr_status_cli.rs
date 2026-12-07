@@ -867,7 +867,7 @@ fn the_comment_names_a_hand_set_version_the_plan_bumps() {
     let created = server.mock(|when, then| {
         when.method(POST)
             .path("/repos/oakoss/oakum/issues/4/comments")
-            .body_includes("Blocked by a version set by hand")
+            .body_includes("Blocked; `oakum version` refuses this plan")
             .body_includes("demo (cargo): never released, but the manifest is 0.1.1");
         then.status(201).json_body(json!({ "id": 12 }));
     });

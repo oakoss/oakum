@@ -14,6 +14,7 @@ use oakum::plan::{
     AggregatedBump, BumpLevel, ChangeSource, Ecosystem, Package, PackageId, Plan, PlannedChange,
     Workspace,
 };
+use oakum::state::BlockedReason;
 use oakum::template;
 use semver::Version;
 use serde::Serialize;
@@ -199,6 +200,10 @@ pub(super) fn utc_date(now: SystemTime) -> Result<String, Box<dyn std::error::Er
 /// # Errors
 ///
 /// Missing workspace package, template render failure, or a file oakum cannot splice.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the plan, the two renders entry_refusals also takes, and the refusals"
+)]
 pub(super) fn plan_changelog_writes(
     dir: &Dir,
     workspace: &Workspace,
@@ -206,14 +211,26 @@ pub(super) fn plan_changelog_writes(
     plan: &Plan,
     intent: &BTreeMap<PackageId, AggregatedBump>,
     input: &ChangelogPlan<'_>,
+    settled: Option<&ChangelogPlan<'_>>,
     refusals: &mut Refusals,
 ) -> Result<(Vec<PlannedWrite>, Vec<ReleaseNote>), PlanningFailure> {
     let mut sections_by_path: BTreeMap<PathBuf, Vec<(String, &Package, Owner, &Version)>> =
         BTreeMap::new();
     for change in plan.changes().values() {
-        let entry = plan_entry(workspace, config, plan, intent, change, input)
-            .map_err(|err| -> Box<dyn std::error::Error> { Box::new(err) });
-        if let Some((section, package, owner)) = refusals.keep(entry)? {
+        // The merge's provenance only lifts a refusal, never adds one, and the
+        // entry it renders still goes through the checks on its changelog.
+        let entry = match (
+            plan_entry(workspace, config, plan, intent, change, input),
+            settled,
+        ) {
+            (Err(err), Some(settled)) => {
+                plan_entry(workspace, config, plan, intent, change, settled).map_err(|_| err)
+            }
+            (entry, _) => entry,
+        };
+        let entry = entry.map_err(|err| -> Box<dyn std::error::Error> { Box::new(err) });
+        let about = (BlockedReason::Changelog, Some(change.id()));
+        if let Some((section, package, owner)) = refusals.keep(about, entry)? {
             sections_by_path
                 .entry(changelog_path(package))
                 .or_default()
@@ -224,9 +241,11 @@ pub(super) fn plan_changelog_writes(
     let mut writes = Vec::new();
     let mut notes = Vec::new();
     for (path, entries) in sections_by_path {
-        if let Some((write, read_back)) =
-            refusals.keep(plan_changelog_write(dir, workspace, input, path, &entries))?
-        {
+        let about = (BlockedReason::Changelog, None);
+        if let Some((write, read_back)) = refusals.keep(
+            about,
+            plan_changelog_write(dir, workspace, input, path, &entries),
+        )? {
             writes.push(write);
             notes.extend(read_back);
         }

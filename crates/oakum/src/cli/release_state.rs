@@ -9,7 +9,7 @@ use oakum::plan::{
     BumpFile, CascadeAs, ComposeError, DependencyUpdate, Explain, Origin, PackageId, Plan,
     Workspace,
 };
-use oakum::state::{Coverage, CoverageOutcome, ReleaseState, RenderTarget, Unlinked};
+use oakum::state::{Blocked, Coverage, CoverageOutcome, ReleaseState, RenderTarget, Unlinked};
 
 use super::config::{intent_names_unmanaged, LoadedConfig, PlanIntentSource};
 use super::coverage::{self, CoverageReading};
@@ -194,14 +194,41 @@ pub(super) fn release_state(
         },
         PlanIntentSource::CommitsOnly => NextStep::Commits,
     };
-    let PendingPlan { plan, dropped, .. } =
-        PendingPlan::compose(config, &workspace, files, updates, dropped)?;
+    let consume_ids = super::version::consumed_ids(config, &files)?;
+    let PendingPlan {
+        intent,
+        plan,
+        dropped,
+    } = PendingPlan::compose(config, &workspace, files, updates, dropped)?;
     let hand_set =
         preconditions::hand_set_versions(&git, &history, repo, config, &workspace, plan.changes())?
             .reported()?;
+    let mut blocked: Vec<Blocked> = hand_set.iter().map(Blocked::hand_set).collect();
+    if matches!(
+        target,
+        RenderTarget::Status | RenderTarget::Comment | RenderTarget::Summary
+    ) {
+        let base = match resolve_from_ref(&git, from).ok() {
+            Some(base) if !on_base_branch(&git, from)? => Some(base),
+            _ => None,
+        };
+        blocked.extend(super::version::blocked_by_planning(
+            &super::version::PlanningInput {
+                repo,
+                config,
+                workspace: &workspace,
+                git: &git,
+                intent: &intent,
+                plan: &plan,
+                consume_ids: &consume_ids,
+                merge_base: base.as_deref(),
+            },
+        )?);
+    }
     let state = dropped
         .report(ReleaseState::from_plan(&plan, coverage, target))
         .with_hand_set(hand_set)
+        .with_blocked(blocked)
         .with_retired(preconditions::retired_packages(
             &git, &history, config, &workspace,
         ));
@@ -218,6 +245,24 @@ pub(super) fn release_state(
         state
     };
     Ok((state, next))
+}
+
+/// There `version` runs on this tree, with no merge to supply provenance; CI's
+/// detached pull-request checkout is not on it.
+fn on_base_branch(git: &Git, from: Option<&str>) -> Result<bool, CliError> {
+    let Some(branch) = git.optional_text(Op::CurrentBranch)? else {
+        return Ok(false);
+    };
+    Ok(match from {
+        Some(base) => {
+            if base.strip_prefix("refs/heads/") == Some(branch.as_str()) {
+                return Ok(true);
+            }
+            let base = base.strip_prefix("refs/remotes/").unwrap_or(base);
+            base == branch || base.split_once('/').is_some_and(|(_, rest)| rest == branch)
+        }
+        None => matches!(branch.as_str(), "main" | "master"),
+    })
 }
 
 /// A `--from` git does not have is refused in `check`'s words before any

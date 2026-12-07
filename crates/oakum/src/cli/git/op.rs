@@ -376,6 +376,8 @@ pub(in crate::cli) enum Op<'a> {
     LocalTagCommit {
         tag: &'a str,
     },
+    /// The branch HEAD is on; nothing on a detached HEAD.
+    CurrentBranch,
     WorktreeStatus,
     /// The full message of one commit, a NUL, then the values of its
     /// `skip-checks` trailers as git parses them — one child answers both the
@@ -902,6 +904,15 @@ impl<'a> Op<'a> {
                 name: "rev-parse --verify refs/tags",
                 contact: None,
                 operand: named(tag),
+                input: None,
+            },
+            // `--quiet` makes a detached HEAD exit 1 with nothing written.
+            Self::CurrentBranch => OpShape {
+                argv: owned(&["symbolic-ref", "--quiet", "--short", "HEAD"]),
+                spec: Spec::ANSWERING_ACT,
+                name: "symbolic-ref HEAD",
+                contact: None,
+                operand: None,
                 input: None,
             },
             // A `core.fsmonitor` hook that cannot be executed makes git fall
@@ -1456,7 +1467,7 @@ mod tests {
     /// How many operations `Op` declares. The table below states one row for
     /// each, so a new variant cannot compile into the table without its axes,
     /// and `every_variant_is_listed_in_every` ties the count back to the enum.
-    const OPERATIONS: usize = 49;
+    const OPERATIONS: usize = 50;
 
     type Row = (
         Op<'static>,
@@ -1652,6 +1663,7 @@ mod tests {
                 None,
                 false,
             ),
+            (Op::CurrentBranch, Action, None, Always, None, false),
             (Op::WorktreeStatus, Action, None, Sometimes, None, false),
             (
                 Op::CommitMessage { commit: "HEAD" },
