@@ -323,10 +323,6 @@ pub(super) fn blocked_by_planning(
         lifted: Vec::new(),
         stopped: None,
     };
-    // Nothing pending: no file to plan, so nothing for the environment to fail.
-    if input.plan.changes().is_empty() {
-        return look;
-    }
     match planned_writes(input, notes_file) {
         Ok(planned) => look.lifted = planned.lifted,
         Err(PlanningFailure::Refused { refusals, lifted }) => {
@@ -546,9 +542,10 @@ fn plan_steps(
     let supplied_notes = load_supplied_notes(repo, notes_file)?;
     let consume = plan_consume(dir, consume_ids)?;
     let template_body = changelog_template(repo, config)?;
-    // A refusal only beside planned entries: supplied notes never parse the
-    // template here, and an empty plan stops in `changelog_links`.
-    let template_reads = if supplied_notes.is_none() && !plan.changes().is_empty() {
+    // An empty plan renders no entry, so it reads nothing for one; supplied
+    // notes never parse the template here.
+    let entries = !plan.changes().is_empty();
+    let template_reads = if supplied_notes.is_none() && entries {
         refusals.keep(
             (BlockedReason::Template, None),
             template_reads_links(template_body.as_deref()),
@@ -557,13 +554,13 @@ fn plan_steps(
         Some(())
     };
     let links = match template_reads {
-        Some(()) => changelog_links(
+        Some(()) if entries => changelog_links(
             git,
             template_body.as_deref(),
             supplied_notes.is_some(),
             consume_ids,
         )?,
-        None => None,
+        _ => None,
     };
     let settled = settled_links(git, links.as_ref(), merge_into, consume_ids)?;
     let new_versions = versions_from_plan(plan);

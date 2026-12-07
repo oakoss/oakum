@@ -594,14 +594,16 @@ fn a_template_is_not_rendered_without_a_pending_bump_file() {
     assert_eq!(out.status.code(), Some(0), "{stderr}");
     assert!(stderr.is_empty(), "{stderr}");
 
-    // `status` reads the same planning, so it is quiet too.
-    let out = oakum(&root)
-        .args(["status", "--json"])
-        .env("GITHUB_REPOSITORY", "not-a-slug")
-        .output()
-        .expect("status");
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(0), "{stderr}");
+    // `status` reads the same planning, and `version` has nothing to plan.
+    for args in [&["status", "--json"][..], &["version"][..]] {
+        let out = oakum(&root)
+            .args(args)
+            .env("GITHUB_REPOSITORY", "not-a-slug")
+            .output()
+            .expect("run");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "{args:?}: {stderr}");
+    }
 }
 
 /// A cascade carries no notes; only the real plan has one, so a template
