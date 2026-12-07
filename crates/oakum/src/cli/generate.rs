@@ -46,6 +46,9 @@ pub(super) fn run(args: &GenerateArgs) -> Result<(), CliError> {
 
     let workspace = discover_validated(&repo, &config)?;
     let git = Git::at_repository(&repo)?;
+    if let Some(from) = args.from.as_deref() {
+        super::release_state::require_ref(&git, from)?;
+    }
     let from = resolve_from_ref(&git, args.from.as_deref())?;
     // A package the config does not version is never released, so a bump file
     // naming it is one every later step refuses.

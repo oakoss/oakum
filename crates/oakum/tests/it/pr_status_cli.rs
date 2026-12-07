@@ -1063,24 +1063,28 @@ fn a_from_in_any_form_git_resolves_still_plans() {
     }
 }
 
-/// A `rev-parse` that fails rather than saying no is not read as a missing
-/// ref, nor as one that exists: `--all` reaches it as an option, and git
-/// prints every ref and exits 1.
+/// An option or a range names no single commit to diff from, so it is
+/// refused as a ref git has not got rather than with git's own output.
 #[test]
-fn a_from_git_cannot_answer_for_is_its_failure_not_a_refusal() {
-    let root = planned_repo("from-git-fails");
-    let output = bin(&root)
-        .args(["ci", "pr-status", "--from=--all"])
-        .env_remove("GITHUB_TOKEN")
-        .env_remove("GH_TOKEN")
-        .env("GITHUB_REPOSITORY", "oakoss/oakum")
-        .env("GITHUB_EVENT_PATH", event_path(&root, 4))
-        .output()
-        .expect("oakum ci pr-status");
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(output.status.code(), Some(1), "{stderr}");
-    assert!(stderr.contains("rev-parse --verify"), "{stderr}");
-    assert!(!stderr.contains("no base ref to diff from"), "{stderr}");
+fn a_from_that_is_an_option_or_a_range_is_no_ref() {
+    let root = planned_repo("from-not-a-ref");
+    for from in ["--all", "HEAD..HEAD", "HEAD...HEAD"] {
+        let output = bin(&root)
+            .args(["ci", "pr-status", &format!("--from={from}")])
+            .env_remove("GITHUB_TOKEN")
+            .env_remove("GH_TOKEN")
+            .env("GITHUB_REPOSITORY", "oakoss/oakum")
+            .env("GITHUB_EVENT_PATH", event_path(&root, 4))
+            .output()
+            .expect("oakum ci pr-status");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{from}: {stderr}");
+        assert!(
+            stderr.contains(&format!("no base ref to diff from (git has no `{from}`)")),
+            "{from}: {stderr}"
+        );
+        assert!(!stderr.contains("rev-parse"), "{from}: {stderr}");
+    }
 }
 
 #[test]

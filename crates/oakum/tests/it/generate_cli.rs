@@ -152,6 +152,31 @@ fn a_root_commit_adding_the_cargo_files_reads_them_as_new() {
     assert!(stdout.contains("demo: minor"), "{stdout}");
 }
 
+/// A `--from` git has not got, or that is an option or a range, is refused as
+/// no base ref rather than pasted into a range git then rejects.
+#[test]
+fn a_from_that_names_no_commit_is_no_base_ref() {
+    let root = temp_git_repo("from-no-ref");
+    cargo_package(&root, "demo", "0.1.0");
+    git(&root, &["add", "."]);
+    git(&root, &["commit", "-m", "chore: initial"]);
+    git(&root, &["commit", "--allow-empty", "-m", "fix(demo): bug"]);
+
+    for from in ["no-such-ref", "--all", "HEAD~1..HEAD"] {
+        let output = oakum(&root)
+            .args(["generate", &format!("--from={from}"), "--dry-run"])
+            .output()
+            .expect("run");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{from}: {stderr}");
+        assert!(
+            stderr.contains(&format!("no base ref to diff from (git has no `{from}`)")),
+            "{from}: {stderr}"
+        );
+        assert!(!stderr.contains("git log"), "{from}: {stderr}");
+    }
+}
+
 #[test]
 fn dry_run_writes_nothing() {
     let root = temp_git_repo("dry");

@@ -51,6 +51,12 @@ impl Reply {
         self.code == Some(1) && self.stdout.is_empty() && self.stderr.is_empty()
     }
 
+    /// Exit 1 with stderr silent, whatever stdout holds: the no of an
+    /// operation whose spec says stdout cannot decide it.
+    pub(super) fn declined_quietly(&self) -> bool {
+        self.code == Some(1) && self.stderr.is_empty()
+    }
+
     /// Git's own words, when it wrote any. A child that failed after explaining
     /// itself on stdout counts: reading stderr alone rendered that as `exit 128
     /// with no diagnostic`, which tells a reader git said nothing and sends
