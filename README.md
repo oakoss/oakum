@@ -22,7 +22,7 @@ Three install channels, one release build behind all of them, so the versions ca
 
 - `cargo install oakum` — builds from crates.io
 - `brew install oakoss/tap/oakum`
-- `pnpm add -D @oakoss/oakum@<version>` — the exact version is the install pin oakum enforces. The binary comes in a per-platform package such as `@oakoss/oakum-linux-x64`, an optional dependency of `@oakoss/oakum`, so the install runs no script and needs only the npm registry ([ADR-0041](docs/decisions/0041-ship-npm-binaries-in-platform-packages.md)). npm packages exist for macOS (arm64, x64), Linux x64 (any libc), Linux arm64 (glibc), and Windows (x64, and arm64 through emulation)
+- `pnpm add -D @oakoss/oakum@<version>` — the exact version is the install pin oakum enforces. The binary comes in a per-platform package such as `@oakoss/oakum-linux-x64`, an optional dependency of `@oakoss/oakum`, so the install runs no script and needs only the npm registry ([ADR-0041](docs/decisions/0041-ship-npm-binaries-in-platform-packages.md)). npm packages exist for macOS (arm64, x64), Linux (x64, arm64; any libc), and Windows (x64, arm64)
 
 Each GitHub release also carries the archives themselves, for `cargo binstall oakum`, mise's `github:oakoss/oakum` backend, or taiki-e/install-action. None of these works offline. The npm channel works through an npm registry mirror; Homebrew fetches from the GitHub release, and `cargo install oakum` works through a crates.io mirror.
 

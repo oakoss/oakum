@@ -57,6 +57,8 @@ The steps, in order:
 
 **Done 2026-12-06 (`okm-orpr.6`, 0.17.0):** cargo-dist is removed after 0.16.0, the first release built by the owned archive build and formula, passed every check in [Publishing after the tag](../guide/publishing.md). `dist-workspace.toml`, its Renovate managers and Cargo's `dist` profile are gone. The tag check in `plan` replaces `dist plan`; `scripts/release-source.sh` writes `source.tar.gz` (`git archive` under `oakum-<version>/`) and `sha256.sum`, both matching what dist published for v0.16.0 file for file; `host` uploads with `gh` and leaves the body `oakum release` wrote, without dist's install notes. The installers and `dist-manifest.json` are no longer published, and `release.yml`'s matrix is the one list of release targets.
 
+**ARM64 2026-12-07 (`okm-orpr.7`):** the matrix adds `aarch64-unknown-linux-musl` on `ubuntu-22.04-arm` and `aarch64-pc-windows-msvc` on `windows-11-arm`, and the asset contract pins their archives. [ADR-0041](0041-ship-npm-binaries-in-platform-packages.md)'s amendment says which npm packages carry them.
+
 ### The asset contract
 
 The release assets stay the ones v0.15.0 published, pinned by a test that lists the assets and unpacks each archive:
