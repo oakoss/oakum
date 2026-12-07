@@ -16,7 +16,7 @@ See [ADR-0002](../decisions/0002-single-crate-until-io.md).
 
 ## CLI modules
 
-- **Pending plan** (`PendingPlan`, `src/cli/release_state.rs`): the pending intent aggregated and composed. `status`, `version`, and `check`'s changelogs look and `--explain` all compose through it; `check` holds one per run.
+- **Pending plan** (`PendingPlan`, `src/cli/release_state.rs`): the pending intent aggregated and composed. `status`, `version`, and `check`'s version look and `--explain` all compose through it; `check` holds one per run.
 - **Tag history** (`TagHistory`, `src/cli/tags.rs`): the reachable tags and the retirement pass over them, each read on first use. A run builds one beside its workspace (`check`'s `Loaded`, `status` and `version`'s `Discovered`) and every tag reader shares it, so a run lists tags once.
 - **Coverage reading** (`CoverageReading`, `src/cli/coverage.rs`): the branch's own intent, its bump files and releaseless commits, and the `generate` hint, read against one base. `check`'s coverage look and `status` both build theirs here and differ only in the answer they ask of it.
 - **Run context** (`RunContext`, `src/cli/run_context.rs`): the GitHub Actions run `ci` is inside, its variables read once and its event payload parsed once with a failed read kept. Built from the environment in `ci`, or from values in tests.
