@@ -1216,7 +1216,7 @@ impl Git {
         if reply.succeeded() {
             return Ok(true);
         }
-        if reply.said_no() {
+        if reply.said_no() || (shape.spec.verify() && reply.declined_quietly()) {
             return Ok(false);
         }
         Err(self.failed(&shape, &reply))
@@ -2046,6 +2046,30 @@ mod tests {
         );
     }
 
+    /// `rev-parse --verify --quiet` lists what a range resolves to before its
+    /// exit 1, so for that query a silent stderr alone is the no; a diagnosed
+    /// exit 1 still did not look.
+    #[test]
+    fn a_ref_lookup_that_lists_a_range_says_no() {
+        let range = Reply::exactly(Some(1), b"2b0e143f\n^cc048b18\n", b"");
+        assert!(!Git::answering([("rev-parse --verify", range)])
+            .predicate(Op::RefExists {
+                reference: "HEAD~1..HEAD",
+            })
+            .expect("a range is no ref"));
+
+        let diagnosed = Git::answering([(
+            "rev-parse --verify",
+            Reply::failed(1, "fatal: not a git repository"),
+        )])
+        .predicate(Op::RefExists { reference: "HEAD" })
+        .expect_err("a diagnosed exit must not read as absence");
+        assert!(
+            diagnosed.to_string().contains("not a git repository"),
+            "{diagnosed}"
+        );
+    }
+
     /// A cached failure is handed to later callers unchanged, and the class is
     /// decided where it is needed rather than carried: an operation that wanted
     /// the transport reports `unverified`, one that did not says it plainly.
@@ -2171,10 +2195,10 @@ mod tests {
         );
     }
 
-    /// And matching stops at token boundaries. `RefExists` asks for
-    /// `refs/tags/v1.0.0`; `LocalTagCommit` asks for the same string with
-    /// `^{}` appended, so a character-wise prefix would let a script for one
-    /// answer the other's child — the substitution this fake exists to expose.
+    /// And matching stops at token boundaries. `LocalTagCommit` asks for
+    /// `refs/tags/v1.0.0^{}`, so a character-wise prefix would let a script
+    /// for the bare ref answer its child — the substitution this fake exists
+    /// to expose.
     #[test]
     #[should_panic(expected = "nothing scripted answers")]
     fn a_command_that_only_shares_a_character_prefix_does_not_answer() {

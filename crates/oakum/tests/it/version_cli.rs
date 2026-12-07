@@ -4226,7 +4226,7 @@ fn a_tag_read_that_dies_leaves_a_fresh_package_unverified() {
 
     for dies_on in [
         "*for-each-ref*--merged*",
-        "\"rev-parse --verify --quiet HEAD\"",
+        "\"rev-parse --verify --quiet --end-of-options HEAD\"",
     ] {
         let root = untagged_repo("tag-read-dies", "0.1.0", None);
         support::fixture::git(&root, &["tag", "v0.2.0", "HEAD"]);

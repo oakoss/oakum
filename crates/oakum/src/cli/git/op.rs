@@ -125,6 +125,10 @@ pub(super) struct Spec {
     /// the read rather than fetch it into `.git`. Older git ignores the
     /// variable and fetches.
     offline: bool,
+    /// `rev-parse --verify --quiet` says no with exit 1 and stderr silent,
+    /// but for a range it first lists what the range resolves to (measured,
+    /// git 2.56), so its stdout cannot tell a no from a failure.
+    verify: bool,
 }
 
 impl Spec {
@@ -144,12 +148,17 @@ impl Spec {
         self.offline
     }
 
+    pub(super) fn verify(&self) -> bool {
+        self.verify
+    }
+
     const LOOK: Self = Self {
         outcome: Outcome::Verification,
         answer: Answer::Sometimes,
         whole: None,
         lossy: false,
         offline: false,
+        verify: false,
     };
     const OFFLINE_LOOK: Self = Self {
         offline: true,
@@ -184,10 +193,15 @@ impl Spec {
         whole: None,
         lossy: false,
         offline: false,
+        verify: false,
     };
     const ANSWERING_ACT: Self = Self {
         answer: Answer::Always,
         ..Self::ACT
+    };
+    const VERIFY_ACT: Self = Self {
+        verify: true,
+        ..Self::ANSWERING_ACT
     };
     const LOSSY_ACT: Self = Self {
         lossy: true,
@@ -923,10 +937,11 @@ impl<'a> Op<'a> {
                 input: None,
             },
             // Without `--quiet`, an absent ref exits 128 with a diagnostic —
-            // the same shape as an unreadable repository.
+            // the same shape as an unreadable repository. A reference that
+            // starts with `-` is an operand, not an option.
             Self::RefExists { reference } => OpShape {
-                argv: owned(&["rev-parse", "--verify", "--quiet", reference]),
-                spec: Spec::ANSWERING_ACT,
+                argv: owned(&["rev-parse", "--verify", "--quiet", "--end-of-options", reference]),
+                spec: Spec::VERIFY_ACT,
                 name: "rev-parse --verify",
                 contact: None,
                 operand: named(reference),
@@ -1826,6 +1841,8 @@ mod tests {
             assert_eq!(shape.spec.answer(), answer, "{op:?} answer");
             assert_eq!(shape.spec.whole(), whole, "{op:?} whole");
             assert_eq!(shape.spec.lossy(), lossy, "{op:?} lossy");
+            let verify = matches!(op, Op::RefExists { .. });
+            assert_eq!(shape.spec.verify(), verify, "{op:?} verify");
         }
     }
 

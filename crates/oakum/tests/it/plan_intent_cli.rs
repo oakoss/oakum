@@ -819,7 +819,9 @@ fn the_default_base_is_resolved_once() {
         let count = |exact: &str| argv.lines().filter(|line| *line == exact).count();
         assert_eq!(count("merge-base main HEAD"), 1, "{command}:\n{argv}");
         assert_eq!(
-            count(&format!("rev-parse --verify --quiet {base}")),
+            count(&format!(
+                "rev-parse --verify --quiet --end-of-options {base}"
+            )),
             0,
             "{command}:\n{argv}"
         );

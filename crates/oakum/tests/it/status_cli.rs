@@ -461,21 +461,25 @@ fn a_from_naming_no_ref_is_refused_in_every_config() {
     }
 }
 
-/// A `rev-parse` that fails rather than saying no is not read as a missing
-/// ref, nor as one that exists: `--all` reaches it as an option, and git
-/// prints every ref and exits 1.
+/// An option or a range names no single commit to diff from, so it is
+/// refused as a ref git has not got rather than with git's own output.
 #[test]
-fn a_from_git_cannot_answer_for_is_its_failure_not_a_refusal() {
-    let root = next_step_repo("from-git-fails", "conventional-commits = false\n");
-    let output = oakum(&root)
-        .args(["status", "--from=--all"])
-        .output()
-        .expect("run");
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(output.status.code(), Some(1), "{stderr}");
-    assert!(stderr.contains("rev-parse --verify"), "{stderr}");
-    assert!(!stderr.contains("no base ref to diff from"), "{stderr}");
-    assert!(output.stdout.is_empty(), "{stderr}");
+fn a_from_that_is_an_option_or_a_range_is_no_ref() {
+    let root = next_step_repo("from-not-a-ref", "conventional-commits = false\n");
+    for from in ["--all", "HEAD~1..HEAD", "HEAD~1...HEAD"] {
+        let output = oakum(&root)
+            .args(["status", &format!("--from={from}")])
+            .output()
+            .expect("run");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{from}: {stderr}");
+        assert!(
+            stderr.contains(&format!("no base ref to diff from (git has no `{from}`)")),
+            "{from}: {stderr}"
+        );
+        assert!(!stderr.contains("rev-parse"), "{from}: {stderr}");
+        assert!(output.stdout.is_empty(), "{from}: {stderr}");
+    }
 }
 
 const ADD_HINT: &str = "No bump file is pending in `.changeset`. `oakum add` writes one";

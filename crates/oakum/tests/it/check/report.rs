@@ -174,6 +174,22 @@ fn an_unresolvable_explicit_from_is_not_announced_as_a_base() {
     assert_eq!(code, Some(2), "{stderr}");
     assert!(stderr.contains("unverified: git has no"), "{stderr}");
 
+    // An option or a range names no single commit, and is said so rather
+    // than quoted in git's own output.
+    for from in ["--all", "HEAD..HEAD"] {
+        let (code, stdout, stderr) = oakum_exit(&root, &["check", &format!("--from={from}")]);
+        assert_eq!(code, Some(2), "{from}: {stderr}");
+        assert!(
+            stdout.contains("no base ref to diff from"),
+            "{from}: {stdout}"
+        );
+        assert!(
+            stderr.contains(&format!("git has no `{from}`")),
+            "{from}: {stderr}"
+        );
+        assert!(!stderr.contains("rev-parse"), "{from}: {stderr}");
+    }
+
     // `rev-parse --verify` echoes a full sha it does not have.
     let absent = "0123456789abcdef0123456789abcdef01234567";
     let (code, stdout, stderr) = oakum_exit(&root, &["check", "--from", absent]);

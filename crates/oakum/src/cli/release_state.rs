@@ -222,7 +222,7 @@ pub(super) fn release_state(
 
 /// A `--from` git does not have is refused in `check`'s words before any
 /// look reads it, whatever the config reads intent from.
-fn require_ref(git: &Git, from: &str) -> Result<(), CliError> {
+pub(super) fn require_ref(git: &Git, from: &str) -> Result<(), CliError> {
     if names_a_ref(git, from)? {
         return Ok(());
     }
