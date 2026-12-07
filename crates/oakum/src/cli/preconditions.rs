@@ -1062,10 +1062,16 @@ fn evaluate_version(context: &LookContext<'_>) -> LookReport {
             .collect(),
     );
     match look.stopped {
-        // The changelogs look already names a changelog `version` cannot
-        // append to, and the run is unverified on it.
+        // The changelogs look already names every changelog `version` cannot
+        // append to, and the run is unverified on it; a read it gave up on
+        // names only that one.
         Some((Some(BlockedReason::Changelog), _))
-            if foreign_changelogs(context.repo, context.loaded).is_some() => {}
+            if changelog::foreign_changelogs(
+                context.repo.dir(),
+                &context.loaded.workspace,
+                |package| context.loaded.config.version_managed(package),
+            )
+            .is_ok_and(|reports| !reports.is_empty()) => {}
         Some((_, stop)) => report.refusals.push(Refusal::bare(stop)),
         None => {}
     }

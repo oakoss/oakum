@@ -95,6 +95,47 @@ fn a_stop_keeps_the_refusals_found_before_it() {
     assert!(stderr.contains(refusal), "{stderr}");
 }
 
+/// The changelogs look gives up at `aaa`'s unreadable changelog, so only
+/// the version look names `bbb`'s.
+#[cfg(unix)]
+#[test]
+fn a_changelog_stop_the_changelogs_look_never_reached_is_named() {
+    let root = temp_git_repo("changelog-stop-unreached");
+    fs::write(
+        root.join("Cargo.toml"),
+        "[workspace]\nresolver = \"2\"\nmembers = [\"aaa\", \"bbb\"]\n",
+    )
+    .expect("workspace");
+    for name in ["aaa", "bbb"] {
+        fs::create_dir_all(root.join(name).join("src")).expect("src");
+        fs::write(
+            root.join(name).join("Cargo.toml"),
+            format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
+        )
+        .expect("member");
+        fs::write(root.join(name).join("src/lib.rs"), "").expect("lib.rs");
+    }
+    fs::create_dir_all(root.join("aaa/CHANGELOG.md")).expect("changelog dir");
+    fs::write(root.join("aaa/CHANGELOG.md/keep"), "").expect("keep");
+    std::os::unix::fs::symlink("gone.md", root.join("bbb/CHANGELOG.md")).expect("link");
+    write_pinned_config(&root, BINARY_VERSION, "");
+    fs::write(
+        root.join(".changeset/fix.md"),
+        "---\nbbb: patch\n---\nfix\n",
+    )
+    .expect("bump");
+    commit(&root, "init");
+    git(&root, &["tag", "aaa@0.1.0"]);
+    git(&root, &["tag", "bbb@0.1.0"]);
+
+    let (code, _, stderr) = oakum_exit(&root, &["check"]);
+    assert_eq!(code, Some(2), "{stderr}");
+    assert!(
+        stderr.contains("bbb/CHANGELOG.md is a symlink whose target does not exist"),
+        "{stderr}"
+    );
+}
+
 /// Two packages sharing one changelog get one report for it, not two.
 #[cfg(unix)]
 #[test]

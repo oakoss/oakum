@@ -398,7 +398,16 @@ impl PlanningFailure {
     /// `version`'s error: a lone refusal reads as it always did.
     fn into_error(self) -> Box<dyn std::error::Error> {
         match self {
-            Self::Stopped(stop) => stop.err,
+            Self::Stopped(stop) if stop.kept.is_empty() => stop.err,
+            Self::Stopped(stop) => {
+                let stopped = CliError::from_boxed(stop.err);
+                let before: Vec<String> =
+                    stop.kept.iter().map(|kept| kept.err.to_string()).collect();
+                Box::new(stopped.recast(format!(
+                    "{stopped}; before it, `oakum version` would refuse:\n  {}",
+                    before.join("\n  ")
+                )))
+            }
             Self::Refused { mut refusals, .. } if refusals.len() == 1 => refusals.remove(0).err,
             Self::Refused { refusals, .. } => {
                 let lines: Vec<String> = refusals.iter().map(|kept| kept.err.to_string()).collect();

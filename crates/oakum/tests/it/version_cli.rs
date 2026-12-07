@@ -3347,6 +3347,12 @@ fn status_is_unverified_when_planning_cannot_read() {
         stderr.contains("; before it, `oakum version` would refuse:\n  "),
         "{stderr}"
     );
+    let (code, _, stderr) = support::fixture::oakum_exit(&pkg, &["version"]);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(
+        stderr.contains("; before it, `oakum version` would refuse:\n  "),
+        "{stderr}"
+    );
 }
 
 /// Supplied notes skip the template's link read, so a template that does not
