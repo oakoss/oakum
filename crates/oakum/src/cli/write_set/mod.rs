@@ -102,7 +102,7 @@ impl WriteSet {
         if let Some(write) = self.entries.get(path) {
             return Ok((write.original().to_owned(), write.next().to_owned()));
         }
-        let text = read_text(dir, path)?.ok_or_else(|| {
+        let text = read_planned(dir, path)?.ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::NotFound,
                 format!("{} is missing", repo_path_display(path)),
@@ -146,7 +146,7 @@ pub(super) fn read_text(
     path: &Path,
 ) -> Result<Option<String>, Box<dyn std::error::Error>> {
     let shown = repo_path_display(path);
-    read_regular(dir, path).map_err(|failure| -> Box<dyn std::error::Error> {
+    let text = read_regular(dir, path).map_err(|failure| -> Box<dyn std::error::Error> {
         let err = match failure {
             ReadFailure::Open(err) => {
                 let message = outside_repository_message(dir, path, &err)
@@ -165,7 +165,25 @@ pub(super) fn read_text(
             }
         };
         err.into()
-    })
+    })?;
+    Ok(text)
+}
+
+/// [`read_text`] for a file `version` would write: there, a link to nowhere
+/// is a read that failed, not an absent file to create.
+pub(super) fn read_planned(
+    dir: &Dir,
+    path: &Path,
+) -> Result<Option<String>, Box<dyn std::error::Error>> {
+    let text = read_text(dir, path)?;
+    if text.is_none() && dir.symlink_metadata(path).is_ok() {
+        return Err(io::Error::other(format!(
+            "{} is a symlink whose target does not exist",
+            repo_path_display(path)
+        ))
+        .into());
+    }
+    Ok(text)
 }
 
 /// The files a run consumes. They share one directory, which also holds the

@@ -3117,6 +3117,210 @@ key = "plugins.{name=review-cycle}.version"
     );
 }
 
+/// A plugin package at 0.14.0 with `files` written and `config` as its
+/// `_config.toml`, a minor bump pending.
+fn plugin_repo(label: &str, files: &[(&str, &str)], config: &str) -> (Fixture, std::path::PathBuf) {
+    let root = temp_repo(label);
+    let pkg = root.join("plugins/review-cycle");
+    released_at_0_14_0(&pkg);
+    fs::create_dir_all(pkg.join(".claude-plugin")).expect("plugin dir");
+    fs::write(
+        pkg.join("package.json"),
+        "{\n  \"name\": \"review-cycle\",\n  \"version\": \"0.14.0\"\n}\n",
+    )
+    .expect("package.json");
+    for (path, body) in files {
+        fs::write(root.join(path), body).expect("file");
+    }
+    fs::write(root.join(".changeset/_config.toml"), config).expect("config");
+    write_changeset(&root, "review-cycle", "minor");
+    (root, pkg)
+}
+
+const PLUGIN_VERSION_KEY: &str = "[[packages.review-cycle.extra-files]]\npath = \".claude-plugin/plugin.json\"\nformat = \"json\"\nkey = \"version\"\n";
+
+/// A template that does not parse joins the other refusals rather than
+/// hiding them.
+#[test]
+fn a_template_syntax_error_is_named_beside_other_refusals() {
+    let (_root, pkg) = plugin_repo(
+        "refused-template-and-extra",
+        &[(
+            "plugins/review-cycle/.claude-plugin/plugin.json",
+            "{\n  \"name\": \"x\"\n}\n",
+        )],
+        &format!("template = \"## {{{{\"\n{PLUGIN_VERSION_KEY}"),
+    );
+    let output = oakum(&pkg).arg("version").output().expect("run");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("2 problems to fix"), "{stderr}");
+    assert!(stderr.contains("plugin.json"), "{stderr}");
+}
+
+/// Supplied notes skip the template's link read, so a template that does not
+/// parse is met where it renders, as before collection: an empty plan never
+/// renders it, and a planned entry names it `changelog`.
+#[test]
+fn supplied_notes_meet_a_broken_template_where_they_did() {
+    let root = temp_repo("notes-broken-template");
+    cargo_package(&root, "demo", "0.1.0");
+    write_config(&root, "template = \"## {{\"\n");
+    fs::write(root.join("NOTES.md"), "Notes.\n").expect("notes");
+    fs::write(
+        root.join(".changeset/none.md"),
+        "---\ndemo: none\n---\n\nnothing\n",
+    )
+    .expect("none bump file");
+    let (code, _, stderr) =
+        support::fixture::oakum_exit(&root, &["version", "--notes-file", "NOTES.md"]);
+    assert_eq!(code, Some(0), "an empty plan renders no template: {stderr}");
+
+    write_patch_changeset(&root, "demo");
+    let (code, _, stderr) =
+        support::fixture::oakum_exit(&root, &["version", "--notes-file", "NOTES.md"]);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(stderr.contains("changelog"), "{stderr}");
+    assert!(!stderr.contains("probe"), "{stderr}");
+}
+
+/// Two keys in one missing file are one problem: restoring the file fixes both.
+#[test]
+fn one_missing_extra_file_is_one_refusal() {
+    let (_root, pkg) = plugin_repo(
+        "refused-one-missing-file",
+        &[],
+        &format!(
+            "{PLUGIN_VERSION_KEY}\n{}",
+            PLUGIN_VERSION_KEY.replace("\"version\"", "\"meta.version\"")
+        ),
+    );
+    let output = oakum(&pkg).arg("version").output().expect("run");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(!stderr.contains("problems to fix"), "{stderr}");
+    assert_eq!(
+        stderr.matches("plugin.json is missing").count(),
+        1,
+        "{stderr}"
+    );
+}
+
+/// A link to nowhere where an extra file should be is a read that failed,
+/// not a file to report missing.
+#[cfg(unix)]
+#[test]
+fn a_dangling_extra_file_link_is_not_missing() {
+    let (_root, pkg) = plugin_repo("refused-dangling-extra", &[], PLUGIN_VERSION_KEY);
+    std::os::unix::fs::symlink("gone.json", pkg.join(".claude-plugin/plugin.json")).expect("link");
+    let output = oakum(&pkg).arg("version").output().expect("run");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("plugin.json is a symlink whose target does not exist"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("is missing"), "{stderr}");
+}
+
+/// Each package's changelog entry is refused in the same run.
+#[test]
+fn every_refused_changelog_entry_is_named() {
+    let root = untagged_workspace(
+        "refused-two-entries",
+        &[("alpha", "0.1.0", "", None), ("beta", "0.1.0", "", None)],
+    );
+    write_config(
+        &root,
+        "template = \"## {{ version }}\\n\\n<!-- {{ notes[0] }}\\n\"\n",
+    );
+    bump(&root, "both.md", &["alpha", "beta"]);
+    let (code, _, stderr) = support::fixture::oakum_exit(&root, &["version"]);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(stderr.contains("2 problems to fix"), "{stderr}");
+    assert!(stderr.contains("alpha"), "{stderr}");
+    assert!(stderr.contains("beta"), "{stderr}");
+}
+
+/// One version every inheritor shares is one conflict, however many
+/// inheritors the plan bumps.
+#[test]
+fn an_inherited_version_conflict_is_one_refusal() {
+    let root = untagged_workspace(
+        "refused-inherit-conflict",
+        &[("alpha", "0.1.0", "", None), ("beta", "0.1.0", "", None)],
+    );
+    fs::write(
+        root.join("Cargo.toml"),
+        "[workspace]\nresolver = \"2\"\nmembers = [\"alpha\", \"beta\"]\n\n[workspace.package]\nversion = \"0.1.0\"\n",
+    )
+    .expect("workspace");
+    for name in ["alpha", "beta"] {
+        fs::write(
+            root.join(name).join("Cargo.toml"),
+            format!("[package]\nname = \"{name}\"\nversion.workspace = true\nedition = \"2021\"\n"),
+        )
+        .expect("member");
+    }
+    support::fixture::commit(&root, "inherit");
+    fs::write(
+        root.join(".changeset/mixed.md"),
+        "---\nalpha: patch\nbeta: minor\n---\n\nmixed\n",
+    )
+    .expect("bump file");
+    let (code, _, stderr) = support::fixture::oakum_exit(&root, &["version"]);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(!stderr.contains("problems to fix"), "{stderr}");
+    assert!(stderr.contains("another inheritor needs"), "{stderr}");
+}
+
+/// Every refusal is named in one run, so fixing one does not reveal the next.
+#[test]
+fn version_names_every_refused_extra_file_at_once() {
+    let root = temp_repo("extra-files-two-refused");
+    let pkg = root.join("plugins/review-cycle");
+    released_at_0_14_0(&pkg);
+    fs::create_dir_all(pkg.join(".claude-plugin")).expect("plugin dir");
+    let manifest = "{\n  \"name\": \"review-cycle\",\n  \"version\": \"0.14.0\"\n}\n";
+    fs::write(pkg.join("package.json"), manifest).expect("package.json");
+    fs::write(
+        pkg.join(".claude-plugin/plugin.json"),
+        "{\n  \"name\": \"x\"\n}\n",
+    )
+    .expect("plugin.json");
+    fs::write(root.join("marketplace.json"), "{\n  \"plugins\": []\n}\n")
+        .expect("marketplace.json");
+    fs::create_dir_all(root.join(".changeset")).expect("changeset");
+    fs::write(
+        root.join(".changeset/_config.toml"),
+        r#"
+[[packages.review-cycle.extra-files]]
+path = ".claude-plugin/plugin.json"
+format = "json"
+key = "version"
+
+[[packages.review-cycle.extra-files]]
+path = "/marketplace.json"
+format = "json"
+key = "plugins.{name=review-cycle}.version"
+"#,
+    )
+    .expect("config");
+    write_changeset(&root, "review-cycle", "minor");
+
+    let output = oakum(&pkg).arg("version").output().expect("run");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("2 problems to fix"), "{stderr}");
+    assert!(stderr.contains("plugin.json"), "{stderr}");
+    assert!(stderr.contains("marketplace.json"), "{stderr}");
+    assert_eq!(
+        fs::read_to_string(pkg.join("package.json")).unwrap(),
+        manifest,
+        "a refused plan writes nothing"
+    );
+}
+
 #[test]
 fn version_extra_files_error_when_marketplace_name_ambiguous() {
     let root = temp_repo("extra-files-ambiguous");
