@@ -39,7 +39,7 @@ use super::release_state::{Discovered, PendingPlan};
 use super::repository;
 use super::template::{load_contained_file, load_template_body};
 use super::write_set::{
-    commit_write_set, read_text, Consume, PlannedWrite, WriteSet, WriteSetFailure,
+    commit_write_set, read_planned, read_text, Consume, PlannedWrite, WriteSet, WriteSetFailure,
 };
 use super::CliError;
 
@@ -235,7 +235,8 @@ pub(super) fn plan_writes(
             consume_ids: &consume_ids,
         },
         args.notes_file.as_deref(),
-    )?;
+    )
+    .map_err(PlanningFailure::into_error)?;
     Ok(VersionWritePlan {
         writes,
         consume,
@@ -272,11 +273,98 @@ pub(super) struct PlannedWrites {
     pub(super) release_notes: Vec<ReleaseNote>,
 }
 
-/// `version`'s planning, writing nothing.
+/// Why planning produced no writes.
+#[derive(Debug)]
+pub(super) enum PlanningFailure {
+    /// Content `version` refuses, every one the steps found, in step order.
+    Refused(Vec<Box<dyn std::error::Error>>),
+    /// A read that failed or a look that could not happen, which ends planning.
+    Stopped(Box<dyn std::error::Error>),
+}
+
+impl From<Box<dyn std::error::Error>> for PlanningFailure {
+    fn from(err: Box<dyn std::error::Error>) -> Self {
+        Self::Stopped(err)
+    }
+}
+
+impl From<CliError> for PlanningFailure {
+    fn from(err: CliError) -> Self {
+        Self::Stopped(Box::new(err))
+    }
+}
+
+impl PlanningFailure {
+    /// `version`'s error: a lone refusal reads as it always did.
+    fn into_error(self) -> Box<dyn std::error::Error> {
+        match self {
+            Self::Stopped(err) => err,
+            Self::Refused(mut refusals) if refusals.len() == 1 => refusals.remove(0),
+            Self::Refused(refusals) => {
+                let lines: Vec<String> = refusals.iter().map(ToString::to_string).collect();
+                format!(
+                    "the plan has {} problems to fix before it can be versioned:\n  {}",
+                    lines.len(),
+                    lines.join("\n  ")
+                )
+                .into()
+            }
+        }
+    }
+}
+
+/// The refusals planning found without stopping.
+#[derive(Default)]
+pub(super) struct Refusals(Vec<Box<dyn std::error::Error>>);
+
+impl Refusals {
+    /// A read that failed, or a look that could not happen, stops planning; a
+    /// file found absent was looked for. A repeated refusal is one cause.
+    pub(super) fn keep<T>(
+        &mut self,
+        result: Result<T, Box<dyn std::error::Error>>,
+    ) -> Result<Option<T>, PlanningFailure> {
+        match result {
+            Ok(value) => Ok(Some(value)),
+            Err(err) => {
+                let stops = match err.downcast_ref::<io::Error>() {
+                    Some(io) => io.kind() != io::ErrorKind::NotFound,
+                    None => err
+                        .downcast_ref::<CliError>()
+                        .is_some_and(|cli| cli.exit_code() == 2),
+                };
+                if stops {
+                    return Err(PlanningFailure::Stopped(err));
+                }
+                let said = err.to_string();
+                if !self.0.iter().any(|kept| kept.to_string() == said) {
+                    self.0.push(err);
+                }
+                Ok(None)
+            }
+        }
+    }
+}
+
+/// Prefixes an error, keeping what [`Refusals::keep`] reads: an I/O error's
+/// kind and an oakum error's outcome.
+fn in_context(err: Box<dyn std::error::Error>, context: &str) -> Box<dyn std::error::Error> {
+    let err = match err.downcast::<io::Error>() {
+        Ok(io) => return Box::new(io::Error::new(io.kind(), format!("{context}: {io}"))),
+        Err(err) => err,
+    };
+    match err.downcast::<CliError>() {
+        Ok(cli) => Box::new(cli.recast(format!("{context}: {cli}"))),
+        Err(err) => format!("{context}: {err}").into(),
+    }
+}
+
+/// `version`'s planning, writing nothing. Every refusal the steps find is
+/// collected rather than ending planning at the first.
 pub(super) fn planned_writes(
     input: &PlanningInput<'_>,
     notes_file: Option<&Path>,
-) -> Result<PlannedWrites, Box<dyn std::error::Error>> {
+) -> Result<PlannedWrites, PlanningFailure> {
     let PlanningInput {
         repo,
         config,
@@ -287,41 +375,71 @@ pub(super) fn planned_writes(
         consume_ids,
     } = *input;
     let dir = repo.dir();
-    let new_versions = versions_from_plan(plan);
-    let mut write_set = WriteSet::new();
-    let (inherited, anchor_notes) = plan_inherited_writes(dir, workspace, &new_versions)?;
-    write_set.extend(inherited);
-    plan_member_writes(dir, workspace, plan, &mut write_set)?;
-    plan_extra_file_writes(dir, workspace, plan, config, &mut write_set)?;
-    write_set.extend(plan_lock_writes(dir, workspace, plan)?);
-    let (pnpm_lock, lockfile_left) = plan_pnpm_lock_write(dir, workspace, plan, &write_set)?;
-    write_set.extend(pnpm_lock);
+    // Before any step, so a stop here cannot discard a refusal already kept.
     let date = utc_date(SystemTime::now())?;
     let tool_version = env!("CARGO_PKG_VERSION");
-    let template_body = changelog_template(repo, config)?;
     let supplied_notes = load_supplied_notes(repo, notes_file)?;
-    let links = changelog_links(
-        git,
-        template_body.as_deref(),
-        supplied_notes.is_some(),
-        consume_ids,
-    )?;
-    let (changelogs, release_notes) = plan_changelog_writes(
-        dir,
-        workspace,
-        config,
-        plan,
-        intent,
-        &ChangelogPlan::new(
-            &date,
-            tool_version,
-            template_body.as_deref(),
-            supplied_notes.as_deref(),
-            links.as_ref(),
-        ),
-    )?;
-    write_set.extend(changelogs);
     let consume = plan_consume(dir, consume_ids)?;
+    let mut refusals = Refusals::default();
+    let template_body = changelog_template(repo, config)?;
+    // A refusal only beside planned entries: supplied notes never parse the
+    // template here, and an empty plan stops in `changelog_links`.
+    let template_reads = if supplied_notes.is_none() && !plan.changes().is_empty() {
+        refusals.keep(template_reads_links(template_body.as_deref()))?
+    } else {
+        Some(())
+    };
+    let links = match template_reads {
+        Some(()) => changelog_links(
+            git,
+            template_body.as_deref(),
+            supplied_notes.is_some(),
+            consume_ids,
+        )?,
+        None => None,
+    };
+    let new_versions = versions_from_plan(plan);
+    let mut write_set = WriteSet::new();
+    let (inherited, anchor_notes) = refusals
+        .keep(plan_inherited_writes(dir, workspace, &new_versions))?
+        .unwrap_or_default();
+    write_set.extend(inherited);
+    plan_member_writes(dir, workspace, plan, &mut write_set, &mut refusals)?;
+    plan_extra_file_writes(dir, workspace, plan, config, &mut write_set, &mut refusals)?;
+    write_set.extend(
+        refusals
+            .keep(plan_lock_writes(dir, workspace, plan))?
+            .unwrap_or_default(),
+    );
+    let (pnpm_lock, lockfile_left) = refusals
+        .keep(plan_pnpm_lock_write(dir, workspace, plan, &write_set))?
+        .unwrap_or_default();
+    write_set.extend(pnpm_lock);
+    // A template that does not parse renders no entry, so there is no
+    // changelog to plan.
+    let (changelogs, release_notes) = if template_reads.is_some() {
+        plan_changelog_writes(
+            dir,
+            workspace,
+            config,
+            plan,
+            intent,
+            &ChangelogPlan::new(
+                &date,
+                tool_version,
+                template_body.as_deref(),
+                supplied_notes.as_deref(),
+                links.as_ref(),
+            ),
+            &mut refusals,
+        )?
+    } else {
+        (Vec::new(), Vec::new())
+    };
+    write_set.extend(changelogs);
+    if !refusals.0.is_empty() {
+        return Err(PlanningFailure::Refused(refusals.0));
+    }
     Ok(PlannedWrites {
         writes: write_set.writes(),
         consume,
@@ -531,11 +649,13 @@ fn plan_member_writes(
     workspace: &Workspace,
     plan: &Plan,
     write_set: &mut WriteSet,
-) -> Result<(), Box<dyn std::error::Error>> {
+    refusals: &mut Refusals,
+) -> Result<(), PlanningFailure> {
     let new_versions = versions_from_plan(plan);
     if new_versions.is_empty() {
         return Ok(());
     }
+    let mut inheritors_refused = false;
     for package in workspace.packages() {
         let bump = plan.get(package.id());
         let retargets = package
@@ -545,43 +665,90 @@ fn plan_member_writes(
         if bump.is_none() && !retargets {
             continue;
         }
-        let path = PathBuf::from(package.manifest_path());
-        let (original, mut next) = write_set.source_text(dir, &path)?;
-        if let Some(change) = bump {
-            if package.id().ecosystem == Ecosystem::Cargo
-                && cargo_package_version_inherits_workspace(&next)
-                    .map_err(|err| format!("{}: {err}", repo_path_display(&path)))?
-            {
-                ensure_inheritors_are_planned(dir, workspace, write_set, plan, change.to())?;
-                next = plan_workspace_package_version(
-                    dir,
-                    workspace,
-                    write_set,
-                    &path,
-                    next,
-                    change.from(),
-                    change.to(),
-                )?;
-            } else {
-                next = bump_package_version(package.id().ecosystem, &next, change.to()).map_err(
-                    |err| -> Box<dyn std::error::Error> {
-                        format!("{}: {err}", repo_path_display(&path)).into()
-                    },
-                )?;
+        refusals.keep(plan_member_write(
+            dir,
+            workspace,
+            plan,
+            write_set,
+            package,
+            bump,
+            retargets,
+            &new_versions,
+            &mut inheritors_refused,
+        ))?;
+    }
+    Ok(())
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one member of plan_member_writes"
+)]
+fn plan_member_write(
+    dir: &Dir,
+    workspace: &Workspace,
+    plan: &Plan,
+    write_set: &mut WriteSet,
+    package: &Package,
+    bump: Option<&oakum::plan::PlannedChange>,
+    retargets: bool,
+    new_versions: &BTreeMap<PackageId, Version>,
+    inheritors_refused: &mut bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let path = PathBuf::from(package.manifest_path());
+    let (original, mut next) = write_set.source_text(dir, &path)?;
+    if let Some(change) = bump {
+        if package.id().ecosystem == Ecosystem::Cargo
+            && cargo_package_version_inherits_workspace(&next)
+                .map_err(|err| format!("{}: {err}", repo_path_display(&path)))?
+        {
+            // Every inheritor checks the same set, so one refusal covers them all.
+            if *inheritors_refused {
+                return Ok(());
             }
+            if let Err(err) =
+                ensure_inheritors_are_planned(dir, workspace, write_set, plan, change.to())
+            {
+                *inheritors_refused = true;
+                return Err(err);
+            }
+            next = plan_workspace_package_version(
+                dir,
+                workspace,
+                write_set,
+                &path,
+                next,
+                change.from(),
+                change.to(),
+            )?;
+        } else {
+            next = bump_package_version(package.id().ecosystem, &next, change.to()).map_err(
+                |err| -> Box<dyn std::error::Error> {
+                    format!("{}: {err}", repo_path_display(&path)).into()
+                },
+            )?;
         }
-        if retargets {
-            next = rewrite_dependencies(
-                package.id().ecosystem,
-                &next,
-                package.dependencies(),
-                &new_versions,
-            )
-            .map_err(|err| -> Box<dyn std::error::Error> {
-                format!("{}: {err}", repo_path_display(&path)).into()
-            })?;
-        }
-        write_set.put_write(path, original, next);
+    }
+    if retargets {
+        next = rewrite_dependencies(
+            package.id().ecosystem,
+            &next,
+            package.dependencies(),
+            new_versions,
+        )
+        .map_err(|err| -> Box<dyn std::error::Error> {
+            format!("{}: {err}", repo_path_display(&path)).into()
+        })?;
+    }
+    write_set.put_write(path, original, next);
+    Ok(())
+}
+
+/// Parses the changelog template on its own, so a syntax error is a refusal
+/// and the git reads [`changelog_links`] makes stay stops.
+fn template_reads_links(template: Option<&str>) -> Result<(), Box<dyn std::error::Error>> {
+    if let Some(source) = template {
+        oakum::template::reads_any(source, &["repo", "changes"])?;
     }
     Ok(())
 }
@@ -623,14 +790,17 @@ fn plan_extra_file_writes(
     plan: &Plan,
     config: &LoadedConfig,
     write_set: &mut WriteSet,
-) -> Result<(), Box<dyn std::error::Error>> {
+    refusals: &mut Refusals,
+) -> Result<(), PlanningFailure> {
     for change in plan.changes().values() {
         let Some(package) = workspace.get(change.id()) else {
-            return Err(format!(
-                "plan contains `{}` but the workspace has no such package",
-                change.id().name
-            )
-            .into());
+            return Err(PlanningFailure::Stopped(
+                format!(
+                    "plan contains `{}` but the workspace has no such package",
+                    change.id().name
+                )
+                .into(),
+            ));
         };
         let extras = config.extra_files_for(&change.id().name);
         if extras.is_empty() {
@@ -638,34 +808,46 @@ fn plan_extra_file_writes(
         }
         let next_version = change.to().to_string();
         for extra in extras {
-            let path = extra_file_repo_path(package, extra.path()).map_err(|err| {
-                format!(
-                    "extra-files `{}` for `{}`: {err}",
-                    extra.path(),
-                    change.id().name
-                )
-            })?;
-            let (original, current) = write_set.source_text(dir, &path).map_err(|err| {
-                format!(
-                    "extra-files `{}` for `{}`: {err}",
-                    extra.path(),
-                    change.id().name
-                )
-            })?;
-            let next = match extra.format() {
-                ExtraFileFormat::Json => replace_json_at_key(&current, extra.key(), &next_version)
-                    .map_err(|err| {
-                        format!(
-                            "{} (extra-files key `{}` for `{}`): {err}",
-                            repo_path_display(&path),
-                            extra.key(),
-                            change.id().name
-                        )
-                    })?,
-            };
-            write_set.put_write(path, original, next);
+            refusals.keep(plan_extra_file_write(
+                dir,
+                write_set,
+                package,
+                change,
+                extra,
+                &next_version,
+            ))?;
         }
     }
+    Ok(())
+}
+
+fn plan_extra_file_write(
+    dir: &Dir,
+    write_set: &mut WriteSet,
+    package: &Package,
+    change: &oakum::plan::PlannedChange,
+    extra: &oakum::config::ExtraFile,
+    next_version: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let context = format!("extra-files `{}` for `{}`", extra.path(), change.id().name);
+    let path =
+        extra_file_repo_path(package, extra.path()).map_err(|err| format!("{context}: {err}"))?;
+    let (original, current) = write_set
+        .source_text(dir, &path)
+        .map_err(|err| in_context(err, &context))?;
+    let next = match extra.format() {
+        ExtraFileFormat::Json => {
+            replace_json_at_key(&current, extra.key(), next_version).map_err(|err| {
+                format!(
+                    "{} (extra-files key `{}` for `{}`): {err}",
+                    repo_path_display(&path),
+                    extra.key(),
+                    change.id().name
+                )
+            })?
+        }
+    };
+    write_set.put_write(path, original, next);
     Ok(())
 }
 
@@ -728,7 +910,7 @@ fn plan_lock_writes(
             "cargo packages were bumped but no cargo workspace root is set, so Cargo.lock cannot be retargeted",
         )
     })?;
-    let Some(original) = read_text(dir, &path)? else {
+    let Some(original) = read_planned(dir, &path)? else {
         return Ok(Vec::new());
     };
     let next =
@@ -757,7 +939,7 @@ fn plan_pnpm_lock_write(
         return Ok((None, Vec::new()));
     }
     let path = Path::new(lock_dir).join(PNPM_LOCK);
-    let Some(original) = read_text(dir, &path)? else {
+    let Some(original) = read_planned(dir, &path)? else {
         return Ok((None, Vec::new()));
     };
 
@@ -982,7 +1164,42 @@ fn cargo_lock_path(workspace: &Workspace) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::super::write_set::{LeftChanged, WriteSetFailure, HEAD_FILES};
-    use super::{pnpm_importer, with_recovery};
+    use super::{in_context, pnpm_importer, with_recovery, PlanningFailure, Refusals};
+    use crate::cli::CliError;
+    use std::io;
+
+    /// A file found absent was looked for; a read that failed, or a look that
+    /// could not happen, was not, and stops planning instead of joining it.
+    #[test]
+    fn only_what_was_looked_at_is_a_refusal() {
+        let boxed = |err: Box<dyn std::error::Error>| -> Result<(), _> { Err(err) };
+        let mut refusals = Refusals::default();
+        for refused in [
+            boxed("bad key".into()),
+            boxed(Box::new(io::Error::new(io::ErrorKind::NotFound, "gone"))),
+            boxed(Box::new(CliError::new("refused"))),
+        ] {
+            assert!(refusals.keep(refused).expect("kept").is_none());
+        }
+        assert_eq!(refusals.0.len(), 3);
+        for stopping in [
+            boxed(Box::new(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "no",
+            ))),
+            boxed(Box::new(CliError::unverified("unverified: lost"))),
+            boxed(in_context(
+                Box::new(io::Error::new(io::ErrorKind::InvalidData, "not a file")),
+                "extra-files `x` for `y`",
+            )),
+        ] {
+            assert!(matches!(
+                refusals.keep(stopping),
+                Err(PlanningFailure::Stopped(_))
+            ));
+        }
+        assert_eq!(refusals.0.len(), 3);
+    }
 
     fn stranded(name: &str) -> LeftChanged {
         LeftChanged::Stranded {

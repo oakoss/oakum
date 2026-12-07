@@ -22,7 +22,8 @@ use super::config::LoadedConfig;
 use super::fs::{read_resolved_text, repo_path_display};
 use super::git::{Git, Op};
 use super::markdown::{indent_columns, Hidden};
-use super::write_set::{read_text, PlannedWrite};
+use super::version::{PlanningFailure, Refusals};
+use super::write_set::{read_planned, read_text, PlannedWrite};
 use super::CliError;
 
 const CHANGELOG_NAME: &str = "CHANGELOG.md";
@@ -205,43 +206,63 @@ pub(super) fn plan_changelog_writes(
     plan: &Plan,
     intent: &BTreeMap<PackageId, AggregatedBump>,
     input: &ChangelogPlan<'_>,
-) -> Result<(Vec<PlannedWrite>, Vec<ReleaseNote>), Box<dyn std::error::Error>> {
+    refusals: &mut Refusals,
+) -> Result<(Vec<PlannedWrite>, Vec<ReleaseNote>), PlanningFailure> {
     let mut sections_by_path: BTreeMap<PathBuf, Vec<(String, &Package, Owner, &Version)>> =
         BTreeMap::new();
     for change in plan.changes().values() {
-        let (section, package, owner) = plan_entry(workspace, config, plan, intent, change, input)?;
-        sections_by_path
-            .entry(changelog_path(package))
-            .or_default()
-            .push((section, package, owner, change.to()));
+        let entry = plan_entry(workspace, config, plan, intent, change, input)
+            .map_err(|err| -> Box<dyn std::error::Error> { Box::new(err) });
+        if let Some((section, package, owner)) = refusals.keep(entry)? {
+            sections_by_path
+                .entry(changelog_path(package))
+                .or_default()
+                .push((section, package, owner, change.to()));
+        }
     }
 
     let mut writes = Vec::new();
     let mut notes = Vec::new();
     for (path, entries) in sections_by_path {
-        let sections: Vec<String> = entries
-            .iter()
-            .map(|(section, ..)| section.clone())
-            .collect();
-        // A sibling's `<name>@` heading marks released entries too, bumped or not.
-        let names: Vec<&str> = workspace
-            .packages()
-            .filter(|package| changelog_path(package) == path)
-            .map(|package| package.id().name.as_str())
-            .collect();
-        let original = read_text(dir, &path)?;
-        let next = match &original {
-            None => assemble_new(&sections, input.tool_version),
-            Some(original) => splice(&path, original, &sections, &names, input.tool_version)?,
-        };
-        notes.extend(read_back_sections(&path, &next, &entries)?);
-        writes.push(match original {
-            None => PlannedWrite::create(path, next),
-            Some(original) => PlannedWrite::new(path, original, next),
-        });
+        if let Some((write, read_back)) =
+            refusals.keep(plan_changelog_write(dir, workspace, input, path, &entries))?
+        {
+            writes.push(write);
+            notes.extend(read_back);
+        }
     }
     sort_like_the_plan_table(&mut notes);
     Ok((writes, notes))
+}
+
+fn plan_changelog_write(
+    dir: &Dir,
+    workspace: &Workspace,
+    input: &ChangelogPlan<'_>,
+    path: PathBuf,
+    entries: &[(String, &Package, Owner, &Version)],
+) -> Result<(PlannedWrite, Vec<ReleaseNote>), Box<dyn std::error::Error>> {
+    let sections: Vec<String> = entries
+        .iter()
+        .map(|(section, ..)| section.clone())
+        .collect();
+    // A sibling's `<name>@` heading marks released entries too, bumped or not.
+    let names: Vec<&str> = workspace
+        .packages()
+        .filter(|package| changelog_path(package) == path)
+        .map(|package| package.id().name.as_str())
+        .collect();
+    let original = read_planned(dir, &path)?;
+    let next = match &original {
+        None => assemble_new(&sections, input.tool_version),
+        Some(original) => splice(&path, original, &sections, &names, input.tool_version)?,
+    };
+    let notes = read_back_sections(&path, &next, entries)?;
+    let write = match original {
+        None => PlannedWrite::create(path, next),
+        Some(original) => PlannedWrite::new(path, original, next),
+    };
+    Ok((write, notes))
 }
 
 /// One pending entry as `version` renders it, before any changelog is read.
