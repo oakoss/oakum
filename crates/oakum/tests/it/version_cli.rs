@@ -3238,6 +3238,18 @@ fn status_blocks_exactly_what_version_refuses() {
             .map(|entry| entry["reason"].as_str().expect("reason"))
             .collect();
         assert_eq!(got, reasons, "{label}: {json}");
+        // `check` gates on the same refusals: hand-set versions in its tag
+        // look, the rest in its `version` look.
+        let (_, document, _) = support::fixture::oakum_exit(&dir, &["check", "--json"]);
+        assert_eq!(tree(&root), before, "{label}: check wrote a file");
+        let looks: serde_json::Value = serde_json::from_str(&document).expect("check json");
+        let version_look = looks["looks"]
+            .as_array()
+            .and_then(|rows| rows.iter().find(|row| row["look"] == "version"))
+            .unwrap_or_else(|| panic!("{label}: {document}"));
+        let planning_refuses = reasons.iter().any(|reason| *reason != "hand_set");
+        let expected = if planning_refuses { "error" } else { "ok" };
+        assert_eq!(version_look["outcome"], expected, "{label}: {document}");
         let (code, _, stderr) = support::fixture::oakum_exit(&dir, &["version"]);
         let versioned = code == Some(0);
         assert_eq!(versioned, reasons.is_empty(), "{label}: {stderr}");
@@ -3316,7 +3328,7 @@ fn only_a_branch_headed_for_a_merge_counts_on_its_number() {
 #[cfg(unix)]
 #[test]
 fn status_is_unverified_when_planning_cannot_read() {
-    let (_root, pkg) = plugin_repo("blocked-unread", &[], PLUGIN_VERSION_KEY);
+    let (root, pkg) = plugin_repo("blocked-unread", &[], PLUGIN_VERSION_KEY);
     std::os::unix::fs::symlink("gone.json", pkg.join(".claude-plugin/plugin.json")).expect("link");
     let (code, stdout, stderr) = support::fixture::oakum_exit(&pkg, &["status", "--json"]);
     assert_eq!(code, Some(2), "{stderr}");
@@ -3325,6 +3337,22 @@ fn status_is_unverified_when_planning_cannot_read() {
         "{stderr}"
     );
     assert!(stdout.is_empty(), "{stdout}");
+
+    // The template is planned before the extra file it stops on.
+    let config = format!("template = \"## {{{{\"\n{PLUGIN_VERSION_KEY}");
+    fs::write(root.join(".changeset/_config.toml"), config).expect("config");
+    let (code, _, stderr) = support::fixture::oakum_exit(&pkg, &["status", "--json"]);
+    assert_eq!(code, Some(2), "{stderr}");
+    assert!(
+        stderr.contains("; before it, `oakum version` would refuse:\n  "),
+        "{stderr}"
+    );
+    let (code, _, stderr) = support::fixture::oakum_exit(&pkg, &["version"]);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(
+        stderr.contains("; before it, `oakum version` would refuse:\n  "),
+        "{stderr}"
+    );
 }
 
 /// Supplied notes skip the template's link read, so a template that does not

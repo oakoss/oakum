@@ -56,10 +56,82 @@ fn a_dangling_changelog_symlink_is_unverified() {
         stderr.contains("unverified: 1 changelog(s) `oakum version` would refuse to append to"),
         "{stderr}"
     );
+    assert_eq!(
+        stderr
+            .matches("is a symlink whose target does not exist")
+            .count(),
+        1,
+        "the version look stops on the same link: {stderr}"
+    );
     let (code, _, stderr) = oakum_exit(&root, &["version"]);
     assert_eq!(code, Some(2), "version cannot write through it: {stderr}");
     assert!(
         stderr.contains("`CHANGELOG.md` is a symlink whose target does not exist"),
+        "{stderr}"
+    );
+}
+
+/// The lockfile is planned before the changelog, so its refusal is found
+/// before planning stops on the link.
+#[cfg(unix)]
+#[test]
+fn a_stop_keeps_the_refusals_found_before_it() {
+    let root = temp_git_repo("changelog-dangling-after-lock");
+    cargo_package(&root, "demo", "0.1.0");
+    fs::write(root.join("Cargo.lock"), "version = 4\n").expect("lock");
+    std::os::unix::fs::symlink("docs/CHANGELOG.md", root.join("CHANGELOG.md")).expect("link");
+    write_pinned_config(&root, BINARY_VERSION, "");
+    fs::write(
+        root.join(".changeset/fix.md"),
+        "---\ndemo: patch\n---\nfix\n",
+    )
+    .expect("bump");
+    commit(&root, "init");
+    git(&root, &["tag", "v0.1.0"]);
+
+    let refusal = "Cargo.lock has no local package demo at 0.1.0";
+    let (code, _, stderr) = oakum_exit(&root, &["check"]);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(stderr.contains(refusal), "{stderr}");
+}
+
+/// The changelogs look gives up at `aaa`'s unreadable changelog, so only
+/// the version look names `bbb`'s.
+#[cfg(unix)]
+#[test]
+fn a_changelog_stop_the_changelogs_look_never_reached_is_named() {
+    let root = temp_git_repo("changelog-stop-unreached");
+    fs::write(
+        root.join("Cargo.toml"),
+        "[workspace]\nresolver = \"2\"\nmembers = [\"aaa\", \"bbb\"]\n",
+    )
+    .expect("workspace");
+    for name in ["aaa", "bbb"] {
+        fs::create_dir_all(root.join(name).join("src")).expect("src");
+        fs::write(
+            root.join(name).join("Cargo.toml"),
+            format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
+        )
+        .expect("member");
+        fs::write(root.join(name).join("src/lib.rs"), "").expect("lib.rs");
+    }
+    fs::create_dir_all(root.join("aaa/CHANGELOG.md")).expect("changelog dir");
+    fs::write(root.join("aaa/CHANGELOG.md/keep"), "").expect("keep");
+    std::os::unix::fs::symlink("gone.md", root.join("bbb/CHANGELOG.md")).expect("link");
+    write_pinned_config(&root, BINARY_VERSION, "");
+    fs::write(
+        root.join(".changeset/fix.md"),
+        "---\nbbb: patch\n---\nfix\n",
+    )
+    .expect("bump");
+    commit(&root, "init");
+    git(&root, &["tag", "aaa@0.1.0"]);
+    git(&root, &["tag", "bbb@0.1.0"]);
+
+    let (code, _, stderr) = oakum_exit(&root, &["check"]);
+    assert_eq!(code, Some(2), "{stderr}");
+    assert!(
+        stderr.contains("bbb/CHANGELOG.md is a symlink whose target does not exist"),
         "{stderr}"
     );
 }
@@ -495,7 +567,7 @@ fn a_template_with_an_unreadable_heading_is_refused_while_a_bump_file_is_pending
     let refusal = "the changelog template renders no heading oakum can read back for demo (cargo) 0.1.1; start the section with `## {{ version }}`";
     assert_eq!(code, Some(1), "{stderr}");
     assert!(
-        stderr.contains("1 pending changelog entry(ies) `oakum version` would refuse to write"),
+        stderr.contains("1 problem(s) `oakum version` would refuse this plan for"),
         "{stderr}"
     );
     assert!(stderr.contains(refusal), "{stderr}");
@@ -521,6 +593,29 @@ fn a_template_is_not_rendered_without_a_pending_bump_file() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(0), "{stderr}");
     assert!(stderr.is_empty(), "{stderr}");
+
+    // The look still plans, so it reads the notes `version` would be given.
+    let out = oakum(&root)
+        .args(["check", "--notes-file", "missing.md"])
+        .output()
+        .expect("check");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{stderr}");
+    assert!(
+        stderr.contains("unverified: failed to resolve --notes-file"),
+        "{stderr}"
+    );
+
+    // `status` reads the same planning, and `version` has nothing to plan.
+    for args in [&["status", "--json"][..], &["version"][..]] {
+        let out = oakum(&root)
+            .args(args)
+            .env("GITHUB_REPOSITORY", "not-a-slug")
+            .output()
+            .expect("run");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "{args:?}: {stderr}");
+    }
 }
 
 /// A cascade carries no notes; only the real plan has one, so a template
@@ -594,7 +689,10 @@ fn a_repo_url_heading_renders_on_a_github_remote() {
 
     let (code, stderr) = check(&root);
     assert_eq!(code, Some(1), "no remote, no `repo`: {stderr}");
-    assert!(stderr.contains("pending changelog entry"), "{stderr}");
+    assert!(
+        stderr.contains("`oakum version` would refuse this plan for"),
+        "{stderr}"
+    );
 
     git(
         &root,
@@ -628,7 +726,7 @@ fn a_note_leaving_a_pre_block_open_is_refused_naming_the_bump_file() {
         serde_json::from_str(&document).unwrap_or_else(|err| panic!("{err}: {document}"));
     let row = parsed["looks"]
         .as_array()
-        .and_then(|looks| looks.iter().find(|row| row["look"] == "changelogs"))
+        .and_then(|looks| looks.iter().find(|row| row["look"] == "version"))
         .unwrap_or_else(|| panic!("{document}"));
     assert_eq!(row["outcome"], "error", "{document}");
     assert_eq!(
@@ -667,7 +765,7 @@ fn without_github_repository(root: &Path, args: &[&str]) -> (Option<i32>, String
 }
 
 const STOOD_IN: &str =
-    "changelogs: 1 pending entry(ies) rendered with stand-ins for the commit and pull request";
+    "version: 1 pending entry(ies) rendered with stand-ins for the commit and pull request";
 
 /// On the branch, the bump file's commit has no `(#N)` yet; the squash merge
 /// gives it one, and `version` then writes the entry.
@@ -833,7 +931,7 @@ fn a_shallow_clone_reads_no_provenance_from_its_graft() {
     let (code, stderr) =
         without_github_repository(&clone, &["check", "--strict", "--from", "origin/main"]);
     assert!(
-        !stderr.contains("would refuse to write"),
+        !stderr.contains("would refuse this plan for"),
         "a graft's subject is no pull request: {stderr}"
     );
     assert!(stderr.contains(STOOD_IN), "{stderr}");
@@ -1150,7 +1248,7 @@ fn a_template_refused_whatever_the_merge_records_is_an_error() {
     let (code, stderr) = without_github_repository(&root, &["check"]);
     assert_eq!(code, Some(1), "{stderr}");
     assert!(
-        stderr.contains("1 pending changelog entry(ies) `oakum version` would refuse to write"),
+        stderr.contains("1 problem(s) `oakum version` would refuse this plan for"),
         "{stderr}"
     );
     assert!(!stderr.contains(STOOD_IN), "{stderr}");

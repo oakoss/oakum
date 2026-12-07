@@ -202,7 +202,7 @@ pub(super) fn utc_date(now: SystemTime) -> Result<String, Box<dyn std::error::Er
 /// Missing workspace package, template render failure, or a file oakum cannot splice.
 #[expect(
     clippy::too_many_arguments,
-    reason = "the plan, the two renders entry_refusals also takes, and the refusals"
+    reason = "the plan, the tree's and the merge's renders, and the refusals"
 )]
 pub(super) fn plan_changelog_writes(
     dir: &Dir,
@@ -223,8 +223,13 @@ pub(super) fn plan_changelog_writes(
             plan_entry(workspace, config, plan, intent, change, input),
             settled,
         ) {
+            // A refusal the merge does not lift is the one it would meet.
             (Err(err), Some(settled)) => {
-                plan_entry(workspace, config, plan, intent, change, settled).map_err(|_| err)
+                let merged = plan_entry(workspace, config, plan, intent, change, settled);
+                if merged.is_ok() {
+                    refusals.lift(format!("{} {}: {err}", change.id(), change.to()));
+                }
+                merged
             }
             (entry, _) => entry,
         };
@@ -313,46 +318,6 @@ fn plan_entry<'w>(
         )));
     }
     Ok((section, package, owner))
-}
-
-/// Why an entry [`plan_entry`] refuses today.
-pub(super) enum EntryRefusal {
-    /// Refused whatever the merge records.
-    Refused(String),
-    /// Renders once its bump files' commits and pull requests are what the
-    /// merge records, so only the merge can say.
-    Unsettled(String),
-}
-
-/// Every entry [`plan_entry`] refuses, where `version` stops at the first.
-/// `settled` is `input` with the provenance the merge supplies filled in; an
-/// entry that renders under it is [`EntryRefusal::Unsettled`], and one that
-/// does not is refused for the error that survives the merge.
-pub(super) fn entry_refusals(
-    workspace: &Workspace,
-    config: &LoadedConfig,
-    plan: &Plan,
-    intent: &BTreeMap<PackageId, AggregatedBump>,
-    input: &ChangelogPlan<'_>,
-    settled: Option<&ChangelogPlan<'_>>,
-) -> Vec<EntryRefusal> {
-    plan.changes()
-        .values()
-        .filter_map(|change| {
-            let err = plan_entry(workspace, config, plan, intent, change, input).err()?;
-            let Some(settled) = settled else {
-                return Some(EntryRefusal::Refused(err.to_string()));
-            };
-            Some(
-                match plan_entry(workspace, config, plan, intent, change, settled) {
-                    Ok(_) => {
-                        EntryRefusal::Unsettled(format!("{} {}: {err}", change.id(), change.to()))
-                    }
-                    Err(merged) => EntryRefusal::Refused(merged.to_string()),
-                },
-            )
-        })
-        .collect()
 }
 
 /// Where an entry's open block comes from: a note left open stays open under

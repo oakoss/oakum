@@ -23,8 +23,7 @@ use oakum::state::{Blocked, BlockedReason, CoverageOutcome, ReleaseState, Render
 use semver::Version;
 
 use super::changelog::{
-    entry_refusals, plan_changelog_writes, supplied_note, utc_date, ChangelogPlan, EntryRefusal,
-    Links, Provenance, ReleaseNote,
+    plan_changelog_writes, supplied_note, utc_date, ChangelogPlan, Links, Provenance, ReleaseNote,
 };
 use super::config::{load_config, require_config, LoadedConfig, PlanIntentSource};
 use super::consume;
@@ -224,6 +223,7 @@ pub(super) fn plan_writes(
         lockfile_left,
         anchor_notes,
         release_notes,
+        lifted: _,
     } = planned_writes(
         &PlanningInput {
             repo: &repo,
@@ -233,7 +233,7 @@ pub(super) fn plan_writes(
             intent: &intent,
             plan: &plan,
             consume_ids: &consume_ids,
-            merge_base: None,
+            merge_into: MergeInto::Tree,
         },
         args.notes_file.as_deref(),
     )
@@ -263,28 +263,84 @@ pub(super) struct PlanningInput<'a> {
     pub(super) intent: &'a BTreeMap<PackageId, AggregatedBump>,
     pub(super) plan: &'a Plan,
     pub(super) consume_ids: &'a [String],
-    /// Plans with the provenance a merge into this base records, so a
-    /// changelog refusal the merge lifts is not reported; `None` for the tree
-    /// as it is.
-    pub(super) merge_base: Option<&'a str>,
+    pub(super) merge_into: MergeInto<'a>,
 }
 
-/// What `status` reports of [`planned_writes`]: every refusal `version` would
-/// make. Planning that cannot finish leaves the plan unverified.
-pub(super) fn blocked_by_planning(input: &PlanningInput<'_>) -> Result<Vec<Blocked>, CliError> {
-    match planned_writes(input, None) {
-        Ok(_) => Ok(Vec::new()),
-        Err(PlanningFailure::Refused(refusals)) => Ok(refusals
-            .into_iter()
-            .map(|refusal| Blocked::new(refusal.reason, refusal.package, refusal.err.to_string()))
-            .collect()),
-        Err(PlanningFailure::Stopped(err)) => {
-            let detail = CliError::from_boxed(err).detail();
-            Err(CliError::unverified(format!(
-                "unverified: {detail}; reading what `oakum version` would refuse"
-            )))
+/// Provenance a changelog entry may lean on that the tree lacks.
+#[derive(Clone, Copy)]
+pub(super) enum MergeInto<'a> {
+    Tree,
+    /// No merge is coming, but a bump file with no commit yet gets one.
+    BaseBranch,
+    /// The merge supplies every file the base lacks; every file when `Err`.
+    Base(Result<&'a str, &'a str>),
+}
+
+/// What `status` and `check` report of [`planned_writes`].
+pub(super) struct PlanningLook {
+    /// Every refusal `version` would make.
+    pub(super) blocked: Vec<Blocked>,
+    /// Changelog entries refused as the tree stands that the merge's
+    /// provenance renders.
+    pub(super) lifted: Vec<String>,
+    /// What ended planning, leaving the plan unverified past it, and the
+    /// kind of step it ended in.
+    pub(super) stopped: Option<(Option<BlockedReason>, CliError)>,
+}
+
+impl PlanningLook {
+    /// A stop as the caller's error, naming the refusals found before it.
+    pub(super) fn or_unverified(self) -> Result<Self, CliError> {
+        let Some((_, stop)) = self.stopped else {
+            return Ok(self);
+        };
+        if self.blocked.is_empty() {
+            return Err(stop);
+        }
+        let before: Vec<&str> = self.blocked.iter().map(Blocked::detail).collect();
+        Err(CliError::unverified(format!(
+            "unverified: {}; before it, `oakum version` would refuse:\n  {}",
+            stop.detail(),
+            before.join("\n  ")
+        )))
+    }
+}
+
+fn blocked(refusals: Vec<Refusal>) -> Vec<Blocked> {
+    refusals
+        .into_iter()
+        .map(|refusal| Blocked::new(refusal.reason, refusal.package, refusal.err.to_string()))
+        .collect()
+}
+
+/// What `version`'s planning refuses, lifts, and where it stopped.
+pub(super) fn blocked_by_planning(
+    input: &PlanningInput<'_>,
+    notes_file: Option<&Path>,
+) -> PlanningLook {
+    let mut look = PlanningLook {
+        blocked: Vec::new(),
+        lifted: Vec::new(),
+        stopped: None,
+    };
+    match planned_writes(input, notes_file) {
+        Ok(planned) => look.lifted = planned.lifted,
+        Err(PlanningFailure::Refused { refusals, lifted }) => {
+            look.blocked = blocked(refusals);
+            look.lifted = lifted;
+        }
+        Err(PlanningFailure::Stopped(stop)) => {
+            let detail = CliError::from_boxed(stop.err).detail();
+            look.blocked = blocked(stop.kept);
+            look.stopped = Some((
+                stop.reason,
+                CliError::unverified(format!(
+                    "unverified: {detail}; reading what `oakum version` would refuse"
+                )),
+            ));
         }
     }
+    look
 }
 
 /// Every file `version` would write for a plan, held in memory.
@@ -294,26 +350,43 @@ pub(super) struct PlannedWrites {
     pub(super) lockfile_left: Vec<String>,
     pub(super) anchor_notes: Vec<String>,
     pub(super) release_notes: Vec<ReleaseNote>,
+    pub(super) lifted: Vec<String>,
 }
 
 /// Why planning produced no writes.
 #[derive(Debug)]
 pub(super) enum PlanningFailure {
     /// Content `version` refuses, every one the steps found, in step order.
-    Refused(Vec<Refusal>),
+    Refused {
+        refusals: Vec<Refusal>,
+        lifted: Vec<String>,
+    },
     /// A read that failed or a look that could not happen, which ends planning.
-    Stopped(Box<dyn std::error::Error>),
+    Stopped(Stop),
+}
+
+/// What ended planning, and the refusals found before it.
+#[derive(Debug)]
+pub(super) struct Stop {
+    pub(super) err: Box<dyn std::error::Error>,
+    /// The step's kind, when a step stopped rather than its setup.
+    pub(super) reason: Option<BlockedReason>,
+    pub(super) kept: Vec<Refusal>,
 }
 
 impl From<Box<dyn std::error::Error>> for PlanningFailure {
     fn from(err: Box<dyn std::error::Error>) -> Self {
-        Self::Stopped(err)
+        Self::Stopped(Stop {
+            err,
+            reason: None,
+            kept: Vec::new(),
+        })
     }
 }
 
 impl From<CliError> for PlanningFailure {
     fn from(err: CliError) -> Self {
-        Self::Stopped(Box::new(err))
+        Self::from(Box::new(err) as Box<dyn std::error::Error>)
     }
 }
 
@@ -321,9 +394,18 @@ impl PlanningFailure {
     /// `version`'s error: a lone refusal reads as it always did.
     fn into_error(self) -> Box<dyn std::error::Error> {
         match self {
-            Self::Stopped(err) => err,
-            Self::Refused(mut refusals) if refusals.len() == 1 => refusals.remove(0).err,
-            Self::Refused(refusals) => {
+            Self::Stopped(stop) if stop.kept.is_empty() => stop.err,
+            Self::Stopped(stop) => {
+                let stopped = CliError::from_boxed(stop.err);
+                let before: Vec<String> =
+                    stop.kept.iter().map(|kept| kept.err.to_string()).collect();
+                Box::new(stopped.recast(format!(
+                    "{stopped}; before it, `oakum version` would refuse:\n  {}",
+                    before.join("\n  ")
+                )))
+            }
+            Self::Refused { mut refusals, .. } if refusals.len() == 1 => refusals.remove(0).err,
+            Self::Refused { refusals, .. } => {
                 let lines: Vec<String> = refusals.iter().map(|kept| kept.err.to_string()).collect();
                 format!(
                     "the plan has {} problems to fix before it can be versioned:\n  {}",
@@ -344,11 +426,33 @@ pub(super) struct Refusal {
     pub(super) err: Box<dyn std::error::Error>,
 }
 
-/// The refusals planning found without stopping.
+/// The refusals planning found without stopping, and the ones the merge's
+/// provenance lifted.
 #[derive(Default)]
-pub(super) struct Refusals(Vec<Refusal>);
+pub(super) struct Refusals {
+    kept: Vec<Refusal>,
+    lifted: Vec<String>,
+}
 
 impl Refusals {
+    pub(super) fn lift(&mut self, refused: String) {
+        self.lifted.push(refused);
+    }
+
+    /// The planned writes, unless anything was refused.
+    fn settle(self, planned: PlannedWrites) -> Result<PlannedWrites, PlanningFailure> {
+        if !self.kept.is_empty() {
+            return Err(PlanningFailure::Refused {
+                refusals: self.kept,
+                lifted: self.lifted,
+            });
+        }
+        Ok(PlannedWrites {
+            lifted: self.lifted,
+            ..planned
+        })
+    }
+
     /// A read that failed, or a look that could not happen, stops planning; a
     /// file found absent was looked for. A repeated refusal is one cause.
     pub(super) fn keep<T>(
@@ -366,11 +470,15 @@ impl Refusals {
                         .is_some_and(|cli| cli.exit_code() == 2),
                 };
                 if stops {
-                    return Err(PlanningFailure::Stopped(err));
+                    return Err(PlanningFailure::Stopped(Stop {
+                        err,
+                        reason: Some(about.0),
+                        kept: Vec::new(),
+                    }));
                 }
                 let said = err.to_string();
-                if !self.0.iter().any(|kept| kept.err.to_string() == said) {
-                    self.0.push(Refusal {
+                if !self.kept.iter().any(|kept| kept.err.to_string() == said) {
+                    self.kept.push(Refusal {
                         reason: about.0,
                         package: about.1.cloned(),
                         err,
@@ -396,10 +504,27 @@ fn in_context(err: Box<dyn std::error::Error>, context: &str) -> Box<dyn std::er
 }
 
 /// `version`'s planning, writing nothing. Every refusal the steps find is
-/// collected rather than ending planning at the first.
+/// collected rather than ending planning at the first, and a stop carries
+/// the ones found before it.
 pub(super) fn planned_writes(
     input: &PlanningInput<'_>,
     notes_file: Option<&Path>,
+) -> Result<PlannedWrites, PlanningFailure> {
+    let mut refusals = Refusals::default();
+    match plan_steps(input, notes_file, &mut refusals) {
+        Ok(planned) => refusals.settle(planned),
+        Err(PlanningFailure::Stopped(stop)) => Err(PlanningFailure::Stopped(Stop {
+            kept: refusals.kept,
+            ..stop
+        })),
+        Err(refused) => Err(refused),
+    }
+}
+
+fn plan_steps(
+    input: &PlanningInput<'_>,
+    notes_file: Option<&Path>,
+    refusals: &mut Refusals,
 ) -> Result<PlannedWrites, PlanningFailure> {
     let PlanningInput {
         repo,
@@ -409,19 +534,18 @@ pub(super) fn planned_writes(
         intent,
         plan,
         consume_ids,
-        merge_base,
+        merge_into,
     } = *input;
     let dir = repo.dir();
-    // Before any step, so a stop here cannot discard a refusal already kept.
     let date = utc_date(SystemTime::now())?;
     let tool_version = env!("CARGO_PKG_VERSION");
     let supplied_notes = load_supplied_notes(repo, notes_file)?;
     let consume = plan_consume(dir, consume_ids)?;
-    let mut refusals = Refusals::default();
     let template_body = changelog_template(repo, config)?;
-    // A refusal only beside planned entries: supplied notes never parse the
-    // template here, and an empty plan stops in `changelog_links`.
-    let template_reads = if supplied_notes.is_none() && !plan.changes().is_empty() {
+    // An empty plan renders no entry, so it reads nothing for one; supplied
+    // notes never parse the template here.
+    let entries = !plan.changes().is_empty();
+    let template_reads = if supplied_notes.is_none() && entries {
         refusals.keep(
             (BlockedReason::Template, None),
             template_reads_links(template_body.as_deref()),
@@ -430,15 +554,15 @@ pub(super) fn planned_writes(
         Some(())
     };
     let links = match template_reads {
-        Some(()) => changelog_links(
+        Some(()) if entries => changelog_links(
             git,
             template_body.as_deref(),
             supplied_notes.is_some(),
             consume_ids,
         )?,
-        None => None,
+        _ => None,
     };
-    let settled = settled_links(git, links.as_ref(), merge_base, consume_ids)?;
+    let settled = settled_links(git, links.as_ref(), merge_into, consume_ids)?;
     let new_versions = versions_from_plan(plan);
     let mut write_set = WriteSet::new();
     let (inherited, anchor_notes) = refusals
@@ -448,8 +572,8 @@ pub(super) fn planned_writes(
         )?
         .unwrap_or_default();
     write_set.extend(inherited);
-    plan_member_writes(dir, workspace, plan, &mut write_set, &mut refusals)?;
-    plan_extra_file_writes(dir, workspace, plan, config, &mut write_set, &mut refusals)?;
+    plan_member_writes(dir, workspace, plan, &mut write_set, refusals)?;
+    plan_extra_file_writes(dir, workspace, plan, config, &mut write_set, refusals)?;
     write_set.extend(
         refusals
             .keep(
@@ -488,94 +612,38 @@ pub(super) fn planned_writes(
                 .as_ref()
                 .map(|settled| input(Some(settled)))
                 .as_ref(),
-            &mut refusals,
+            refusals,
         )?
     } else {
         (Vec::new(), Vec::new())
     };
     write_set.extend(changelogs);
-    if !refusals.0.is_empty() {
-        return Err(PlanningFailure::Refused(refusals.0));
-    }
     Ok(PlannedWrites {
         writes: write_set.writes(),
         consume,
         lockfile_left,
         anchor_notes,
         release_notes,
+        lifted: Vec::new(),
     })
 }
 
-/// The changelog entries [`plan_writes`] would refuse for the pending plan,
-/// every one, without reading or writing a changelog. Inputs match `version`'s
-/// except the date, which is today's, and provenance, which is the branch's:
-/// for a bump file `base` does not hold, the commit that will add it to the
-/// default branch does not exist yet, so a refusal that lifts once it does is
-/// [`EntryRefusal::Unsettled`].
-///
-/// `pending` is a thunk so a failed [`consumed_ids`] still outranks a plan
-/// that does not compose, as it does for `version`.
-pub(super) fn refused_entries<'p>(
-    repo: &repository::Repository,
-    git: &Git,
-    loaded: &preconditions::Loaded,
-    files: &[BumpFile],
-    pending: impl FnOnce() -> Result<&'p PendingPlan, CliError>,
-    base: Result<&str, &str>,
-    notes_file: Option<&Path>,
-) -> Result<Vec<EntryRefusal>, Box<dyn std::error::Error>> {
-    let preconditions::Loaded {
-        config, workspace, ..
-    } = loaded;
-    let ids = consumed_ids(config, files)?;
-    let PendingPlan { intent, plan, .. } = pending()?;
-    if plan.changes().is_empty() {
-        return Ok(Vec::new());
-    }
-    let template = changelog_template(repo, config)?;
-    let supplied_notes = load_supplied_notes(repo, notes_file)?;
-    let links = changelog_links(git, template.as_deref(), supplied_notes.is_some(), &ids)?;
-    let settled = match &links {
-        Some(links) => merged_links(links, &ids, &held_by(git, base, &ids)?),
-        None => None,
-    };
-    let date = utc_date(SystemTime::now())?;
-    let tool_version = env!("CARGO_PKG_VERSION");
-    let input = |links| {
-        ChangelogPlan::new(
-            &date,
-            tool_version,
-            template.as_deref(),
-            supplied_notes.as_deref(),
-            links,
-        )
-    };
-    Ok(entry_refusals(
-        workspace,
-        config,
-        plan,
-        intent,
-        &input(links.as_ref()),
-        settled
-            .as_ref()
-            .map(|settled| input(Some(settled)))
-            .as_ref(),
-    ))
-}
-
-/// The links a merge into `merge_base` would record, where they differ.
+/// The links `merge_into` would record, where they differ.
 fn settled_links(
     git: &Git,
     links: Option<&Links>,
-    merge_base: Option<&str>,
+    merge_into: MergeInto<'_>,
     file_ids: &[String],
 ) -> Result<Option<Links>, CliError> {
-    Ok(match (links, merge_base) {
-        (Some(links), Some(base)) => {
-            merged_links(links, file_ids, &held_by(git, Ok(base), file_ids)?)
-        }
-        _ => None,
-    })
+    let Some(links) = links else {
+        return Ok(None);
+    };
+    let held = match merge_into {
+        MergeInto::Tree => return Ok(None),
+        MergeInto::BaseBranch => links.by_file.keys().cloned().collect(),
+        MergeInto::Base(base) => held_by(git, base, file_ids)?,
+    };
+    Ok(merged_links(links, file_ids, &held))
 }
 
 /// `links` as a squash merge records it for the files `held` lacks; `None`
@@ -873,13 +941,12 @@ fn plan_extra_file_writes(
 ) -> Result<(), PlanningFailure> {
     for change in plan.changes().values() {
         let Some(package) = workspace.get(change.id()) else {
-            return Err(PlanningFailure::Stopped(
+            return Err(PlanningFailure::from(Box::<dyn std::error::Error>::from(
                 format!(
                     "plan contains `{}` but the workspace has no such package",
                     change.id().name
-                )
-                .into(),
-            ));
+                ),
+            )));
         };
         let extras = config.extra_files_for(&change.id().name);
         if extras.is_empty() {
@@ -1261,7 +1328,7 @@ mod tests {
                 .expect("kept")
                 .is_none());
         }
-        assert_eq!(refusals.0.len(), 3);
+        assert_eq!(refusals.kept.len(), 3);
         for stopping in [
             boxed(Box::new(io::Error::new(
                 io::ErrorKind::PermissionDenied,
@@ -1278,7 +1345,7 @@ mod tests {
                 Err(PlanningFailure::Stopped(_))
             ));
         }
-        assert_eq!(refusals.0.len(), 3);
+        assert_eq!(refusals.kept.len(), 3);
     }
 
     fn stranded(name: &str) -> LeftChanged {
