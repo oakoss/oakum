@@ -639,14 +639,8 @@ pub(super) fn refuse_shallow(git: &Git) -> Result<(), CliError> {
 
 /// Files `version` writes in a package's directory beside its changelog.
 /// `extra-files` are left out, so a version commit's writes there still count.
-const VERSION_WRITES: [&str; 6] = [
-    "Cargo.toml",
-    "package.json",
-    "CHANGELOG.md",
-    "Cargo.lock",
-    "pnpm-lock.yaml",
-    "pnpm-workspace.yaml",
-];
+/// Its pnpm lockfile and catalog writes are the ones `read_by_entries` skips.
+const VERSION_WRITES: [&str; 4] = ["Cargo.toml", "package.json", "CHANGELOG.md", "Cargo.lock"];
 
 /// The manifests among [`VERSION_WRITES`], excused only for the package a
 /// version commit released.

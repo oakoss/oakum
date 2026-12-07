@@ -2793,6 +2793,37 @@ fn a_lock_entry_the_root_package_takes_reaches_what_builds_it_in() {
     covered_by_update(&root, "HEAD~1", "cli (npm) (via pnpm-lock.yaml: is-odd)");
 }
 
+/// The catalog sits in the root package's directory but is read by its
+/// entries, so a pin nothing takes asks nothing of that package.
+#[test]
+fn a_catalog_pin_nothing_takes_asks_nothing_of_the_root_package() {
+    let root = temp_git_repo("catalog-root");
+    write_pinned_config(&root, BINARY_VERSION, "");
+    fs::write(
+        root.join("package.json"),
+        r#"{"name":"core","version":"1.0.0"}"#,
+    )
+    .expect("root");
+    let workspace = |pin: &str| format!("packages:\n  - 'packages/*'\ncatalog:\n  is-odd: {pin}\n");
+    fs::write(root.join("pnpm-workspace.yaml"), workspace("^3.0.0")).expect("workspace");
+    commit(&root, "init");
+    git(&root, &["tag", "v1.0.0"]);
+    fs::write(root.join("pnpm-workspace.yaml"), workspace("^3.0.1")).expect("catalog change");
+    commit(&root, "chore: raise an unused catalog pin");
+
+    let out = oakum(&root)
+        .args(["check", "--strict", "--from", "HEAD~1"])
+        .output()
+        .expect("check");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{stdout}{stderr}");
+    assert!(
+        stdout.contains("coverage: no version-managed package changed"),
+        "{stdout}{stderr}"
+    );
+}
+
 /// `version` retargets the catalog pin on `lib` and the lockfile's record of
 /// it; the version commit asks nothing of `cli`, which builds `lib` in.
 #[test]
