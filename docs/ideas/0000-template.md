@@ -29,4 +29,4 @@
 
 ## If this gets promoted
 
-When this idea matures into an accepted decision, create an ADR under `docs/decisions/` and move this file to `docs/ideas/archived/`, updating the `Promoted to` field with the ADR link.
+When this idea matures into an accepted decision, create an ADR under `docs/decisions/`, set `Status` to `promoted`, and fill the `Promoted to` field with the ADR link. The note stays where it is, since other documents link to it.
