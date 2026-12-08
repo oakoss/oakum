@@ -1,9 +1,11 @@
 # Upstream experiment and the abort contingency (not "should we build?")
 
-- Status: active
+- Status: archived
 - Date: 2026-08-18
 - Author: Jace Babin
 - Promoted to:
+
+**Archived 2026-12-08.** The abort condition did not fire: `okm-vio` replayed linesmith's release history into the [plan fixtures](../../crates/oakum/tests/fixtures/plan/README.md), and oakum has shipped since. The bumpy upstream experiment was never run; it is a choice about contributing to bumpy, not oakum work.
 
 ## The idea
 
