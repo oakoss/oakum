@@ -1,6 +1,6 @@
 # Bump-file tool interfaces: bumpy's CLI surface and propagation model
 
-- Date: 2026-08-18, revised 2026-08-19
+- Date: 2026-08-18, revised 2026-08-19, addendum 2026-12-08
 - Author: Jace Babin
 - Scope: what bumpy actually exposes and how it propagates versions, as the primary reference for oakum's own interface
 
@@ -13,6 +13,7 @@ Oakum adopts the changeset file format ([ADR-0005](../decisions/0005-write-the-c
 - `@varlock/bumpy` 1.18.1 from the published registry tarball (`npm pack @varlock/bumpy@1.18.1`), read 2026-08-18 and re-checked against the tarball 2026-08-19, plus the full `dmno-dev/bumpy` `docs/` set — `bump-files`, `changelog-formatters`, `cli`, `comparisons`, `configuration`, `differences-from-changesets`, `github-actions`, `prereleases`, `snapshots`, `version-propagation` — read 2026-08-18
 - `changesets/changesets` `packages/cli/src/cli.ts`, read 2026-08-18
 - `knope-dev/changesets` `src/versioning.rs`, read 2026-08-19, for how an unrecognized bump level is handled
+- For the addendum: the `@varlock/bumpy@1.19.0` GitHub release notes and the `dmno-dev/bumpy` commit and pull-request lists since 1.18.1, read 2026-12-08 through the GitHub API. Release notes, not the tarball: the addendum records what bumpy says it added, not measured behavior.
 
 ## Findings
 
@@ -181,3 +182,17 @@ The one deliberate divergence is `workspace:*`. bumpy treats it as always satisf
 - How `catalog:` gets resolved. [ADR-0010](../decisions/0010-derive-cascade-from-declared-ranges.md) rules out treating it as always satisfied; bumpy resolves pnpm, Bun, and Yarn catalogs itself, and whether oakum reads the catalog file directly or asks the package manager is undecided.
 - Whether `version` shelling out to `pnpm install --lockfile-only` is the sanctioned exception to the read-only-discovery rule, or whether the lockfile is edited directly. [docs/contributing/invariants.md](../contributing/invariants.md) (and the repository-root `README.md`) say `version` owns the lockfile entries its bumps invalidate but not by what means.
 **Closed:** whether [changeset-file-format.md](changeset-file-format.md) and [registry-publish-semantics.md](registry-publish-semantics.md), written against earlier behavior, needed re-checking against changesets v3 — which fixed forced peer-dep major bumps, unresolved `workspace:` ranges, the missing non-interactive mode, and publish ordering. Both were re-validated 2026-08-19: the case matrix is stamped `@changesets/cli` 3.x with parser claims re-read from `@changesets/parse` 1.0.0, `@changesets/read` 1.0.0, and `@changesets/write` 1.0.1; `registry-publish-semantics.md` carries both the 3.0.0 and 2.31.1 rows, and its v3 detection change was confirmed at `dist/getPublishPlan.mjs`. Still unchecked: the publish-ordering fix, the `workspace:`-range fix, and the five non-changesets rows of the seven-tool table.
+
+## Addendum 2026-12-08: bumpy 1.19.0
+
+One release since 1.18.1: `@varlock/bumpy@1.19.0` (2026-10-29), and nothing merged to `main` since; one Dependabot pull request (#171, opened 2026-11-05) is still open. Nothing in it is worth adopting now:
+
+- **`ci deps`** (#161) writes and pushes patch bump files onto Dependabot and Renovate pull requests. oakum needs no bump file for a dependency-only change ([ADR-0040](../decisions/0040-dependency-updates-need-no-intent.md)), and `dependency-updates = "release"` plans the release when one is wanted, so the bot's branch is never written to.
+- **`generate` maps a catalog edit to its consumers** (#166). oakum's coverage already reads a changed catalog entry as a dependency update for the packages that resolve it.
+- **`sourcePaths`** (#167): per-package globs for sources outside the package directory. oakum reaches such changes through the dependency graph, excluded Cargo path dependencies and the lockfiles; a non-package folder does not count. A key restating build layout waits for a repository that needs it.
+- **`requireBumpFile`** (#168): a package an empty bump file does not satisfy. oakum's empty bump file covers every changed package ([ADR-0028](../decisions/0028-releaseless-bump-files-like-bumpy.md)). A real preference with no requester yet.
+- **`directBump: false`** and fixed groups syncing to their highest version (#155). oakum has no fixed groups, and its npm platform packages are built at release rather than kept as workspace members ([ADR-0041](../decisions/0041-ship-npm-binaries-in-platform-packages.md)).
+- **Fork pull requests in `ci comment`** (#160), resolved through `workflow_run`. oakum's comment job does not post on a fork's pull request and falls back to the job summary ([github-actions.md](../guide/github-actions.md)).
+- **Prerelease counters on registries without `latest`** (#164) and the `semver`-to-`verkit` swap (#158): no counterpart; oakum has no prereleases.
+
+Still open there: #153, a publish-target plugin system (npm, jsr, PyPI, VS Code marketplace), the direction [ADR-0013](../decisions/0013-no-plugin-runtime.md) rules out. Every merged pull request in the period is the maintainer's or a bot's.
