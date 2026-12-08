@@ -462,14 +462,36 @@ mod verifier {
         std::fs::write(root.join("dist").join(ZIP), "not an archive").expect("zip");
         assert!(!command.output().expect("run").status.success());
         assert_eq!(left(), 0, "a refusing run left a file");
+        // Interrupted while it lists an archive: an `unzip` shim marks its start,
+        // then holds the run there.
+        let shim = root.container().join("shim");
+        std::fs::create_dir(&shim).expect("shim dir");
+        let marker = root.container().join("listing");
+        std::fs::write(
+            shim.join("unzip"),
+            format!("#!/bin/sh\n: > '{}'\nsleep 1\n", marker.display()),
+        )
+        .expect("shim");
+        std::fs::set_permissions(
+            shim.join("unzip"),
+            std::os::unix::fs::PermissionsExt::from_mode(0o755),
+        )
+        .expect("chmod");
+        let path = format!(
+            "{}:{}",
+            shim.display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
         let mut child = command
+            .env("PATH", path)
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .spawn()
             .expect("spawn");
-        while left() == 0 && child.try_wait().expect("wait").is_none() {
+        while !marker.exists() && child.try_wait().expect("wait").is_none() {
             std::thread::yield_now();
         }
+        assert_eq!(left(), 1, "the run is listing, so its file exists");
         let _ = Command::new("kill")
             .args(["-TERM", &child.id().to_string()])
             .status();
