@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use oakum::manifest::{cargo_locked_versions, pnpm_locked_version};
+use oakum::manifest::{cargo_locked_versions, pnpm_importer_key, pnpm_locked_version};
 use oakum::plan::{
     reach, render_update_note, update_level, DependencyUpdate, Ecosystem, NoteChange, NoteLine,
     Package, PackageId, UpdateReach, Workspace,
@@ -280,12 +280,13 @@ impl Locks {
                 [from, to]
             }
             Ecosystem::Npm => {
-                let importer = root_files::pnpm_importer(workspace, owner).ok_or_else(|| {
-                    CliError::new(format!(
-                        "{} is not under the pnpm lockfile's directory",
+                let Some(lock_dir) = workspace.pnpm_lock_dir() else {
+                    return Err(CliError::unverified(format!(
+                        "unverified: {} reached {name} through pnpm-lock.yaml, but the workspace oakum discovered has no pnpm lock directory to read it from, so what it moved from cannot be named; this is an oakum defect, please report it",
                         owner.id()
-                    ))
-                })?;
+                    )));
+                };
+                let importer = pnpm_importer_key(lock_dir, owner.manifest_dir());
                 // pnpm writes a version's peers after it, `1.2.3(react@18)`.
                 let at = |side: usize| {
                     pnpm_locked_version(self.pnpm[side].as_deref(), &importer, name)
@@ -344,7 +345,33 @@ fn paired_majors(before: &[String], after: &[String]) -> ([Option<String>; 2], b
 
 #[cfg(test)]
 mod tests {
-    use super::paired_majors;
+    use oakum::plan::{Ecosystem, Package, PackageId, ResolvesDependenciesAt, Workspace};
+    use semver::Version;
+
+    use super::{paired_majors, Locks};
+
+    #[test]
+    fn an_npm_hit_without_a_pnpm_lock_directory_is_unverified() {
+        let web = Package::new(
+            PackageId::new(Ecosystem::Npm, "web"),
+            Version::new(1, 0, 0),
+            ResolvesDependenciesAt::Install,
+            true,
+            Vec::new(),
+        )
+        .with_manifest_dir("web");
+        let workspace = Workspace::new([web.clone()]).expect("workspace");
+        let locks = Locks {
+            cargo: [None, None],
+            pnpm: [None, None],
+            cargo_versions: Default::default(),
+        };
+        let err = locks
+            .change(&workspace, &web, "is-odd")
+            .expect_err("no lock directory to read");
+        assert!(err.is_unverified(), "{err:?}");
+        assert!(err.detail().contains("is-odd"), "{err:?}");
+    }
 
     fn read(before: &[&str], after: &[&str]) -> ([Option<String>; 2], bool) {
         let owned = |side: &[&str]| side.iter().map(|v| (*v).to_owned()).collect::<Vec<_>>();

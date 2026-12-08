@@ -33,6 +33,23 @@ pub use drift::{pnpm_lock_drift, PnpmLockDrift, PnpmLockDrifted, PnpmManifest};
 pub use installed::{pnpm_installed, pnpm_recorded, PnpmInstalled};
 pub use reach::{pnpm_lock_reach, pnpm_locked_version};
 
+/// The importer key pnpm uses for a member: its directory relative to the
+/// lockfile's, `.` for the same directory, and `../` steps for a member
+/// outside it. Both are repository-relative with `/` separators.
+#[must_use]
+pub fn pnpm_importer_key(lock_dir: &str, manifest_dir: &str) -> String {
+    let lock: Vec<&str> = lock_dir.split('/').filter(|s| !s.is_empty()).collect();
+    let member: Vec<&str> = manifest_dir.split('/').filter(|s| !s.is_empty()).collect();
+    let shared = lock.iter().zip(&member).take_while(|(a, b)| a == b).count();
+    let mut steps = vec![".."; lock.len() - shared];
+    steps.extend(&member[shared..]);
+    if steps.is_empty() {
+        String::from(".")
+    } else {
+        steps.join("/")
+    }
+}
+
 /// Lockfile formats whose importer and catalog shapes were measured: pnpm 9
 /// through 12 write `9.0`.
 const MEASURED_FORMATS: [&str; 1] = ["9.0"];
@@ -773,9 +790,31 @@ fn replace(text: &str, path: &[&str], value: &str) -> Result<String, PnpmLockLef
 #[cfg(test)]
 mod tests {
     use super::{
-        retarget_pnpm_lock, PnpmCatalogChange, PnpmCatalogRef, PnpmImporterChange, PnpmLockLeft,
-        PnpmLockLeftReason,
+        pnpm_importer_key, retarget_pnpm_lock, PnpmCatalogChange, PnpmCatalogRef,
+        PnpmImporterChange, PnpmLockLeft, PnpmLockLeftReason,
     };
+
+    /// Keys pnpm 12.26.0 wrote, `../other` among them.
+    #[test]
+    fn importer_keys_match_what_pnpm_writes() {
+        for (lock_dir, manifest_dir, importer) in [
+            ("", "packages/b", "packages/b"),
+            ("", "", "."),
+            ("js", "js", "."),
+            ("js", "js/packages/b", "packages/b"),
+            ("js", "tools/e", "../tools/e"),
+            ("js", "other", "../other"),
+            ("js", "jsx/b", "../jsx/b"),
+            ("js/app", "js/lib", "../lib"),
+            ("pkg", "", ".."),
+        ] {
+            assert_eq!(
+                pnpm_importer_key(lock_dir, manifest_dir),
+                importer,
+                "lock {lock_dir:?}, member {manifest_dir:?}"
+            );
+        }
+    }
 
     /// `pnpm install` output under pnpm 12.11.2 for a workspace where `b`
     /// depends on `a` as `workspace:^1.0.0` and `c` takes it from the catalog.

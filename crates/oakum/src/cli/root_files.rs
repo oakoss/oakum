@@ -5,8 +5,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use oakum::manifest::{
-    changed_catalog_entries, pnpm_lock_reach, root_changes, runtime_catalog_uses, RootChanges,
-    RootFile, RootFiles, RootReason,
+    changed_catalog_entries, pnpm_importer_key, pnpm_lock_reach, root_changes,
+    runtime_catalog_uses, RootChanges, RootFile, RootFiles, RootReason,
 };
 use oakum::plan::{Bounds, Ecosystem, Package, PackageId, Workspace};
 use oakum::state::Through;
@@ -316,24 +316,6 @@ pub(super) fn lock_targets(
     out
 }
 
-/// `package`'s importer key in the workspace's `pnpm-lock.yaml`.
-pub(super) fn pnpm_importer(workspace: &Workspace, package: &Package) -> Option<String> {
-    let dir = workspace.pnpm_lock_dir()?;
-    let at = package.manifest_dir();
-    let rest = if dir.is_empty() {
-        at
-    } else if at == dir {
-        ""
-    } else {
-        at.strip_prefix(dir)?.strip_prefix('/')?
-    };
-    Some(if rest.is_empty() {
-        String::from(".")
-    } else {
-        rest.to_owned()
-    })
-}
-
 /// Whether `changed` lists a root file a comparison reads, or a root file is a
 /// link, which [`compare_cargo`] reads whatever a non-empty diff names; asked
 /// before the reads that compare them.
@@ -483,7 +465,7 @@ fn lock_reach(
     }
     let base_text = git.blobs_or_absent(base, &[&path])?.pop().flatten();
     let head_text = head(&[&path])?.pop().flatten();
-    let reached = pnpm_lock_reach(base_text.as_deref(), head_text.as_deref()).map_err(
+    let mut reached = pnpm_lock_reach(base_text.as_deref(), head_text.as_deref()).map_err(
         |(side, err)| {
             CliError::unverified(format!(
                 "unverified: `{path}` does not parse at the {side} of the comparison, so which entries it changed is unknown: {err}"
@@ -491,11 +473,11 @@ fn lock_reach(
         },
     )?;
     let mut out = BTreeMap::new();
-    for (importer, names) in reached {
-        let project = joined(dir, &importer);
-        let Some(package) = workspace.packages().find(|package| {
-            package.id().ecosystem == Ecosystem::Npm && package.manifest_dir() == project
-        }) else {
+    for package in workspace
+        .packages()
+        .filter(|package| package.id().ecosystem == Ecosystem::Npm)
+    {
+        let Some(names) = reached.remove(&pnpm_importer_key(dir, package.manifest_dir())) else {
             continue;
         };
         out.insert(

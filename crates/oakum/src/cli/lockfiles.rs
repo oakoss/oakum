@@ -5,14 +5,14 @@
 use std::path::Path;
 
 use oakum::manifest::{
-    pnpm_installed, pnpm_lock_drift, PnpmInstalled, PnpmLockDrift, PnpmManifest,
+    pnpm_importer_key, pnpm_installed, pnpm_lock_drift, PnpmInstalled, PnpmLockDrift, PnpmManifest,
 };
 use oakum::plan::Workspace;
 
 use super::fs::{read_resolved_text, repo_path_display};
 use super::repository::Repository;
 use super::verdict::{LookReport, Refusal};
-use super::version::{pnpm_importer, PNPM_LOCK};
+use super::version::PNPM_LOCK;
 use super::CliError;
 
 /// Says nothing without a pnpm workspace or without its lockfile.
@@ -61,7 +61,7 @@ fn drift(
     let manifests: Vec<PnpmManifest> = projects
         .into_iter()
         .map(|dir| PnpmManifest {
-            importer: pnpm_importer(lock.dir, dir),
+            importer: pnpm_importer_key(lock.dir, dir),
             text: read_resolved_text(repo.dir(), &Path::new(dir).join("package.json"))
                 .map_err(|err| err.detail()),
         })
@@ -145,7 +145,7 @@ pub(super) fn pnpm_installs(
     }
     let wanted: Vec<(String, &str)> = wanted
         .iter()
-        .map(|&(dir, key)| (pnpm_importer(lock.dir, dir), key))
+        .map(|&(dir, key)| (pnpm_importer_key(lock.dir, dir), key))
         .collect();
     let wanted: Vec<(&str, &str)> = wanted
         .iter()
