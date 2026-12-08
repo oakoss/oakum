@@ -3323,6 +3323,51 @@ fn only_a_branch_headed_for_a_merge_counts_on_its_number() {
     assert_eq!(code, Some(0), "{stderr}");
 }
 
+/// The skill tells agents to read these paths of `status --json`; each must
+/// resolve on a real document, a `[]` path on a non-empty list.
+#[test]
+fn every_status_field_the_skill_names_is_in_the_document() {
+    let unversioned = "{\n  \"name\": \"x\"\n}\n";
+    let (_root, pkg) = plugin_repo(
+        "skill-fields",
+        &[(
+            "plugins/review-cycle/.claude-plugin/plugin.json",
+            unversioned,
+        )],
+        PLUGIN_VERSION_KEY,
+    );
+    let (code, skill, stderr) = support::fixture::oakum_exit(&pkg, &["skill"]);
+    assert_eq!(code, Some(0), "{stderr}");
+    let (code, json, stderr) = support::fixture::oakum_exit(&pkg, &["status", "--json"]);
+    assert_eq!(code, Some(0), "{stderr}");
+    let document: serde_json::Value = serde_json::from_str(&json).expect("json");
+
+    let paths: Vec<&str> = skill
+        .split('`')
+        .skip(1)
+        .step_by(2)
+        .filter(|span| span.starts_with('.') && !span.contains('/'))
+        .collect();
+    assert!(paths.contains(&".blocked[].reason"), "{paths:?}");
+    for path in paths {
+        let (field, rest) = path[1..].split_once("[]").unwrap_or((&path[1..], ""));
+        let value = &document[field];
+        assert!(!value.is_null(), "{path}: no `{field}` in {json}");
+        let Some(sub) = rest.strip_prefix('.') else {
+            assert!(rest.is_empty() || value.is_array(), "{path}: {value}");
+            continue;
+        };
+        let entries = value.as_array().expect("a list");
+        assert!(!entries.is_empty(), "{path}: `{field}` is empty in {json}");
+        for entry in entries {
+            assert!(
+                entry.get(sub).is_some(),
+                "{path}: an entry lacks `{sub}`: {entry}"
+            );
+        }
+    }
+}
+
 /// Planning that could not read a file is a look that did not happen, so
 /// `status` cannot call the plan blocked or clear.
 #[cfg(unix)]

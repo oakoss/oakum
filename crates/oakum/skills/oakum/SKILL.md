@@ -1,0 +1,57 @@
+---
+name: oakum
+description: >
+  Use when a change to a repository released with oakum needs a bump file,
+  when `oakum check` fails or reports uncovered packages, or when setting up or
+  upgrading oakum. Covers running oakum's commands and the judgment calls they
+  leave to you: the release note's wording and the bump level.
+metadata:
+  purpose: >
+    Teach an agent to drive oakum's commands and make the two calls oakum
+    cannot: whether a release note reads well, and whether a bump level matches
+    what users see.
+  type: core
+  library: '@oakoss/oakum'
+---
+
+# oakum
+
+oakum derives which packages a change releases, the versions they get, and what cascades to their dependents. Do not work any of that out yourself from a diff: the commands below compute it from the commits and the dependency graph, and a guess made from reading the code will disagree with them. Your part is judgment: the release note's wording, and whether the bump level matches what users of the package will see.
+
+Every command exits 0 when it is satisfied, 1 when it refuses (the message names the fix), and 2 when it could not decide, such as in a shallow clone. An exit of 2 is never a pass: fix what it names and run the command again.
+
+## Record a change
+
+Commit the change with a conventional message: `fix` asks for a patch, `feat` for a minor, and a `!` after the type or a `BREAKING CHANGE:` footer for a major; any other type (`refactor`, `perf`, `chore`) releases nothing. What comes next depends on `change-files` and `conventional-commits` in `.changeset/_config.toml`, both on unless set to `false`:
+
+- **Both on.** Run `oakum generate`. It reads every conventional commit on the branch and writes one bump file under `.changeset/`; `oakum generate --dry-run` prints it without writing. On a branch that already has a bump file, run `oakum generate --from <commit>`, naming the commit before this change, so earlier changes are not noted twice.
+- **Only `change-files` on.** Write the bump file with `oakum add --packages <name>:<level> --message <note>`, covering the packages `oakum check --strict` names as uncovered.
+- **Only `conventional-commits` on.** There are no bump files: the commit is the release intent, so its type is the level and its subject, after the type, is the release note. Make the judgments below on the commit instead.
+
+When `oakum generate` reports `no package bumps detected`, the change releases nothing unless `oakum check --strict` names a package as uncovered; cover only those.
+
+Then edit the bump file this change produced, never one from another change, and decide:
+
+- **The note.** It becomes the changelog entry of each package the file gives a level, read by someone months from now who never saw this branch; oakum writes the entries for dependents it releases. Say what changed for a user of the package and what they must do, not how the code changed. Rewrite the generated text when it does not.
+- **The level.** `patch` changes nothing a user relies on, `minor` adds without breaking, and `major` breaks something a user relied on: a removed or renamed item, a changed output, a refusal of input that used to work. The commit type chose the generated level; change it when the user-visible effect differs. Keep `major` for a break even on a 0.x package: with `versioning = "zero-major"` oakum advances the minor for it.
+- **The other packages.** Do not add a package only because it depends on one that changed: oakum releases dependents itself, from the dependency graph. When `oakum check --strict` names a package as changed but uncovered, judge it by its own users. If they see no change (it only follows a renamed call, say), cover it with `<name>: none` in the same bump file; otherwise give it the level its users see. A level `oakum check` suggests comes from the commit type, not from that judgment.
+
+Commit the bump file on the same branch as the change: a pull request sees only what is committed, so `oakum check` warns about a bump file that covers a package on disk but not in `HEAD`. Never edit a version, a changelog, or a lockfile yourself: `oakum version` writes them from the bump files.
+
+## Verify
+
+Run `oakum check --strict`, as the workflow CI runs it does. It fails on anything `oakum version` would refuse and on any changed package no bump file covers; plain `oakum check` reports uncovered packages but still exits 0. `oakum check --strict --explain` also shows each bump and whether each dependent cascades and why.
+
+An exit of 0 means each changed package is covered, not that its level still fits: a breaking commit added after a `patch` bump file still passes. After adding commits, check the level against them again. The warning about a bump file not in `HEAD` also exits 0.
+
+For a machine-readable view, read `oakum status --json`. Its exit code stays 0 even when the plan cannot be versioned, so read the document:
+
+- `.blocked[]`: each problem `oakum version` would refuse, as `.blocked[].reason`, `.blocked[].package`, and `.blocked[].detail`. Empty means the plan can be versioned.
+- `.uncovered[]`: changed packages no bump file covers.
+- `.packages[]`: the planned releases, as `.packages[].name`, `.packages[].from`, `.packages[].to`, and `.packages[].bump`.
+
+## Set up and upgrade
+
+To adopt oakum, run `oakum init` and do each `next:` step it prints, including pinning oakum's version (without a pin, `oakum check` and the release commands, such as `oakum add`, `oakum generate`, and `oakum version`, exit 2). Add the workflow it prints (`oakum workflow` prints it again), commit, and run `oakum check --strict`. To come from another release tool, run `oakum migrate` and work through the steps it lists under `remaining`.
+
+A pull request that raises oakum's version needs nothing more. Run `oakum upgrade` only when `oakum check` or a warning says a file oakum generated is out of date, and commit what it changes to that same pull request.

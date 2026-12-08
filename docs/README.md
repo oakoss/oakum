@@ -8,6 +8,7 @@
 - [Running oakum in GitHub Actions](guide/github-actions.md)
 - [Publishing after the tag](guide/publishing.md)
 - [Migrating to oakum](guide/migrating.md) from changesets, knope or bumpy
+- [The agent skill](guide/agent-skill.md) for coding agents
 
 The rest of this page is for contributors: where each kind of document lives, and the decisions, research, specs and ideas behind the tool.
 
