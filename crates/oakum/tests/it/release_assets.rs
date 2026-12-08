@@ -1,0 +1,372 @@
+//! `scripts/release-assets.sh` against assets the real release scripts pack:
+//! the gate the release workflow runs before anything is uploaded.
+
+#![cfg(unix)]
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use crate::support;
+use support::fixture::{git, git_env, git_repo, Fixture};
+use support::workspace_root;
+
+/// The repository files the release scripts read, copied into a fixture: the
+/// scripts pack from the checkout they live in, and `release-source.sh`
+/// archives its `HEAD`.
+const SHIPPED: [&str; 10] = [
+    "scripts/release-archive.sh",
+    "scripts/release-assets.sh",
+    "scripts/release-assets.txt",
+    "scripts/release-sha256.sh",
+    "scripts/release-source.sh",
+    "crates/oakum/CHANGELOG.md",
+    "crates/oakum/Cargo.toml",
+    "crates/oakum/schema.json",
+    "LICENSE",
+    "README.md",
+];
+
+const ZIP: &str = "oakum-x86_64-pc-windows-msvc.zip";
+const TAR: &str = "oakum-x86_64-unknown-linux-gnu.tar.xz";
+
+/// Every asset `release-assets.txt` pins, packed by the real scripts from a
+/// stand-in binary, in `dist/` of the returned fixture. `None` when a tool the
+/// scripts need is missing.
+fn packed(label: &str) -> Option<Fixture> {
+    for tool in ["xz", "zip", "unzip"] {
+        if !on_path(tool) {
+            support::skip(&format!("{tool} is not on PATH"));
+            return None;
+        }
+    }
+    let root = git_repo("release-assets", label);
+    let source = workspace_root();
+    for file in SHIPPED {
+        copy(&source.join(file), &root.join(file));
+    }
+    for entry in std::fs::read_dir(source.join("crates/oakum/schemas")).expect("schemas") {
+        let path = entry.expect("schema").path();
+        copy(
+            &path,
+            &root
+                .join("crates/oakum/schemas")
+                .join(path.file_name().unwrap()),
+        );
+    }
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-q", "-m", "release"]);
+    let list = std::fs::read_to_string(root.join("scripts/release-assets.txt")).expect("list");
+    for archive in list.lines() {
+        let (stem, exe) = if let Some(stem) = archive.strip_suffix(".zip") {
+            (stem, "oakum.exe")
+        } else if let Some(stem) = archive.strip_suffix(".tar.xz") {
+            (stem, "oakum")
+        } else {
+            continue;
+        };
+        let target = stem.trim_start_matches("oakum-");
+        let binary = root.join("target").join(target).join("release").join(exe);
+        std::fs::create_dir_all(binary.parent().unwrap()).expect("release dir");
+        std::fs::write(&binary, "stand-in").expect("binary");
+        succeeds(&root, "scripts/release-archive.sh", &[target, "dist"]);
+    }
+    succeeds(&root, "scripts/release-source.sh", &["1.2.3", "dist"]);
+    std::fs::write(root.join("dist/oakum.rb"), "class Oakum < Formula\nend\n").expect("formula");
+    Some(root)
+}
+
+fn on_path(tool: &str) -> bool {
+    Command::new("sh")
+        .args(["-c", &format!("command -v {tool}")])
+        .output()
+        .is_ok_and(|output| output.status.success())
+}
+
+fn copy(from: &Path, to: &PathBuf) {
+    std::fs::create_dir_all(to.parent().unwrap()).expect("parent");
+    std::fs::copy(from, to).unwrap_or_else(|err| panic!("{}: {err}", from.display()));
+}
+
+fn run(root: &Path, script: &str, args: &[&str]) -> Output {
+    let mut command = Command::new(root.join(script));
+    git_env(&mut command, root);
+    command.args(args).current_dir(root).output().expect(script)
+}
+
+fn succeeds(root: &Path, script: &str, args: &[&str]) {
+    let output = run(root, script, args);
+    assert!(
+        output.status.success(),
+        "{script} {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// The verifier's run over `dist/`: its exit, and stderr.
+fn verify(root: &Path) -> (bool, String) {
+    let output = run(root, "scripts/release-assets.sh", &["dist"]);
+    (
+        output.status.success(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+    )
+}
+
+/// A refusing run names `asset` and still reaches its summary, so every asset
+/// after it was checked too.
+fn assert_names(root: &Path, asset: &str, says: &str) {
+    let (ok, stderr) = verify(root);
+    assert!(!ok, "the verifier passed a broken {asset}");
+    assert!(stderr.contains(&format!("{asset} {says}")), "{stderr}");
+    assert!(
+        stderr.contains("problem(s) in dist"),
+        "no summary: {stderr}"
+    );
+}
+
+#[test]
+fn every_asset_the_scripts_pack_passes() {
+    let Some(root) = packed("good") else { return };
+    let output = run(&root, "scripts/release-assets.sh", &["dist"]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stdout).contains("holds every pinned asset"));
+}
+
+#[test]
+fn a_zip_missing_a_schema_is_named() {
+    let Some(root) = packed("zip-no-schema") else {
+        return;
+    };
+    let status = Command::new("zip")
+        .args(["-q", "-d", ZIP, "schemas/check-report.v1.json"])
+        .current_dir(root.join("dist"))
+        .status()
+        .expect("zip");
+    assert!(status.success());
+    assert_names(&root, ZIP, "holds");
+}
+
+#[test]
+fn a_tar_missing_a_schema_is_named() {
+    let Some(root) = packed("tar-no-schema") else {
+        return;
+    };
+    let stage = root.join("stage");
+    std::fs::create_dir(&stage).expect("stage");
+    let stem = TAR.trim_end_matches(".tar.xz");
+    let tar = |args: &[&str]| {
+        let status = Command::new("tar").args(args).status().expect("tar");
+        assert!(status.success(), "tar {args:?}");
+    };
+    let archive = root.join("dist").join(TAR);
+    tar(&[
+        "-xJf",
+        archive.to_str().unwrap(),
+        "-C",
+        stage.to_str().unwrap(),
+    ]);
+    std::fs::remove_file(stage.join(stem).join("schemas/release-state.v1.json")).expect("rm");
+    tar(&[
+        "-cJf",
+        archive.to_str().unwrap(),
+        "-C",
+        stage.to_str().unwrap(),
+        stem,
+    ]);
+    assert_names(&root, TAR, "holds");
+}
+
+#[test]
+fn an_unreadable_archive_is_named_and_the_run_still_ends_in_a_summary() {
+    let Some(root) = packed("unreadable") else {
+        return;
+    };
+    std::fs::write(root.join("dist").join(TAR), "not an archive").expect("tar");
+    std::fs::write(root.join("dist").join(ZIP), "not an archive").expect("zip");
+    let (ok, stderr) = verify(&root);
+    assert!(!ok);
+    for asset in [TAR, ZIP] {
+        let (why, said) = listing_report(&stderr, asset);
+        assert!(why.starts_with("exit "), "{stderr}");
+        assert!(!said.is_empty(), "no reason for {asset}: {stderr}");
+    }
+    assert!(
+        stderr.contains("problem(s) in dist"),
+        "no summary: {stderr}"
+    );
+}
+
+/// What the verifier says about an archive it cannot list: the `(…)` after the
+/// name, and the indented lines the tool printed, which never hold unzip's
+/// `[<file>]` header.
+fn listing_report(stderr: &str, asset: &str) -> (String, Vec<String>) {
+    let named = format!("{asset} cannot be listed (");
+    let mut lines = stderr.lines().skip_while(|line| !line.contains(&named));
+    let head = lines
+        .next()
+        .unwrap_or_else(|| panic!("{asset} is not named: {stderr}"));
+    let why = head
+        .rsplit_once('(')
+        .map_or("", |(_, why)| why.trim_end_matches(')'))
+        .to_owned();
+    let said: Vec<String> = lines
+        .take_while(|line| line.starts_with("  "))
+        .map(str::to_owned)
+        .collect();
+    assert!(
+        said.iter().all(|line| !line.trim_start().starts_with('[')),
+        "{stderr}"
+    );
+    (why, said)
+}
+
+/// The verifier over `dist/` with `tool` replaced on `PATH` by a shell script
+/// whose body may run the real one as `"$REAL"`.
+fn verify_with(root: &Fixture, tool: &str, body: &str) -> (bool, String) {
+    let real = String::from_utf8(
+        Command::new("sh")
+            .args(["-c", &format!("command -v {tool}")])
+            .output()
+            .expect("sh")
+            .stdout,
+    )
+    .expect("path");
+    let shim = root.container().join("shim");
+    std::fs::create_dir_all(&shim).expect("shim dir");
+    let script = shim.join(tool);
+    std::fs::write(
+        &script,
+        format!("#!/bin/sh\nREAL='{}'\n{body}\n", real.trim()),
+    )
+    .expect("shim");
+    std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+        .expect("chmod");
+    let path = format!(
+        "{}:{}",
+        shim.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let mut command = Command::new(root.join("scripts/release-assets.sh"));
+    git_env(&mut command, root);
+    let output = command
+        .arg("dist")
+        .env("PATH", path)
+        .current_dir(root)
+        .output()
+        .expect("release-assets");
+    (
+        output.status.success(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+    )
+}
+
+/// A listing tool that warns on stderr and exits 0 (GNU tar on a pax header
+/// bsdtar wrote) has listed the archive; the warning is not a member.
+#[test]
+fn a_warning_from_the_listing_tool_is_not_a_member() {
+    let Some(root) = packed("warning") else {
+        return;
+    };
+    let (ok, stderr) = verify_with(
+        &root,
+        "unzip",
+        "echo 'unzip: a warning' >&2\nexec \"$REAL\" \"$@\"",
+    );
+    assert!(ok, "{stderr}");
+    assert!(
+        stderr.contains("unzip: a warning"),
+        "the warning is still shown: {stderr}"
+    );
+}
+
+/// GNU tar warns before its error, so the error is reported beside the
+/// warnings rather than lost behind the first of them.
+#[test]
+fn a_failed_listing_reports_everything_the_tool_said() {
+    let Some(root) = packed("warn-then-fail") else {
+        return;
+    };
+    let (ok, stderr) = verify_with(
+        &root,
+        "tar",
+        "echo 'tar: a warning' >&2\necho 'tar: the real error' >&2\nexit 2",
+    );
+    assert!(!ok);
+    let (why, said) = listing_report(&stderr, TAR);
+    assert_eq!(why, "exit 2", "{stderr}");
+    assert!(
+        said.iter().any(|line| line.contains("the real error")),
+        "{stderr}"
+    );
+}
+
+/// A tool killed partway has printed part of a listing; a member name is not
+/// the reason.
+#[test]
+fn a_killed_listing_names_the_signal() {
+    let Some(root) = packed("killed") else {
+        return;
+    };
+    let (ok, stderr) = verify_with(&root, "tar", "echo 'a-member/'\nkill -9 $$");
+    assert!(!ok);
+    let (why, said) = listing_report(&stderr, TAR);
+    assert_eq!(why, "killed by signal 9", "{stderr}");
+    assert!(
+        said.iter().all(|line| !line.contains("a-member/")),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn a_checksum_that_does_not_match_is_named() {
+    let Some(root) = packed("bad-sum") else {
+        return;
+    };
+    let sum = root.join("dist").join(format!("{TAR}.sha256"));
+    let text = std::fs::read_to_string(&sum).expect("sum");
+    let flipped = if text.starts_with('0') { "1" } else { "0" };
+    std::fs::write(&sum, format!("{flipped}{}", &text[1..])).expect("sum");
+    assert_names(
+        &root,
+        &format!("{TAR}.sha256:"),
+        &format!("{TAR} does not match its sha256"),
+    );
+}
+
+/// An end-of-central-directory record alone: a zip that `unzip -Z1` refuses
+/// as empty rather than listing nothing.
+#[test]
+fn a_zip_with_no_members_is_named() {
+    let Some(root) = packed("empty-zip") else {
+        return;
+    };
+    let mut empty = b"PK\x05\x06".to_vec();
+    empty.extend([0; 18]);
+    std::fs::write(root.join("dist").join(ZIP), empty).expect("zip");
+    assert_names(&root, ZIP, "cannot be listed");
+    let stderr = verify(&root).1;
+    let (_, said) = listing_report(&stderr, ZIP);
+    assert!(!said.is_empty(), "no reason: {stderr}");
+}
+
+#[test]
+fn a_sum_file_with_no_sum_lines_is_named() {
+    let Some(root) = packed("no-sums") else {
+        return;
+    };
+    std::fs::write(root.join("dist/sha256.sum"), "not a sum\n\n").expect("sums");
+    let (ok, stderr) = verify(&root);
+    assert!(!ok);
+    assert!(
+        stderr.contains("sha256.sum: not a `<sha256> *<name>` line"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("unbound variable"), "{stderr}");
+    assert!(
+        stderr.contains("problem(s) in dist"),
+        "no summary: {stderr}"
+    );
+}
