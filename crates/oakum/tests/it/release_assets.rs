@@ -184,14 +184,19 @@ fn an_unreadable_archive_is_named_and_the_run_still_ends_in_a_summary() {
     let Some(root) = packed("unreadable") else {
         return;
     };
-    std::fs::write(root.join("dist").join(TAR), "not an archive").expect("tar");
-    std::fs::write(root.join("dist").join(ZIP), "not an archive").expect("zip");
+    for asset in [TAR, ZIP, "source.tar.gz"] {
+        std::fs::write(root.join("dist").join(asset), "not an archive").expect("archive");
+    }
     let (ok, stderr) = verify(&root);
     assert!(!ok);
-    for asset in [TAR, ZIP] {
+    for asset in [TAR, ZIP, "source.tar.gz"] {
         let (why, said) = listing_report(&stderr, asset);
         assert!(why.starts_with("exit "), "{stderr}");
         assert!(!said.is_empty(), "no reason for {asset}: {stderr}");
+        assert!(
+            !stderr.contains(&format!("{asset} holds")),
+            "an archive that cannot be listed is not compared: {stderr}"
+        );
     }
     assert!(
         stderr.contains("problem(s) in dist"),
@@ -350,6 +355,51 @@ fn a_zip_with_no_members_is_named() {
     let stderr = verify(&root).1;
     let (_, said) = listing_report(&stderr, ZIP);
     assert!(!said.is_empty(), "no reason: {stderr}");
+}
+
+/// An unreadable sum file or archive is named for what it is, not as a
+/// mismatch, and the run still reaches its summary. Root reads anything, so
+/// the case cannot be built there.
+#[test]
+fn an_unreadable_sum_file_or_archive_is_named() {
+    let Some(root) = packed("unreadable-sums") else {
+        return;
+    };
+    if Command::new("id")
+        .arg("-u")
+        .output()
+        .is_ok_and(|out| out.stdout == b"0\n")
+    {
+        support::skip("root reads a mode-000 file");
+        return;
+    }
+    let lock = |name: &str| {
+        std::fs::set_permissions(
+            root.join("dist").join(name),
+            std::os::unix::fs::PermissionsExt::from_mode(0o000),
+        )
+        .expect("chmod");
+    };
+    lock("sha256.sum");
+    lock(TAR);
+    let (ok, stderr) = verify(&root);
+    for name in ["sha256.sum", TAR] {
+        std::fs::set_permissions(
+            root.join("dist").join(name),
+            std::os::unix::fs::PermissionsExt::from_mode(0o644),
+        )
+        .expect("chmod back");
+    }
+    assert!(!ok);
+    assert!(stderr.contains("sha256.sum cannot be read"), "{stderr}");
+    assert!(
+        stderr.contains(&format!("{TAR}.sha256: {TAR} cannot be read to hash")),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("problem(s) in dist"),
+        "no summary: {stderr}"
+    );
 }
 
 #[test]
