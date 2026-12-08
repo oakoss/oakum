@@ -30,6 +30,7 @@ mod pnpm_lockfile;
 mod pr_status_cli;
 mod prettier_oracle;
 mod reachable_tags;
+mod release_assets;
 mod release_cli;
 mod require_signed_commits;
 mod status_cli;

@@ -30,7 +30,7 @@ pub(super) const SCHEMA_VERSION: u32 = 1;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "kebab-case")]
-enum LookOutcome {
+pub(super) enum LookOutcome {
     Ok,
     Reported,
     Unverified,

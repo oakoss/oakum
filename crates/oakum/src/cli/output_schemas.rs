@@ -139,13 +139,93 @@ fn each_committed_schema_is_what_its_type_generates() {
 }
 
 /// A consumer holding an older document needs its schema, so a version bump
-/// adds a file and keeps the ones before it.
+/// adds a file and keeps the ones before it. The current version's file is the
+/// golden test's, which may be writing it.
 #[test]
 fn every_schema_version_stays_published() {
     for document in &DOCUMENTS {
-        for version in 1..=document.version {
+        for version in 1..document.version {
             let path = schemas_dir().join(file_name(document.stem, version));
             assert!(path.is_file(), "{} is missing", path.display());
         }
     }
+}
+
+/// Every variant of `$ty`, in an array the `match` keeps complete: a new
+/// variant fails to compile here until it is listed.
+macro_rules! every {
+    ($ty:ident: $($variant:ident),+ $(,)?) => {{
+        let all = [$($ty::$variant),+];
+        for value in &all {
+            match value {
+                $($ty::$variant)|+ => {}
+            }
+        }
+        all
+    }};
+}
+
+/// Holds each value to its `$def` in `document`'s schema. Generated rather than
+/// read from disk, so regeneration never races it; the golden test holds the
+/// committed file equal to what this generates.
+fn each_value_fits<T: serde::Serialize>(document: &Document, def: &str, values: &[T]) {
+    let file = file_name(document.stem, document.version);
+    let committed: Value =
+        serde_json::from_str(&(document.generate)(document.stem, document.version))
+            .expect("a schema is JSON");
+    let schema = serde_json::json!({
+        "$schema": committed["$schema"],
+        "$defs": committed["$defs"],
+        "$ref": format!("#/$defs/{def}"),
+    });
+    let validator =
+        jsonschema::validator_for(&schema).unwrap_or_else(|err| panic!("{file} {def}: {err}"));
+    for value in values {
+        let wire = serde_json::to_value(value).expect("a value serializes");
+        assert!(
+            validator.is_valid(&wire),
+            "{file} {def} refuses {wire}, which oakum writes"
+        );
+    }
+}
+
+/// The integration tests' documents reach only the values their fixtures
+/// produce, so a value no fixture produces is held to the schema here.
+#[test]
+fn every_enum_value_fits_its_committed_schema() {
+    use super::check_report::LookOutcome;
+    use oakum::state::{
+        BlockedReason, BumpName, CoverageLook, EcosystemName, RenderTarget, RetiredLook,
+        UnlinkedLook,
+    };
+
+    let [state, report] = &DOCUMENTS;
+    let blocked =
+        every!(BlockedReason: HandSet, Template, Manifest, ExtraFile, Lockfile, Changelog);
+    each_value_fits(state, "BlockedReason", &blocked);
+    let bumps = every!(BumpName: Patch, Minor, Major);
+    each_value_fits(state, "BumpName", &bumps);
+    each_value_fits(report, "BumpName", &bumps);
+    let ecosystems = every!(EcosystemName: Cargo, Npm);
+    each_value_fits(state, "EcosystemName", &ecosystems);
+    each_value_fits(report, "EcosystemName", &ecosystems);
+    let targets = every!(RenderTarget: Status, Changelog, GithubRelease, Comment, Summary);
+    each_value_fits(state, "RenderTarget", &targets);
+    each_value_fits(
+        state,
+        "CoverageLook",
+        &every!(CoverageLook: Ran, Failed, NotAsked),
+    );
+    each_value_fits(
+        state,
+        "RetiredLook",
+        &every!(RetiredLook: Ran, Failed, NotAsked),
+    );
+    each_value_fits(
+        state,
+        "UnlinkedLook",
+        &every!(UnlinkedLook: Ran, Failed, NotAsked),
+    );
+    let outcomes = every!(LookOutcome: Ok, Reported, Unverified, Error, NotAsked);
+    each_value_fits(report, "LookOutcome", &outcomes);
 }

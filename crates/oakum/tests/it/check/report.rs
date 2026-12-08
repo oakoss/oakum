@@ -786,8 +786,8 @@ fn both_refusals_from_one_look_reach_the_document() {
 fn the_scope_counts_differ_when_a_package_is_excluded() {
     let root = mixed_workspace("json-scope-counts", "exclude = [\"beta\"]\n");
 
-    let (_, document, _) = oakum_exit(&root, &["check", "--json"]);
-    let parsed = crate::support::output_schema::check_report(&document);
+    let (_, document, stderr) = oakum_exit(&root, &["check", "--json"]);
+    let parsed = crate::support::output_schema::check_report_beside(&document, &stderr);
     assert_eq!(
         parsed["scope"]["packages"], 2,
         "both members are present: {document}"
@@ -1024,4 +1024,12 @@ fn an_uncovered_change_without_strict_is_reported_not_refused() {
         "the commit names the level the fix asks for: {stderr}"
     );
     assert!(!stderr.contains("error:"), "{stderr}");
+}
+
+/// A run that crashed or refused writes no document; the parse failure still
+/// says why.
+#[test]
+#[should_panic(expected = "oakum said why")]
+fn a_run_with_no_document_shows_its_stderr() {
+    crate::support::output_schema::check_report_beside("", "oakum said why");
 }

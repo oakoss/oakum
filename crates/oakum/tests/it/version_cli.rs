@@ -283,8 +283,8 @@ fn a_killed_consume_leaves_every_bump_file_on_disk() {
 
         // The fixture's `.git` is a bare marker, so other looks refuse too;
         // only the staging row shows what this kill left for `check`.
-        let (_code, document, _) = support::fixture::oakum_exit(&root, &["check", "--json"]);
-        let parsed = support::output_schema::check_report(&document);
+        let (_code, document, stderr) = support::fixture::oakum_exit(&root, &["check", "--json"]);
+        let parsed = support::output_schema::check_report_beside(&document, &stderr);
         let row = parsed["looks"]
             .as_array()
             .expect("looks")
@@ -3239,9 +3239,9 @@ fn status_blocks_exactly_what_version_refuses() {
         assert_eq!(got, reasons, "{label}: {json}");
         // `check` gates on the same refusals: hand-set versions in its tag
         // look, the rest in its `version` look.
-        let (_, document, _) = support::fixture::oakum_exit(&dir, &["check", "--json"]);
+        let (_, document, stderr) = support::fixture::oakum_exit(&dir, &["check", "--json"]);
         assert_eq!(tree(&root), before, "{label}: check wrote a file");
-        let looks = support::output_schema::check_report(&document);
+        let looks = support::output_schema::check_report_beside(&document, &stderr);
         let version_look = looks["looks"]
             .as_array()
             .and_then(|rows| rows.iter().find(|row| row["look"] == "version"))
