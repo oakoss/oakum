@@ -65,17 +65,20 @@ fn refuse_unevaluated(schema: &mut Value) {
     if map.contains_key("properties") {
         map.insert("unevaluatedProperties".into(), false.into());
     }
-    for keyword in ["properties", "$defs"] {
+    for keyword in ["properties", "$defs", "patternProperties"] {
         if let Some(Value::Object(children)) = map.get_mut(keyword) {
             children.values_mut().for_each(refuse_unevaluated);
         }
     }
-    for keyword in ["oneOf", "anyOf", "allOf"] {
+    for keyword in ["oneOf", "anyOf", "allOf", "prefixItems"] {
         if let Some(Value::Array(children)) = map.get_mut(keyword) {
             children.iter_mut().for_each(refuse_unevaluated);
         }
     }
-    if let Some(items) = map.get_mut("items") {
-        refuse_unevaluated(items);
+    // Not `not` or `if`: tightening a schema there loosens the one around it.
+    for keyword in ["items", "additionalProperties", "then", "else"] {
+        if let Some(child) = map.get_mut(keyword) {
+            refuse_unevaluated(child);
+        }
     }
 }

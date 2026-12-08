@@ -116,12 +116,17 @@ fn each_committed_schema_is_what_its_type_generates() {
     for document in &DOCUMENTS {
         let path = schemas_dir().join(file_name(document.stem, document.version));
         let generated = (document.generate)(document.stem, document.version);
-        let on_disk = std::fs::read_to_string(&path).unwrap_or_default();
+        let on_disk = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(err) => panic!("{}: {err}", path.display()),
+        };
         if on_disk == generated {
             continue;
         }
         if write {
-            std::fs::create_dir_all(schemas_dir()).expect("schemas dir");
+            std::fs::create_dir_all(schemas_dir())
+                .unwrap_or_else(|err| panic!("{}: {err}", schemas_dir().display()));
             std::fs::write(&path, &generated)
                 .unwrap_or_else(|err| panic!("{}: {err}", path.display()));
             continue;
