@@ -11,9 +11,9 @@ use cap_std::fs::Dir;
 use clap::Args;
 use oakum::config::ExtraFileFormat;
 use oakum::manifest::{
-    cargo_package_version_inherits_workspace, replace_json_at_key, retarget_cargo_lock,
-    retarget_pnpm_lock, rewrite_dependencies, set_json_string, set_toml_string, CargoLockBump,
-    PnpmCatalogChange, PnpmCatalogRef, PnpmImporterChange,
+    cargo_package_version_inherits_workspace, pnpm_importer_key, replace_json_at_key,
+    retarget_cargo_lock, retarget_pnpm_lock, rewrite_dependencies, set_json_string,
+    set_toml_string, CargoLockBump, PnpmCatalogChange, PnpmCatalogRef, PnpmImporterChange,
 };
 use oakum::plan::{
     AggregatedBump, BumpFile, ChangeSource, DeclaredRange, Ecosystem, Package, PackageId, Plan,
@@ -1092,7 +1092,7 @@ fn plan_pnpm_lock_write(
         if package.id().ecosystem != Ecosystem::Npm {
             continue;
         }
-        let importer = pnpm_importer(lock_dir, package.manifest_dir());
+        let importer = pnpm_importer_key(lock_dir, package.manifest_dir());
         let mut edges = Vec::new();
         for dep in package.dependencies() {
             if !new_versions.contains_key(&dep.on_id()) {
@@ -1158,22 +1158,6 @@ fn plan_pnpm_lock_write(
         .map(|left| format!("{}: left {left}", repo_path_display(&path)))
         .collect();
     Ok((Some(PlannedWrite::new(path, original, retarget.text)), left))
-}
-
-/// The importer key pnpm uses for a member: its directory relative to the
-/// lockfile's, `.` for the same directory, and `../` steps for a member
-/// outside it. Both are repository-relative with `/` separators.
-pub(super) fn pnpm_importer(lock_dir: &str, manifest_dir: &str) -> String {
-    let lock: Vec<&str> = lock_dir.split('/').filter(|s| !s.is_empty()).collect();
-    let member: Vec<&str> = manifest_dir.split('/').filter(|s| !s.is_empty()).collect();
-    let shared = lock.iter().zip(&member).take_while(|(a, b)| a == b).count();
-    let mut steps = vec![".."; lock.len() - shared];
-    steps.extend(&member[shared..]);
-    if steps.is_empty() {
-        String::from(".")
-    } else {
-        steps.join("/")
-    }
 }
 
 fn plan_workspace_package_version(
@@ -1307,7 +1291,7 @@ fn cargo_lock_path(workspace: &Workspace) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::super::write_set::{LeftChanged, WriteSetFailure, HEAD_FILES};
-    use super::{in_context, pnpm_importer, with_recovery, PlanningFailure, Refusals};
+    use super::{in_context, with_recovery, PlanningFailure, Refusals};
     use crate::cli::CliError;
     use oakum::state::BlockedReason;
     use std::io;
@@ -1414,25 +1398,5 @@ mod tests {
             Vec::new(),
         );
         assert_eq!(with_recovery(&failure), failure.to_string());
-    }
-
-    #[test]
-    fn importer_keys_match_what_pnpm_writes() {
-        for (lock_dir, manifest_dir, importer) in [
-            ("", "packages/b", "packages/b"),
-            ("", "", "."),
-            ("js", "js", "."),
-            ("js", "js/packages/b", "packages/b"),
-            ("js", "tools/e", "../tools/e"),
-            ("js", "jsx/b", "../jsx/b"),
-            ("js/app", "js/lib", "../lib"),
-            ("pkg", "", ".."),
-        ] {
-            assert_eq!(
-                pnpm_importer(lock_dir, manifest_dir),
-                importer,
-                "lock {lock_dir:?}, member {manifest_dir:?}"
-            );
-        }
     }
 }

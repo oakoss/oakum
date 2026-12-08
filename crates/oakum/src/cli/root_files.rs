@@ -316,24 +316,6 @@ pub(super) fn lock_targets(
     out
 }
 
-/// `package`'s importer key in the workspace's `pnpm-lock.yaml`.
-pub(super) fn pnpm_importer(workspace: &Workspace, package: &Package) -> Option<String> {
-    let dir = workspace.pnpm_lock_dir()?;
-    let at = package.manifest_dir();
-    let rest = if dir.is_empty() {
-        at
-    } else if at == dir {
-        ""
-    } else {
-        at.strip_prefix(dir)?.strip_prefix('/')?
-    };
-    Some(if rest.is_empty() {
-        String::from(".")
-    } else {
-        rest.to_owned()
-    })
-}
-
 /// Whether `changed` lists a root file a comparison reads, or a root file is a
 /// link, which [`compare_cargo`] reads whatever a non-empty diff names; asked
 /// before the reads that compare them.

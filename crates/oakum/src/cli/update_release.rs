@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use oakum::manifest::{cargo_locked_versions, pnpm_locked_version};
+use oakum::manifest::{cargo_locked_versions, pnpm_importer_key, pnpm_locked_version};
 use oakum::plan::{
     reach, render_update_note, update_level, DependencyUpdate, Ecosystem, NoteChange, NoteLine,
     Package, PackageId, UpdateReach, Workspace,
@@ -280,12 +280,10 @@ impl Locks {
                 [from, to]
             }
             Ecosystem::Npm => {
-                let importer = root_files::pnpm_importer(workspace, owner).ok_or_else(|| {
-                    CliError::new(format!(
-                        "{} is not under the pnpm lockfile's directory",
-                        owner.id()
-                    ))
-                })?;
+                let Some(lock_dir) = workspace.pnpm_lock_dir() else {
+                    return Ok(None);
+                };
+                let importer = pnpm_importer_key(lock_dir, owner.manifest_dir());
                 // pnpm writes a version's peers after it, `1.2.3(react@18)`.
                 let at = |side: usize| {
                     pnpm_locked_version(self.pnpm[side].as_deref(), &importer, name)
