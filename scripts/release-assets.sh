@@ -59,18 +59,54 @@ check_sums() {
   else
     wanted=${file%.sha256}
   fi
-  if [ "$(printf '%s\n' "${named[@]}" | sort)" != "$wanted" ]; then
-    fail "$file names"$'\n'"$(printf '%s\n' "${named[@]}")"$'\n'"not"$'\n'"$wanted"
+  # `${named[@]+…}`: bash 3.2 reads an empty array as unset under `set -u`.
+  if [ "$(printf '%s\n' ${named[@]+"${named[@]}"} | sort)" != "$wanted" ]; then
+    fail "$file names"$'\n'"$(printf '%s\n' ${named[@]+"${named[@]}"})"$'\n'"not"$'\n'"$wanted"
   fi
+}
+
+# Lists an archive into `listing`, or names one that cannot be listed: a failed
+# listing inside `$(…)` would otherwise end the run before the summary. Stderr
+# stays out of `listing`, so a warning (GNU tar on a pax header) is never read
+# as a member.
+#
+# A failure is reported with everything the tool said, indented beneath it:
+# GNU tar warns before its error, and unzip wraps one across lines.
+list_archive() {
+  local errors status=0 said
+  errors=$(mktemp) || {
+    fail "no temporary file to list $name with"
+    return 1
+  }
+  listing=$("$@" 2>"$errors") || status=$?
+  if [ "$status" -eq 0 ]; then
+    cat "$errors" >&2
+    rm -f "$errors"
+    return 0
+  fi
+  # unzip opens its stderr with a `[<file>]` line.
+  said=$(sed -e '/^\[.*\]$/d' -e '/^[[:space:]]*$/d' -e 's/^[[:space:]]*/  /' "$errors")
+  rm -f "$errors"
+  if [ "$status" -gt 128 ]; then
+    status="killed by signal $((status - 128))"
+  else
+    # unzip reports an empty zip on stdout; a killed tool's stdout is a partial
+    # listing, so it is never read as the reason.
+    [ -n "$said" ] || said=$(sed -e '/^[[:space:]]*$/d' -e 's/^[[:space:]]*/  /' <<<"$listing")
+    status="exit $status"
+  fi
+  fail "$name cannot be listed ($status)${said:+$'\n'$said}"
+  return 1
 }
 
 # Homebrew and npm unpack these names, so a renamed or moved member breaks
 # them.
 check_archive() {
-  local name=$1 expected actual stem
+  local name=$1 expected actual stem listing
   case $name in
   source.tar.gz)
-    actual=$(tar -tzf "$dir/$name")
+    list_archive tar -tzf "$dir/$name" || return 0
+    actual=$listing
     stem=$(cut -d/ -f1 <<<"$actual" | sort -u)
     if [[ ! $stem =~ ^oakum-[0-9][^/[:space:]]*$ ]] || ! grep -qxF "$stem/crates/oakum/Cargo.toml" <<<"$actual"; then
       fail "$name holds top-level"$'\n'"$stem"$'\n'"not one oakum-<version>/ holding crates/oakum/Cargo.toml"
@@ -81,13 +117,15 @@ check_archive() {
     stem=${name%.tar.xz}
     expected=$(printf '%s\n' "$stem/" "$stem/CHANGELOG.md" "$stem/LICENSE" "$stem/README.md" \
       "$stem/oakum" "$stem/schema.json" "$stem/schemas/" "${schemas[@]/#/$stem/schemas/}" | sort)
-    actual=$(tar -tJf "$dir/$name" | sort)
+    list_archive tar -tJf "$dir/$name" || return 0
+    actual=$(sort <<<"$listing")
     ;;
   *.zip)
     # Directory entries are left out: zip and 7-Zip differ on writing them.
     expected=$(printf '%s\n' CHANGELOG.md LICENSE README.md oakum.exe schema.json \
       "${schemas[@]/#/schemas/}" | sort)
-    actual=$(unzip -Z1 "$dir/$name" | sed '/\/$/d' | sort)
+    list_archive unzip -Z1 "$dir/$name" || return 0
+    actual=$(sed '/\/$/d' <<<"$listing" | sort)
     ;;
   *) return ;;
   esac
