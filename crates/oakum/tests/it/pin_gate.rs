@@ -193,8 +193,7 @@ fn a_member_matched_by_any_glob_is_the_self_host_pin() {
     let (code, document, stderr) = oakum_exit(&root, &["check", "--json"]);
     assert_eq!(code, Some(0), "{stderr}");
     assert!(!stderr.contains("unsupported"), "{stderr}");
-    let parsed: serde_json::Value =
-        serde_json::from_str(&document).unwrap_or_else(|err| panic!("{err}: {document}"));
+    let parsed = crate::support::output_schema::check_report(&document);
     let pin = parsed["looks"]
         .as_array()
         .expect("looks")
@@ -387,8 +386,7 @@ fn the_root_workspace_holds_the_pin_from_a_nested_workspace() {
         );
     }
     let (_, document, stderr) = oakum_exit(&tools, &["check", "--json"]);
-    let parsed: serde_json::Value =
-        serde_json::from_str(&document).unwrap_or_else(|err| panic!("{err}: {document}"));
+    let parsed = crate::support::output_schema::check_report(&document);
     let pin = parsed["looks"]
         .as_array()
         .expect("looks")

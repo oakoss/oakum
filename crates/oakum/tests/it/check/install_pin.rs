@@ -388,8 +388,7 @@ fn a_config_without_tool_version_still_owes_a_pin() {
 
     let (code, document, stderr) = oakum_exit(&root, &["check", "--json"]);
     assert_eq!(code, Some(2), "{stderr}");
-    let parsed: serde_json::Value =
-        serde_json::from_str(&document).unwrap_or_else(|err| panic!("{err}: {document}"));
+    let parsed = crate::support::output_schema::check_report(&document);
     let pin = parsed["looks"]
         .as_array()
         .expect("looks")
@@ -547,8 +546,7 @@ fn the_advised_mise_pin_is_ready() {
 /// top-level outcome.
 fn install_pin_row(root: &Path) -> (Option<i32>, serde_json::Value, String, String) {
     let (code, document, stderr) = oakum_exit(root, &["check", "--json"]);
-    let parsed: serde_json::Value =
-        serde_json::from_str(&document).unwrap_or_else(|err| panic!("{err}: {document}"));
+    let parsed = crate::support::output_schema::check_report(&document);
     let row = parsed["looks"]
         .as_array()
         .expect("looks")

@@ -236,7 +236,7 @@ fn retired_prose(label: &str) -> Fixture {
 
 fn status_json(root: &Path) -> (Option<i32>, serde_json::Value, String) {
     let (code, stdout, stderr) = oakum_exit(root, &["status", "--json"]);
-    let parsed = serde_json::from_str(&stdout).unwrap_or_else(|err| panic!("{err}: {stdout}"));
+    let parsed = crate::support::output_schema::release_state(&stdout);
     (code, parsed, stderr)
 }
 
@@ -929,8 +929,7 @@ fn unreadable_changelog(root: &Path, prefix: &str) {
 /// reports them too, so only this row shows what the tags look decided.
 fn tags_row(root: &Path) -> (Option<i32>, serde_json::Value, String) {
     let (code, document, stderr) = oakum_exit(root, &["check", "--json"]);
-    let parsed: serde_json::Value =
-        serde_json::from_str(&document).unwrap_or_else(|err| panic!("{err}: {document}"));
+    let parsed = crate::support::output_schema::check_report(&document);
     let row = parsed["looks"]
         .as_array()
         .expect("looks")

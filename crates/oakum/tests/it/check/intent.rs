@@ -714,7 +714,7 @@ fn only_the_branchs_own_bump_files_cover_it() {
     );
     let (code, stdout, stderr) = oakum_exit(&root, &["status", "--json", "--from", &base]);
     assert_eq!(code, Some(0), "{stderr}");
-    let value: serde_json::Value = serde_json::from_str(&stdout).expect("json");
+    let value = crate::support::output_schema::release_state(&stdout);
     assert_eq!(
         value["uncovered"],
         serde_json::json!([{"ecosystem": "cargo", "name": "alpha"}]),
@@ -734,7 +734,7 @@ fn only_the_branchs_own_bump_files_cover_it() {
     assert_eq!(code, Some(0), "an edited file is the branch's: {stderr}");
     let (code, stdout, stderr) = oakum_exit(&root, &["status", "--json", "--from", &base]);
     assert_eq!(code, Some(0), "{stderr}");
-    let value: serde_json::Value = serde_json::from_str(&stdout).expect("json");
+    let value = crate::support::output_schema::release_state(&stdout);
     assert_eq!(value["uncovered"], serde_json::json!([]), "{stdout}");
 }
 

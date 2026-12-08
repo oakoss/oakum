@@ -722,8 +722,7 @@ fn a_note_leaving_a_pre_block_open_is_refused_naming_the_bump_file() {
     let root = templated("entry-open-pre", None, Some("<pre>\nexample"));
     let refusal = "the changelog entry for demo (cargo) 0.1.1 leaves a `<pre>` block open, which would hide every heading after it; close it in the note of `fix.md`";
     let (_, document, stderr) = oakum_exit(&root, &["check", "--json"]);
-    let parsed: serde_json::Value =
-        serde_json::from_str(&document).unwrap_or_else(|err| panic!("{err}: {document}"));
+    let parsed = crate::support::output_schema::check_report(&document);
     let row = parsed["looks"]
         .as_array()
         .and_then(|looks| looks.iter().find(|row| row["look"] == "version"))

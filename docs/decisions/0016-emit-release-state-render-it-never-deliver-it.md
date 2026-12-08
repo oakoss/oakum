@@ -73,6 +73,12 @@ A document says what produced it separately. `schema_version` answers *can I par
 - **Built when a consumer exists.** Nothing outside oakum reads either document today (the templates render inside oakum; pr-kit's `release-check` reads git and `gh`, checked 2026-12-04). The build (`okm-fvau`) waits for the first consumer that would read one, such as a GitHub Action wrapper or the agent skill ([ADR-0017](0017-ship-a-thin-agent-skill.md)), so the schemas arrive with a reader rather than ahead of one.
 - **Strictness is separate.** Whether a reader refuses unknown fields (`okm-43bg`) sets the schema's `additionalProperties`, not how it ships.
 
+**Amended 2026-12-08 (`okm-fvau.1`):** built now that the agent skill reads `status --json` ([ADR-0017](0017-ship-a-thin-agent-skill.md)). Three details changed or were settled in the build:
+
+- **An optional feature, not a dev-dependency.** The `check --json` report's types live in the binary and embed library types, and a derive the library gates on its own tests does not reach the binary's. `schemars` is therefore an optional dependency behind a `schema` feature, which the crate turns on for its own test builds by a dev-dependency on itself. A release build still does not compile it.
+- **Where they live.** `crates/oakum/schemas/release-state.v<N>.json` and `check-report.v<N>.json`, where `<N>` is the document's `schema_version`. Each `$id` is that file's raw GitHub URL on `main`. The archives and the npm package carry the directory as `schemas/`.
+- **What they say.** Each describes what oakum writes (schemars' serialize contract) and pins `schema_version` to its own number. Doc comments are left out, because they are written for maintainers and would rewrite a published file whenever one is edited. The test that holds real output to a schema uses a copy that refuses unknown properties, since the published files leave them open until `okm-43bg` decides.
+
 ## More Information
 
 **Borrow output names where the concept genuinely lines up.** `changesets/action` exposes `published` and `publishedPackages`; release-please exposes `releases_created` and `paths_released`. Matching those for GitHub Actions outputs means someone migrating reads the workflow without a translation step, and it costs nothing.

@@ -9,6 +9,15 @@ set -euo pipefail
 dir=${1:?usage: release-assets.sh <dir>}
 list="$(dirname "$0")/release-assets.txt"
 failures=0
+# The schema files each archive carries, as `release-archive.sh` copies them.
+schemas=()
+for schema in "$(dirname "$0")"/../crates/oakum/schemas/*.json; do
+  [ -e "$schema" ] && schemas+=("${schema##*/}")
+done
+if [ ${#schemas[@]} -eq 0 ]; then
+  echo "release-assets: no schemas in crates/oakum/schemas to check the archives against" >&2
+  exit 1
+fi
 
 fail() {
   echo "release-assets: $*" >&2
@@ -71,12 +80,14 @@ check_archive() {
   *.tar.xz)
     stem=${name%.tar.xz}
     expected=$(printf '%s\n' "$stem/" "$stem/CHANGELOG.md" "$stem/LICENSE" "$stem/README.md" \
-      "$stem/oakum" "$stem/schema.json" | sort)
+      "$stem/oakum" "$stem/schema.json" "$stem/schemas/" "${schemas[@]/#/$stem/schemas/}" | sort)
     actual=$(tar -tJf "$dir/$name" | sort)
     ;;
   *.zip)
-    expected=$(printf '%s\n' CHANGELOG.md LICENSE README.md oakum.exe schema.json | sort)
-    actual=$(unzip -Z1 "$dir/$name" | sort)
+    # Directory entries are left out: zip and 7-Zip differ on writing them.
+    expected=$(printf '%s\n' CHANGELOG.md LICENSE README.md oakum.exe schema.json \
+      "${schemas[@]/#/schemas/}" | sort)
+    actual=$(unzip -Z1 "$dir/$name" | sed '/\/$/d' | sort)
     ;;
   *) return ;;
   esac

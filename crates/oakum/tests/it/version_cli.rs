@@ -283,9 +283,8 @@ fn a_killed_consume_leaves_every_bump_file_on_disk() {
 
         // The fixture's `.git` is a bare marker, so other looks refuse too;
         // only the staging row shows what this kill left for `check`.
-        let (_code, document, stderr) = support::fixture::oakum_exit(&root, &["check", "--json"]);
-        let parsed: serde_json::Value =
-            serde_json::from_str(&document).unwrap_or_else(|err| panic!("{err}: {stderr}"));
+        let (_code, document, _) = support::fixture::oakum_exit(&root, &["check", "--json"]);
+        let parsed = support::output_schema::check_report(&document);
         let row = parsed["looks"]
             .as_array()
             .expect("looks")
@@ -3230,7 +3229,7 @@ fn status_blocks_exactly_what_version_refuses() {
         let (code, json, stderr) = support::fixture::oakum_exit(&dir, &["status", "--json"]);
         assert_eq!(code, Some(0), "{label}: {stderr}");
         assert_eq!(tree(&root), before, "{label}: status wrote a file");
-        let state: serde_json::Value = serde_json::from_str(&json).expect("json");
+        let state = support::output_schema::release_state(&json);
         let got: Vec<&str> = state["blocked"]
             .as_array()
             .expect("blocked")
@@ -3242,7 +3241,7 @@ fn status_blocks_exactly_what_version_refuses() {
         // look, the rest in its `version` look.
         let (_, document, _) = support::fixture::oakum_exit(&dir, &["check", "--json"]);
         assert_eq!(tree(&root), before, "{label}: check wrote a file");
-        let looks: serde_json::Value = serde_json::from_str(&document).expect("check json");
+        let looks = support::output_schema::check_report(&document);
         let version_look = looks["looks"]
             .as_array()
             .and_then(|rows| rows.iter().find(|row| row["look"] == "version"))
@@ -3273,7 +3272,7 @@ fn only_a_branch_headed_for_a_merge_counts_on_its_number() {
     let reasons = |root: &std::path::Path| {
         let (code, json, stderr) = support::fixture::oakum_exit(root, &["status", "--json"]);
         assert_eq!(code, Some(0), "{stderr}");
-        let state: serde_json::Value = serde_json::from_str(&json).expect("json");
+        let state = support::output_schema::release_state(&json);
         state["blocked"]
             .as_array()
             .expect("blocked")
@@ -3305,7 +3304,7 @@ fn only_a_branch_headed_for_a_merge_counts_on_its_number() {
     let (code, json, stderr) =
         support::fixture::oakum_exit(&root, &["status", "--json", "--from", "origin/release/1.x"]);
     assert_eq!(code, Some(0), "{stderr}");
-    let state: serde_json::Value = serde_json::from_str(&json).expect("json");
+    let state = support::output_schema::release_state(&json);
     assert_eq!(state["blocked"][0]["reason"], "changelog", "{json}");
     support::fixture::git(&root, &["checkout", "-q", "feature"]);
 
@@ -3340,7 +3339,7 @@ fn every_status_field_the_skill_names_is_in_the_document() {
     assert_eq!(code, Some(0), "{stderr}");
     let (code, json, stderr) = support::fixture::oakum_exit(&pkg, &["status", "--json"]);
     assert_eq!(code, Some(0), "{stderr}");
-    let document: serde_json::Value = serde_json::from_str(&json).expect("json");
+    let document = support::output_schema::release_state(&json);
 
     let paths: Vec<&str> = skill
         .split('`')
@@ -5027,7 +5026,7 @@ fn status_shows_the_hand_set_version_version_refuses_on() {
     let (code, _, refusal) = support::fixture::oakum_exit(&root, &["version"]);
     assert_eq!(code, Some(1), "{refusal}");
 
-    let state: serde_json::Value = serde_json::from_str(&json).expect("json");
+    let state = support::output_schema::release_state(&json);
     let entry = &state["hand_set"][0];
     assert_eq!(entry["name"], "demo", "{json}");
     assert_eq!(entry["ecosystem"], "cargo", "{json}");
@@ -5082,7 +5081,7 @@ fn a_manifest_below_its_tag_is_refused_and_shown() {
 
     let (code, json, stderr) = support::fixture::oakum_exit(&root, &["status", "--json"]);
     assert_eq!(code, Some(0), "{stderr}");
-    let state: serde_json::Value = serde_json::from_str(&json).expect("json");
+    let state = support::output_schema::release_state(&json);
     assert!(
         state["hand_set"][0]["fix"]
             .as_str()
@@ -5130,7 +5129,7 @@ fn a_manifest_below_its_tag_the_plan_leaves_alone_does_not_block() {
 
     let (code, json, stderr) = support::fixture::oakum_exit(&root, &["status", "--json"]);
     assert_eq!(code, Some(0), "{stderr}");
-    let state: serde_json::Value = serde_json::from_str(&json).expect("json");
+    let state = support::output_schema::release_state(&json);
     assert_eq!(state["hand_set"], serde_json::json!([]), "{json}");
 
     let (code, _, stderr) = support::fixture::oakum_exit(&root, &["check"]);
@@ -5152,7 +5151,7 @@ fn status_shows_no_block_for_a_fresh_package() {
     let (code, json, stderr) = support::fixture::oakum_exit(&root, &["status", "--json"]);
 
     assert_eq!(code, Some(0), "{stderr}");
-    let state: serde_json::Value = serde_json::from_str(&json).expect("json");
+    let state = support::output_schema::release_state(&json);
     assert_eq!(state["hand_set"], serde_json::json!([]), "{json}");
     assert_eq!(state["packages"][0]["name"], "demo", "{json}");
 }
@@ -5451,7 +5450,7 @@ fn a_refused_placeholder_changelog_above_its_tag_is_no_block() {
 
     let (code, json, stderr) = support::fixture::oakum_exit(&root, &["status", "--json"]);
     assert_eq!(code, Some(0), "{stderr}");
-    let state: serde_json::Value = serde_json::from_str(&json).expect("json");
+    let state = support::output_schema::release_state(&json);
     assert_eq!(state["hand_set"], serde_json::json!([]), "{json}");
 
     let (code, _, stderr) = support::fixture::oakum_exit(&root, &["version"]);
@@ -5479,7 +5478,7 @@ fn a_bare_shared_heading_on_a_placeholder_above_its_tag_is_bumped() {
 
     let (code, json, stderr) = support::fixture::oakum_exit(&root, &["status", "--json"]);
     assert_eq!(code, Some(0), "{stderr}");
-    let state: serde_json::Value = serde_json::from_str(&json).expect("json");
+    let state = support::output_schema::release_state(&json);
     assert_eq!(state["hand_set"], serde_json::json!([]), "{json}");
 
     let (code, _, stderr) = support::fixture::oakum_exit(&root, &["version"]);
@@ -5495,7 +5494,7 @@ fn status_shows_no_block_for_a_tagged_package() {
     let (code, json, stderr) = support::fixture::oakum_exit(&root, &["status", "--json"]);
 
     assert_eq!(code, Some(0), "{stderr}");
-    let state: serde_json::Value = serde_json::from_str(&json).expect("json");
+    let state = support::output_schema::release_state(&json);
     assert_eq!(state["hand_set"], serde_json::json!([]), "{json}");
     assert_eq!(state["packages"][0]["to"], "0.1.2", "{json}");
 }

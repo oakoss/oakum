@@ -28,6 +28,7 @@ pub(super) const SCHEMA_VERSION: u32 = 1;
 /// nothing" and "we looked and could not finish" behind one word, which is the
 /// collapse splitting `NotAsked` out of `Ok` was meant to end.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "kebab-case")]
 enum LookOutcome {
     Ok,
@@ -54,6 +55,7 @@ impl From<Outcome> for LookOutcome {
 /// the same tail — and reporting only the first is the `also` prose gap this
 /// document exists to close.
 #[derive(Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 struct RefusalRow {
     outcome: LookOutcome,
     summary: String,
@@ -69,6 +71,7 @@ struct RefusalRow {
 /// One look's row. `outcome` is the worst class it raised, so a caller can
 /// branch on the row alone; `refusals` carries every one of them.
 #[derive(Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 struct LookRow {
     look: &'static str,
     outcome: LookOutcome,
@@ -94,6 +97,7 @@ struct LookRow {
 /// from one that examined none, and a consumer cannot attribute the coverage
 /// verdict to a base it can name.
 #[derive(Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub(super) struct ScopeRow {
     selected: usize,
     packages: usize,
@@ -136,6 +140,7 @@ impl ScopeRow {
 
 /// One run, as the caller can read it without parsing prose.
 #[derive(Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub(super) struct CheckReport {
     schema_version: u32,
     /// The binary that wrote this, for a reader holding the document later.

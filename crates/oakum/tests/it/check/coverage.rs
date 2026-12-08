@@ -148,9 +148,8 @@ fn coverage_lines(stdout: &str) -> Vec<&str> {
 
 /// The coverage look's `changed` list from `check --json`.
 fn changed_row(root: &Path, args: &[&str]) -> serde_json::Value {
-    let (_, document, stderr) = oakum_exit(root, args);
-    let parsed: serde_json::Value =
-        serde_json::from_str(&document).unwrap_or_else(|err| panic!("{err}: {document}\n{stderr}"));
+    let (_, document, _) = oakum_exit(root, args);
+    let parsed = crate::support::output_schema::check_report(&document);
     parsed["looks"]
         .as_array()
         .expect("looks")
@@ -374,8 +373,7 @@ fn status_json_carries_how_each_changed_package_is_covered() {
     let (root, base) = every_reason("reasons-status");
     let (ok, document, stderr) = oakum_output(&root, &["status", "--json", "--from", &base]);
     assert!(ok, "{stderr}");
-    let parsed: serde_json::Value =
-        serde_json::from_str(&document).unwrap_or_else(|err| panic!("{err}: {document}"));
+    let parsed = crate::support::output_schema::release_state(&document);
     let kinds: Vec<(&str, &str)> = parsed["changed"]
         .as_array()
         .expect("changed")
@@ -2264,7 +2262,7 @@ fn a_version_commit_retargeting_an_inherited_patched_requirement_asks_nothing() 
         // come with the release; only coverage is this test's question.
         let (_, stdout, stderr) =
             oakum_exit(&root, &["check", "--strict", "--from", "HEAD^", "--json"]);
-        let report: serde_json::Value = serde_json::from_str(&stdout).expect("json");
+        let report = crate::support::output_schema::check_report(&stdout);
         let coverage = report["looks"]
             .as_array()
             .and_then(|looks| looks.iter().find(|look| look["look"] == "coverage"))
@@ -3201,7 +3199,7 @@ fn a_registry_a_member_directory_config_names_is_read_at_the_base() {
     let (code, stdout, stderr) =
         oakum_exit(&root.join("app"), &["status", "--json", "--from", "HEAD^"]);
     assert_eq!(code, Some(0), "{stdout}{stderr}");
-    let state: serde_json::Value = serde_json::from_str(&stdout).expect("json");
+    let state = crate::support::output_schema::release_state(&stdout);
     assert_eq!(state["coverage"], "ran", "{stdout}{stderr}");
     assert_eq!(
         state["uncovered"],

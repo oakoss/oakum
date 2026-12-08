@@ -25,6 +25,8 @@ mod migrate_config;
 mod migrate_gates;
 mod migrate_output;
 mod migrate_source_plan;
+#[cfg(test)]
+mod output_schemas;
 mod owned_files;
 mod preconditions;
 mod printable;

@@ -5811,7 +5811,7 @@ fn a_fix_landing_before_release_is_planned_after_the_tag() {
         .args(["status", "--json"])
         .output()
         .expect("status");
-    let state: serde_json::Value = serde_json::from_slice(&out.stdout).expect("json");
+    let state = crate::support::output_schema::release_state(&String::from_utf8_lossy(&out.stdout));
     assert_eq!(state["packages"][0]["from"], "0.1.1", "{state}");
     assert_eq!(state["packages"][0]["to"], "0.1.2", "{state}");
 }

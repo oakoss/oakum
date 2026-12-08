@@ -762,6 +762,7 @@ struct Scope {
 /// built only by [`Self::of`], so every name is a look from this table that
 /// the plan carries, once, in table order.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(transparent)]
 pub(super) struct GatedLooks(Vec<&'static str>);
 

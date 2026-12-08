@@ -7,8 +7,7 @@ const CATALOG: &str = "catalog:\n  '@oakum-fixture/a': ^1.0.0\n";
 /// `check --json`'s exit code, its `lockfiles` row, and stderr.
 fn lockfiles(dir: &Path) -> (Option<i32>, serde_json::Value, String) {
     let (code, document, stderr) = oakum_exit(dir, &["check", "--json"]);
-    let parsed: serde_json::Value =
-        serde_json::from_str(&document).unwrap_or_else(|err| panic!("{err}: {document}\n{stderr}"));
+    let parsed = crate::support::output_schema::check_report(&document);
     let row = parsed["looks"]
         .as_array()
         .expect("looks")

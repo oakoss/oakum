@@ -1350,8 +1350,7 @@ fn check_reads_the_dependency_beside_the_printed_npm_workflow() {
 
 fn install_pin_outcome(root: &Path) -> String {
     let (code, out, err) = oakum_exit(root, &["check", "--json"]);
-    let report: serde_json::Value =
-        serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e}: {out}\n{err}"));
+    let report = crate::support::output_schema::check_report(&out);
     let look = report["looks"]
         .as_array()
         .into_iter()

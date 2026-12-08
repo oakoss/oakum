@@ -123,6 +123,8 @@ With change files only, the same branch needs `oakum add --none --packages tm-cl
 - `released_by`: when nothing covers it, the commits asking for a release, each with its `subject`, `type` (`null` for a message that is not conventional) and `bump`.
 - `fix`: when nothing covers it, the `oakum add` command that does, with `<level>` to fill in when no commit asks for one; otherwise `null`, as it is with conventional commits only, where no bump file covers a package.
 
+Both documents have a JSON Schema, named by their `schema_version`: `schemas/release-state.v1.json` for `status --json` and `schemas/check-report.v1.json` for `check --json`, in the npm package and every release archive.
+
 ## A shallow clone
 
 Coverage reads the branch's history from the merge-base, so a clone without it cannot answer. In a `--depth 1` clone, `check --strict` exits 2 rather than reading the change as covered:

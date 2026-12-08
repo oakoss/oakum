@@ -102,8 +102,7 @@ fn an_excluded_dependent_is_dropped_from_the_status_plan() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let json: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("status --json is a document");
+    let json = support::output_schema::release_state(&String::from_utf8_lossy(&output.stdout));
     let names: Vec<&str> = json["packages"]
         .as_array()
         .expect("packages")
@@ -165,8 +164,7 @@ fn a_build_time_dependent_cascades_because_the_overrides_are_applied() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let json: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("status --json is a document");
+    let json = support::output_schema::release_state(&String::from_utf8_lossy(&output.stdout));
     let names: Vec<&str> = json["packages"]
         .as_array()
         .expect("packages")
@@ -254,7 +252,7 @@ fn json_emits_schema_version_one_and_planned_package() {
         String::from_utf8_lossy(&output.stderr)
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let value: Value = serde_json::from_str(&stdout).expect("json");
+    let value = support::output_schema::release_state(&stdout);
     assert_eq!(value["schema_version"], 1);
     assert_eq!(value["target"], "status");
     assert_eq!(value["packages"][0]["name"], "demo");
@@ -391,8 +389,7 @@ fn empty_plan_is_still_schema_version_one() {
         "stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let value: Value =
-        serde_json::from_str(&String::from_utf8_lossy(&output.stdout)).expect("json");
+    let value = support::output_schema::release_state(&String::from_utf8_lossy(&output.stdout));
     assert_eq!(value["schema_version"], 1);
     assert_eq!(value["target"], "status");
     assert_eq!(value["packages"], serde_json::json!([]));
@@ -644,8 +641,7 @@ fn semver_policy_takes_pre_1_major_to_1_0_0() {
         "stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let value: Value =
-        serde_json::from_str(&String::from_utf8_lossy(&output.stdout)).expect("json");
+    let value = support::output_schema::release_state(&String::from_utf8_lossy(&output.stdout));
     assert_eq!(value["packages"][0]["from"], "0.1.0");
     assert_eq!(value["packages"][0]["to"], "1.0.0");
     assert_eq!(value["packages"][0]["bump"], "major");
@@ -673,8 +669,7 @@ fn mismatched_tool_version_still_emits_status() {
     );
     let err = String::from_utf8_lossy(&output.stderr);
     assert_eq!(err.trim_end(), TOOL_VERSION_WARNING);
-    let value: Value =
-        serde_json::from_str(&String::from_utf8_lossy(&output.stdout)).expect("json");
+    let value = support::output_schema::release_state(&String::from_utf8_lossy(&output.stdout));
     assert_eq!(value["packages"][0]["name"], "demo");
     assert_eq!(value["packages"][0]["to"], "0.1.1");
 }
@@ -701,7 +696,7 @@ fn no_config_says_defaults_are_in_effect_and_still_reports() {
         ),
         "{stderr}"
     );
-    let value: Value = serde_json::from_slice(&output.stdout).expect("json");
+    let value = support::output_schema::release_state(&String::from_utf8_lossy(&output.stdout));
     assert_eq!(value["packages"][0]["name"], "demo");
 }
 
@@ -871,7 +866,7 @@ fn status_names_a_member_named_dependency_pnpm_does_not_link() {
         ),
         "{text}"
     );
-    let json: Value = serde_json::from_str(&summary(&root, &["--json"])).expect("json");
+    let json = support::output_schema::release_state(&summary(&root, &["--json"]));
     assert_eq!(
         json["unlinked"][1],
         serde_json::json!({
@@ -913,7 +908,7 @@ fn status_reads_what_pnpm_linked_from_the_lockfile() {
         "overrides:\n  'app>a': 'workspace:*'\n",
         Some(&lock),
     );
-    let json: Value = serde_json::from_str(&summary(&root, &["--json"])).expect("json");
+    let json = support::output_schema::release_state(&summary(&root, &["--json"]));
     assert_eq!(json["unlinked_look"], "ran", "{json}");
     let listed: Vec<&str> = json["unlinked"]
         .as_array()
@@ -930,7 +925,7 @@ fn status_needs_no_lockfile_when_nothing_is_named_like_a_member() {
     cargo_package(&root, "demo", "0.1.0");
     let text = summary(&root, &[]);
     assert!(!text.contains("Not checked for dependencies"), "{text}");
-    let json: Value = serde_json::from_str(&summary(&root, &["--json"])).expect("json");
+    let json = support::output_schema::release_state(&summary(&root, &["--json"]));
     assert_eq!(json["unlinked_look"], "ran", "{json}");
     assert_eq!(json["unlinked_failure"], Value::Null, "{json}");
 }
@@ -970,7 +965,7 @@ fn status_says_when_it_could_not_read_the_lockfile() {
             )),
             "{label}: {text}"
         );
-        let json: Value = serde_json::from_str(&summary(&root, &["--json"])).expect("json");
+        let json = support::output_schema::release_state(&summary(&root, &["--json"]));
         assert_eq!(json["unlinked_look"], "failed", "{label}: {json}");
         assert_eq!(json["unlinked_failure"], why, "{label}: {json}");
         assert_eq!(json["unlinked"], serde_json::json!([]), "{label}: {json}");
@@ -1173,7 +1168,7 @@ fn a_config_that_manages_nothing_carries_the_fact_in_json() {
         .output()
         .expect("run");
     assert!(output.status.success());
-    let json: Value = serde_json::from_slice(&output.stdout).expect("json");
+    let json = support::output_schema::release_state(&String::from_utf8_lossy(&output.stdout));
     assert_eq!(json["manages_nothing"], Value::Bool(true));
     assert_eq!(json["packages"], Value::Array(vec![]));
     assert_eq!(json["schema_version"], 1, "additive, not a new shape");
@@ -1201,7 +1196,7 @@ fn a_changed_package_with_no_bump_file_is_reported_as_uncovered() {
         "stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let json: Value = serde_json::from_slice(&output.stdout).expect("json");
+    let json = support::output_schema::release_state(&String::from_utf8_lossy(&output.stdout));
     assert_eq!(json["coverage"], Value::String(String::from("ran")));
     assert_eq!(
         json["uncovered"][0]["name"],
@@ -1230,7 +1225,7 @@ fn a_tree_git_cannot_diff_says_the_coverage_look_did_not_run() {
     );
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("coverage not checked"), "{stderr}");
-    let json: Value = serde_json::from_slice(&output.stdout).expect("json");
+    let json = support::output_schema::release_state(&String::from_utf8_lossy(&output.stdout));
     assert_eq!(json["coverage"], Value::String(String::from("failed")));
     assert_eq!(json["uncovered"], Value::Array(vec![]));
 }
@@ -1281,7 +1276,7 @@ fn a_changed_package_the_config_cannot_version_is_reported() {
         "status reports, it does not gate: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let json: Value = serde_json::from_slice(&output.stdout).expect("json");
+    let json = support::output_schema::release_state(&String::from_utf8_lossy(&output.stdout));
     assert_eq!(
         json["unmanaged"][0]["name"],
         Value::String(String::from("beta"))
@@ -1335,7 +1330,7 @@ fn a_shallow_clone_does_not_report_a_clean_coverage_look() {
         .output()
         .expect("run");
     assert!(output.status.success());
-    let json: Value = serde_json::from_slice(&output.stdout).expect("json");
+    let json = support::output_schema::release_state(&String::from_utf8_lossy(&output.stdout));
     assert_eq!(
         json["coverage"],
         Value::String(String::from("failed")),
@@ -1357,7 +1352,7 @@ fn a_changed_package_removed_by_exclude_is_not_reported_as_unmanaged() {
         .output()
         .expect("run");
     assert!(output.status.success());
-    let json: Value = serde_json::from_slice(&output.stdout).expect("json");
+    let json = support::output_schema::release_state(&String::from_utf8_lossy(&output.stdout));
     assert_eq!(
         json["unmanaged"],
         Value::Array(vec![]),
@@ -1402,7 +1397,7 @@ fn status_json(root: &Fixture) -> Value {
         "status reports, it does not gate: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    serde_json::from_slice(&output.stdout).expect("json")
+    support::output_schema::release_state(&String::from_utf8_lossy(&output.stdout))
 }
 
 /// A commit scoped to a package the config keeps but cannot version releases

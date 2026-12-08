@@ -437,8 +437,7 @@ fn the_document_names_the_looks_strict_gates() {
 
     let (code, document, stderr) = oakum_exit(&root, &["check", "--strict", "--json"]);
     assert_eq!(code, Some(0), "a clean repository: {stderr}");
-    let parsed: serde_json::Value =
-        serde_json::from_str(&document).unwrap_or_else(|err| panic!("{err}: {document}"));
+    let parsed = crate::support::output_schema::check_report(&document);
     assert_eq!(
         parsed["scope"]["gating"],
         serde_json::json!(["coverage", "notes"]),
@@ -478,8 +477,7 @@ fn with_no_base_ref_neither_gated_look_is_announced_as_reporting() {
         &root,
         &["check", "--strict", "--from", "no-such-ref", "--json"],
     );
-    let parsed: serde_json::Value =
-        serde_json::from_str(&document).unwrap_or_else(|err| panic!("{err}: {document}"));
+    let parsed = crate::support::output_schema::check_report(&document);
     assert_eq!(
         parsed["scope"]["gating"],
         serde_json::json!(["coverage", "notes"]),

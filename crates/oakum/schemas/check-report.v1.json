@@ -1,0 +1,407 @@
+{
+  "$defs": {
+    "BumpName": {
+      "enum": [
+        "patch",
+        "minor",
+        "major"
+      ],
+      "type": "string"
+    },
+    "ChangedPackage": {
+      "properties": {
+        "covered_by": {
+          "items": {
+            "$ref": "#/$defs/CoverSource"
+          },
+          "type": "array"
+        },
+        "ecosystem": {
+          "$ref": "#/$defs/EcosystemName"
+        },
+        "fix": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "released_by": {
+          "items": {
+            "$ref": "#/$defs/ReleasingCommit"
+          },
+          "type": "array"
+        },
+        "through": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Through"
+          },
+          "type": "array"
+        },
+        "via": {
+          "items": {
+            "$ref": "#/$defs/PackageRef"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "name",
+        "ecosystem",
+        "via",
+        "through",
+        "covered_by",
+        "released_by",
+        "fix"
+      ],
+      "type": "object"
+    },
+    "CoverSource": {
+      "oneOf": [
+        {
+          "properties": {
+            "bump": {
+              "$ref": "#/$defs/BumpName"
+            },
+            "file": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "bump-file",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "file",
+            "bump"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "file": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "none-entry",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "file"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "file": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "empty-file",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "file"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "bump": {
+              "$ref": "#/$defs/BumpName"
+            },
+            "commit": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "commit",
+              "type": "string"
+            },
+            "type": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "commit",
+            "type",
+            "bump"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "commit": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "releaseless-commit",
+              "type": "string"
+            },
+            "type": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "commit",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "dependency-update",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "EcosystemName": {
+      "enum": [
+        "cargo",
+        "npm"
+      ],
+      "type": "string"
+    },
+    "GatedLooks": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "LookOutcome": {
+      "enum": [
+        "ok",
+        "reported",
+        "unverified",
+        "error",
+        "not-asked"
+      ],
+      "type": "string"
+    },
+    "LookRow": {
+      "properties": {
+        "changed": {
+          "items": {
+            "$ref": "#/$defs/ChangedPackage"
+          },
+          "type": "array"
+        },
+        "look": {
+          "type": "string"
+        },
+        "outcome": {
+          "$ref": "#/$defs/LookOutcome"
+        },
+        "refusals": {
+          "items": {
+            "$ref": "#/$defs/RefusalRow"
+          },
+          "type": "array"
+        },
+        "reports": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "retired": {
+          "items": {
+            "$ref": "#/$defs/RetiredPackage"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "look",
+        "outcome"
+      ],
+      "type": "object"
+    },
+    "PackageRef": {
+      "properties": {
+        "ecosystem": {
+          "$ref": "#/$defs/EcosystemName"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "ecosystem"
+      ],
+      "type": "object"
+    },
+    "RefusalRow": {
+      "properties": {
+        "deciding": {
+          "type": "boolean"
+        },
+        "detail": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "outcome": {
+          "$ref": "#/$defs/LookOutcome"
+        },
+        "summary": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "outcome",
+        "summary",
+        "deciding"
+      ],
+      "type": "object"
+    },
+    "ReleasingCommit": {
+      "properties": {
+        "bump": {
+          "$ref": "#/$defs/BumpName"
+        },
+        "commit": {
+          "type": "string"
+        },
+        "subject": {
+          "type": "string"
+        },
+        "type": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "commit",
+        "subject",
+        "type",
+        "bump"
+      ],
+      "type": "object"
+    },
+    "RetiredPackage": {
+      "properties": {
+        "ecosystem": {
+          "$ref": "#/$defs/EcosystemName"
+        },
+        "name": {
+          "type": "string"
+        },
+        "tag": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "ecosystem",
+        "version",
+        "tag"
+      ],
+      "type": "object"
+    },
+    "ScopeRow": {
+      "properties": {
+        "base": {
+          "type": "string"
+        },
+        "base_unavailable": {
+          "type": "string"
+        },
+        "gating": {
+          "$ref": "#/$defs/GatedLooks"
+        },
+        "packages": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "selected": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "selected",
+        "packages",
+        "gating"
+      ],
+      "type": "object"
+    },
+    "Through": {
+      "properties": {
+        "file": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "file",
+        "name"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "https://raw.githubusercontent.com/oakoss/oakum/main/crates/oakum/schemas/check-report.v1.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "looks": {
+      "items": {
+        "$ref": "#/$defs/LookRow"
+      },
+      "type": "array"
+    },
+    "outcome": {
+      "$ref": "#/$defs/LookOutcome"
+    },
+    "schema_version": {
+      "const": 1
+    },
+    "scope": {
+      "$ref": "#/$defs/ScopeRow"
+    },
+    "tool_version": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "schema_version",
+    "tool_version",
+    "outcome",
+    "scope",
+    "looks"
+  ],
+  "title": "CheckReport",
+  "type": "object"
+}

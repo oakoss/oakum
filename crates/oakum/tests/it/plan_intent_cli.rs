@@ -945,7 +945,7 @@ fn a_commit_that_also_names_an_unversioned_package_still_names_it() {
         "stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let state: serde_json::Value = serde_json::from_str(&stdout).expect("json");
+    let state = support::output_schema::release_state(&stdout);
     assert_eq!(
         state["named_unmanaged"],
         serde_json::json!([{"ecosystem": "cargo", "name": "beta"}]),
@@ -1052,7 +1052,7 @@ fn a_non_releasing_commit_to_an_unversioned_package_is_not_named() {
         "stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let state: serde_json::Value = serde_json::from_str(&stdout).expect("json");
+    let state = support::output_schema::release_state(&stdout);
     assert_eq!(state["named_unmanaged"], serde_json::json!([]), "{stdout}");
 }
 
@@ -1077,7 +1077,7 @@ fn assert_scope_reported(label: &str, message: &str, scope: &str) {
         .expect("status");
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(output.status.success(), "{stdout}");
-    let state: serde_json::Value = serde_json::from_str(&stdout).expect("json");
+    let state = support::output_schema::release_state(&stdout);
     assert_eq!(
         state["unresolved_scopes"],
         serde_json::json!([{ "commit": commit, "scope": scope }]),
@@ -1133,7 +1133,7 @@ fn an_unknown_scope_on_an_unversioned_package_names_the_package() {
         .output()
         .expect("status");
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let state: serde_json::Value = serde_json::from_str(&stdout).expect("json");
+    let state = support::output_schema::release_state(&stdout);
     assert_eq!(
         state["unresolved_scopes"],
         serde_json::json!([]),
@@ -1153,7 +1153,7 @@ fn a_non_releasing_scope_naming_no_package_is_not_reported() {
         .expect("status");
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(output.status.success(), "{stdout}");
-    let state: serde_json::Value = serde_json::from_str(&stdout).expect("json");
+    let state = support::output_schema::release_state(&stdout);
     assert_eq!(
         state["unresolved_scopes"],
         serde_json::json!([]),
@@ -1176,7 +1176,7 @@ fn an_unknown_scope_attributed_by_path_is_not_reported() {
         .output()
         .expect("status");
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let state: serde_json::Value = serde_json::from_str(&stdout).expect("json");
+    let state = support::output_schema::release_state(&stdout);
     assert_eq!(
         state["unresolved_scopes"],
         serde_json::json!([]),
@@ -1226,7 +1226,7 @@ fn a_merge_under_an_unknown_scope_is_reported() {
         .output()
         .expect("status");
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let state: serde_json::Value = serde_json::from_str(&stdout).expect("json");
+    let state = support::output_schema::release_state(&stdout);
     assert_eq!(
         state["unresolved_scopes"],
         serde_json::json!([{ "commit": head_sha(&root), "scope": "gamma" }]),
@@ -1359,7 +1359,7 @@ fn a_manifest_below_its_tag_blocks_the_plan() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let state: serde_json::Value = serde_json::from_str(&stdout).expect("json");
+    let state = support::output_schema::release_state(&stdout);
     assert_eq!(state["hand_set"][0]["name"], "alpha", "{stdout}");
     assert!(
         state["hand_set"][0]["fix"]
@@ -1394,7 +1394,7 @@ fn each_package_reads_from_its_own_tag() {
         .args(["status", "--json"])
         .output()
         .expect("status");
-    let state: serde_json::Value = serde_json::from_slice(&output.stdout).expect("json");
+    let state = support::output_schema::release_state(&String::from_utf8_lossy(&output.stdout));
     let planned: Vec<&str> = state["packages"]
         .as_array()
         .expect("packages")
@@ -1466,7 +1466,7 @@ fn a_package_awaiting_its_tag_plans_nothing() {
         .expect("status");
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(output.status.success(), "{stdout}");
-    let state: serde_json::Value = serde_json::from_str(&stdout).expect("json");
+    let state = support::output_schema::release_state(&stdout);
     assert_eq!(state["packages"], serde_json::json!([]), "{stdout}");
     assert_eq!(
         state["awaiting_tag"],
@@ -1751,7 +1751,7 @@ fn a_tagged_unversioned_package_is_not_awaiting() {
         .output()
         .expect("status");
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let state: serde_json::Value = serde_json::from_str(&stdout).expect("json");
+    let state = support::output_schema::release_state(&stdout);
     assert_eq!(state["awaiting_tag"], serde_json::json!([]), "{stdout}");
 }
 
@@ -1803,7 +1803,7 @@ fn check_reads_intent_only_from_the_branch() {
         .output()
         .expect("status");
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let value: serde_json::Value = serde_json::from_str(&stdout).expect("json");
+    let value = support::output_schema::release_state(&stdout);
     assert_eq!(
         value["uncovered"],
         serde_json::json!([{"ecosystem": "cargo", "name": "alpha"}]),
