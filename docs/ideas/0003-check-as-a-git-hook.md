@@ -1,9 +1,11 @@
 # What if `check` ran as a git hook?
 
-- Status: draft
+- Status: archived
 - Date: 2026-08-18
 - Author: Jace Babin
 - Promoted to:
+
+**Archived 2026-12-08: not building.** The failure it targets is no longer silent: the pull-request workflow `oakum init` prints runs `oakum check --strict`, as this repository's CI does on every pull request but the bot's version PR, so a hook would only catch it a few minutes earlier. A repository that wants that can run `oakum check --strict` from its own pre-push hook today, without a `--hook` mode or an `install-hook` command.
 
 ## The idea
 
