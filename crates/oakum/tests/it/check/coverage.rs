@@ -2692,6 +2692,108 @@ fn a_lock_entry_reaches_only_the_packages_that_build_it_in() {
     assert!(!stdout.contains("web (npm)"), "{stdout}");
 }
 
+/// `locked_workspace` with the workspace and its lockfile in `js/` and every
+/// member outside it, under `packages/`: pnpm keys those importers
+/// `../packages/<name>`. Returns the repository; oakum runs in `js/`.
+fn outside_locked_workspace(label: &str, config: &str, change: (&str, &str)) -> Fixture {
+    let root = temp_git_repo(label);
+    let js = root.join("js");
+    fs::create_dir_all(&js).expect("js");
+    write_pinned_config(&root, BINARY_VERSION, config);
+    fs::write(
+        js.join("package.json"),
+        "{\"name\":\"root\",\"private\":true}\n",
+    )
+    .expect("root");
+    fs::write(
+        js.join("pnpm-workspace.yaml"),
+        "packages:\n  - '../packages/*'\n",
+    )
+    .expect("workspace");
+    for (name, manifest) in [
+        (
+            "cli",
+            r#"{"name":"cli","version":"1.0.0","bin":{"cli":"index.js"},"dependencies":{"lib":"workspace:^"}}"#,
+        ),
+        (
+            "lib",
+            r#"{"name":"lib","version":"1.0.0","dependencies":{"is-odd":"^3.0.0"}}"#,
+        ),
+    ] {
+        fs::create_dir_all(root.join("packages").join(name)).expect("member");
+        fs::write(
+            root.join("packages").join(name).join("package.json"),
+            format!("{manifest}\n"),
+        )
+        .expect("manifest");
+    }
+    let base = LOCKED
+        .replace("\n  packages/", "\n  ../packages/")
+        .replace(
+            "\n  ../packages/web:\n    dependencies:\n      is-even:\n        specifier: 1.0.0\n        version: 1.0.0\n    devDependencies:\n      is-odd:\n        specifier: ^3.0.0\n        version: 3.0.1\n",
+            "",
+        );
+    assert!(base.contains("\n  ../packages/lib:\n"), "{base}");
+    assert!(!base.contains("packages/web"), "{base}");
+    fs::write(js.join("pnpm-lock.yaml"), &base).expect("lock");
+    commit(&root, "init");
+    for name in ["cli", "lib"] {
+        git(&root, &["tag", &format!("{name}/v1.0.0")]);
+    }
+    fs::write(js.join("pnpm-lock.yaml"), base.replace(change.0, change.1)).expect("lock change");
+    commit(&root, "fix(deps): refresh the lock");
+    root
+}
+
+/// A member outside the lockfile's directory is reached through its
+/// `../` importer key, under either `dependency-updates`.
+#[test]
+fn a_lock_entry_reaches_a_member_outside_the_lockfiles_directory() {
+    for (label, config) in [
+        ("lock-reach-outside", ""),
+        (
+            "lock-reach-outside-release",
+            "dependency-updates = \"release\"\n",
+        ),
+    ] {
+        let root = outside_locked_workspace(label, config, ("sha512-six", "sha512-six-again"));
+        covered_by_update(
+            &root.join("js"),
+            "HEAD~1",
+            "cli (npm) (via js/pnpm-lock.yaml: is-odd)",
+        );
+    }
+}
+
+/// Under `"release"`, `version` releases the reached member and names what
+/// moved under its `../` importer.
+#[test]
+fn a_lock_entry_releases_a_member_outside_the_lockfiles_directory() {
+    let root = outside_locked_workspace(
+        "lock-release-outside",
+        "dependency-updates = \"release\"\nexclude = [\"lib\"]\n",
+        (
+            "        specifier: ^3.0.0\n        version: 3.0.1",
+            "        specifier: ^3.0.0\n        version: 3.0.2",
+        ),
+    );
+    let js = root.join("js");
+    let (code, stdout, stderr) = oakum_exit(&js, &["status", "--json"]);
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    let report = crate::support::output_schema::release_state(&stdout);
+    let planned: Vec<&str> = report["packages"]
+        .as_array()
+        .expect("packages")
+        .iter()
+        .map(|package| package["name"].as_str().expect("name"))
+        .collect();
+    assert_eq!(planned, ["cli"], "{stdout}");
+    let (code, stdout, stderr) = oakum_exit(&js, &["version"]);
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    let changelog = fs::read_to_string(root.join("packages/cli/CHANGELOG.md")).expect("changelog");
+    assert!(changelog.contains("is-odd 3.0.1 → 3.0.2"), "{changelog}");
+}
+
 #[test]
 fn generate_writes_nothing_for_a_lock_fix() {
     let root = locked_workspace(
