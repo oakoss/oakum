@@ -17,21 +17,30 @@ pub fn release_state(text: &str) -> Value {
     static VALIDATOR: OnceLock<Validator> = OnceLock::new();
     checked(
         text,
+        "",
         VALIDATOR.get_or_init(|| strict("release-state.v1.json")),
     )
 }
 
 /// Parse `text` as a `check --json` document and check it against its schema.
 pub fn check_report(text: &str) -> Value {
+    check_report_beside(text, "")
+}
+
+/// [`check_report`] for a run whose `stderr` the caller holds: a run that
+/// crashed or refused writes no document, and its stderr says why.
+pub fn check_report_beside(text: &str, stderr: &str) -> Value {
     static VALIDATOR: OnceLock<Validator> = OnceLock::new();
     checked(
         text,
+        stderr,
         VALIDATOR.get_or_init(|| strict("check-report.v1.json")),
     )
 }
 
-fn checked(text: &str, validator: &Validator) -> Value {
-    let document: Value = serde_json::from_str(text).unwrap_or_else(|err| panic!("{err}: {text}"));
+fn checked(text: &str, stderr: &str, validator: &Validator) -> Value {
+    let document: Value =
+        serde_json::from_str(text).unwrap_or_else(|err| panic!("{err}: {text}\n{stderr}"));
     let errors: Vec<String> = validator
         .iter_errors(&document)
         .map(|error| format!("{} at {}", error, error.instance_path()))

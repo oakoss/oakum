@@ -473,11 +473,11 @@ fn with_no_base_ref_neither_gated_look_is_announced_as_reporting() {
     // does not: an empty list here could not distinguish this run from one
     // where `--strict` was never passed, and each look's own row already
     // carries `unverified`.
-    let (_, document, _) = oakum_exit(
+    let (_, document, stderr) = oakum_exit(
         &root,
         &["check", "--strict", "--from", "no-such-ref", "--json"],
     );
-    let parsed = crate::support::output_schema::check_report(&document);
+    let parsed = crate::support::output_schema::check_report_beside(&document, &stderr);
     assert_eq!(
         parsed["scope"]["gating"],
         serde_json::json!(["coverage", "notes"]),

@@ -148,8 +148,8 @@ fn coverage_lines(stdout: &str) -> Vec<&str> {
 
 /// The coverage look's `changed` list from `check --json`.
 fn changed_row(root: &Path, args: &[&str]) -> serde_json::Value {
-    let (_, document, _) = oakum_exit(root, args);
-    let parsed = crate::support::output_schema::check_report(&document);
+    let (_, document, stderr) = oakum_exit(root, args);
+    let parsed = crate::support::output_schema::check_report_beside(&document, &stderr);
     parsed["looks"]
         .as_array()
         .expect("looks")
