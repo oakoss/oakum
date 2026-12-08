@@ -149,3 +149,81 @@ fn every_schema_version_stays_published() {
         }
     }
 }
+
+/// Every variant of `$ty`, in an array the `match` keeps complete: a new
+/// variant fails to compile here until it is listed.
+macro_rules! every {
+    ($ty:ident: $($variant:ident),+ $(,)?) => {{
+        let all = [$($ty::$variant),+];
+        for value in &all {
+            match value {
+                $($ty::$variant)|+ => {}
+            }
+        }
+        all
+    }};
+}
+
+/// Holds each value to its `$def` in the committed `file`.
+fn each_value_fits<T: serde::Serialize>(file: &str, def: &str, values: &[T]) {
+    let path = schemas_dir().join(file);
+    let text =
+        std::fs::read_to_string(&path).unwrap_or_else(|err| panic!("{}: {err}", path.display()));
+    let committed: Value = serde_json::from_str(&text).expect("a schema is JSON");
+    let schema = serde_json::json!({
+        "$schema": committed["$schema"],
+        "$defs": committed["$defs"],
+        "$ref": format!("#/$defs/{def}"),
+    });
+    let validator =
+        jsonschema::validator_for(&schema).unwrap_or_else(|err| panic!("{file} {def}: {err}"));
+    for value in values {
+        let wire = serde_json::to_value(value).expect("a value serializes");
+        assert!(
+            validator.is_valid(&wire),
+            "{file} {def} refuses {wire}, which oakum writes"
+        );
+    }
+}
+
+/// The integration tests' documents reach only the values their fixtures
+/// produce, so a value no fixture produces is held to the schema here.
+#[test]
+fn every_enum_value_fits_its_committed_schema() {
+    use super::check_report::LookOutcome;
+    use oakum::state::{
+        BlockedReason, BumpName, CoverageLook, EcosystemName, RenderTarget, RetiredLook,
+        UnlinkedLook,
+    };
+
+    let state = file_name("release-state", state::SCHEMA_VERSION);
+    let report = file_name("check-report", check_report::SCHEMA_VERSION);
+    let blocked =
+        every!(BlockedReason: HandSet, Template, Manifest, ExtraFile, Lockfile, Changelog);
+    each_value_fits(&state, "BlockedReason", &blocked);
+    let bumps = every!(BumpName: Patch, Minor, Major);
+    each_value_fits(&state, "BumpName", &bumps);
+    each_value_fits(&report, "BumpName", &bumps);
+    let ecosystems = every!(EcosystemName: Cargo, Npm);
+    each_value_fits(&state, "EcosystemName", &ecosystems);
+    each_value_fits(&report, "EcosystemName", &ecosystems);
+    let targets = every!(RenderTarget: Status, Changelog, GithubRelease, Comment, Summary);
+    each_value_fits(&state, "RenderTarget", &targets);
+    each_value_fits(
+        &state,
+        "CoverageLook",
+        &every!(CoverageLook: Ran, Failed, NotAsked),
+    );
+    each_value_fits(
+        &state,
+        "RetiredLook",
+        &every!(RetiredLook: Ran, Failed, NotAsked),
+    );
+    each_value_fits(
+        &state,
+        "UnlinkedLook",
+        &every!(UnlinkedLook: Ran, Failed, NotAsked),
+    );
+    let outcomes = every!(LookOutcome: Ok, Reported, Unverified, Error, NotAsked);
+    each_value_fits(&report, "LookOutcome", &outcomes);
+}
