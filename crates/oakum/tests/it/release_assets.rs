@@ -402,6 +402,39 @@ fn an_unreadable_sum_file_or_archive_is_named() {
     );
 }
 
+/// The verifier's temporary file goes with the run, whether it passes, refuses
+/// or is interrupted.
+#[test]
+fn a_run_leaves_no_temporary_file() {
+    let Some(root) = packed("temp") else {
+        return;
+    };
+    let tmp = root.container().join("tmp");
+    std::fs::create_dir(&tmp).expect("tmp");
+    let left = || std::fs::read_dir(&tmp).expect("tmp").count();
+    let mut command = Command::new(root.join("scripts/release-assets.sh"));
+    git_env(&mut command, &root);
+    command.arg("dist").env("TMPDIR", &tmp).current_dir(&root);
+    assert!(command.output().expect("run").status.success());
+    assert_eq!(left(), 0, "a passing run left a file");
+    std::fs::write(root.join("dist").join(ZIP), "not an archive").expect("zip");
+    assert!(!command.output().expect("run").status.success());
+    assert_eq!(left(), 0, "a refusing run left a file");
+    let mut child = command
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("spawn");
+    while left() == 0 && child.try_wait().expect("wait").is_none() {
+        std::thread::yield_now();
+    }
+    let _ = Command::new("kill")
+        .args(["-TERM", &child.id().to_string()])
+        .status();
+    child.wait().expect("wait");
+    assert_eq!(left(), 0, "an interrupted run left a file");
+}
+
 #[test]
 fn a_sum_file_with_no_sum_lines_is_named() {
     let Some(root) = packed("no-sums") else {
