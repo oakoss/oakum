@@ -43,4 +43,14 @@ Revisit if `check --explain` output turns out to need interpretation the skill h
 
 **Distribution is unsettled.** bumpy reaches agents four ways — `npx skills add`, `gh skill install`, a Claude Code plugin, and bundled inside the published npm package at a version-pinned path. The last one is the interesting one, and oakum cannot copy it *for every install path*: cargo-dist's npm installer could carry a skill — [idea 0002](../ideas/0002-agent-skill.md) records that auto-includes are verified to reach npm, with `include` inferred and one config line from confirmation — but a binary arriving by cargo-binstall or Homebrew has no `node_modules` for a skill to live in. So npm can be a channel; it cannot be the only one. That is the same asymmetry that ruled out bumpy's `$schema` mechanism in [ADR-0007](0007-pin-the-tool-version-in-config.md), and version-pinning the skill to the binary that ships it still needs its own answer.
 
+**Amended 2026-12-08 (`okm-0rw`): one `SKILL.md`, carried by the binary and the npm package.** The binary that ships the skill is what pins it, so every install path gets the skill written for its version:
+
+- **The source** is `crates/oakum/skills/oakum/SKILL.md`. `cargo package` ships files from inside the crate directory only, and lists this one as `skills/oakum/SKILL.md`.
+- **The binary** embeds it, and `oakum skill` prints it on stdout. It writes nothing: placing a skill in an agent's directory is the user's file, as `workflow` prints the workflow rather than writing it. This reaches cargo, Homebrew, and archive installs, which have no `node_modules`.
+- **The npm package** carries the same file at `skills/oakum/SKILL.md`, with `tanstack-intent` in `keywords` and `skills` in `files`, so `intent list` and `intent load @oakoss/oakum#oakum` find it. Discovery also needs the `repository` field, which the package already sets for provenance. The build stamps `metadata.library_version`; `intent validate` passes without it, but intent uses it to flag a stale skill.
+- **GitHub installers** (`gh skill add`, `npx skills add`) find the source in the repository and pin it to a release tag.
+- **No Claude Code plugin**: a marketplace install follows the plugin's version, not the installed binary's.
+
+The skill names commands, flags, and `--json` fields, so tests hold it to the binary: every command and flag it names exists in the CLI, every field it names appears in a real document, its frontmatter meets intent's rules (`name` equal to its directory, `description` at most 1024 characters), and the npm copy is the embedded file. It reads `status --json`'s `blocked`, not the exit code, which stays 0 for a blocked plan. `upgrade` belongs in it only where `check` or a warning asks for it: a pull request that raises the install pin goes green on its own ([github-actions guide](../guide/github-actions.md)).
+
 - [idea 0002](../ideas/0002-agent-skill.md) — the exploratory note this promotes
