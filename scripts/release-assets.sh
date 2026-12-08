@@ -35,7 +35,11 @@ sha256_of() {
 # `<sha256> *<name>` lines and a closing blank line. `<asset>.sha256` names
 # its asset alone; `sha256.sum` names every archive and the source tarball.
 check_sums() {
-  local file=$1 line hash name named=() wanted
+  local file=$1 line hash name named=() wanted sum
+  if [ ! -r "$dir/$file" ]; then
+    fail "$file cannot be read"
+    return
+  fi
   while IFS= read -r line; do
     [ -z "$line" ] && continue
     if [[ ! $line =~ ^([0-9a-f]{64})\ \*(.+)$ ]]; then
@@ -47,7 +51,9 @@ check_sums() {
     named+=("$name")
     if [ ! -f "$dir/$name" ]; then
       fail "$file names $name, which is not here"
-    elif [ "$(sha256_of "$dir/$name")" != "$hash" ]; then
+    elif ! sum=$(sha256_of "$dir/$name"); then
+      fail "$file: $name cannot be read to hash"
+    elif [ "$sum" != "$hash" ]; then
       fail "$file: $name does not match its sha256"
     fi
   done <"$dir/$file"
