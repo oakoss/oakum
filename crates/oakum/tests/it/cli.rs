@@ -65,6 +65,31 @@ fn help_names_no_adr_and_states_one_from_default() {
 }
 
 #[test]
+fn skill_prints_the_shipped_file_and_writes_nothing_else() {
+    let dir = crate::support::fixture::plain_repo("cli", "skill-writes-nothing");
+    let before: Vec<_> = std::fs::read_dir(&*dir).expect("dir").collect();
+    let output = Command::new(env!("CARGO_BIN_EXE_oakum"))
+        .arg("skill")
+        .current_dir(&*dir)
+        .output()
+        .expect("binary should be runnable");
+    let after: Vec<_> = std::fs::read_dir(&*dir).expect("dir").collect();
+    let source = std::fs::read(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("skills/oakum/SKILL.md"),
+    )
+    .expect("the skill source");
+
+    assert_eq!(output.status.code(), Some(0));
+    assert!(output.stdout == source, "stdout is not the skill source");
+    assert_eq!(String::from_utf8_lossy(&output.stderr), "");
+    assert_eq!(
+        after.len(),
+        before.len(),
+        "oakum skill wrote into its directory"
+    );
+}
+
+#[test]
 fn bare_oakum_prints_help_in_workflow_order_and_exits_2() {
     let output = Command::new(env!("CARGO_BIN_EXE_oakum"))
         .output()
@@ -84,7 +109,7 @@ fn bare_oakum_prints_help_in_workflow_order_and_exits_2() {
         listed,
         [
             "init", "workflow", "add", "generate", "status", "check", "version", "release", "ci",
-            "migrate", "upgrade", "help"
+            "migrate", "upgrade", "skill", "help"
         ],
         "{help}"
     );

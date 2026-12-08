@@ -36,6 +36,7 @@ mod repository;
 mod retired;
 mod root_files;
 mod run_context;
+mod skill;
 mod stale;
 mod status;
 mod tag_name;
@@ -147,6 +148,8 @@ enum Commands {
     TagDrift,
     /// Migrate `.changeset/_config.toml` and `_schema.json` to this binary, and refresh a README an earlier oakum wrote.
     Upgrade,
+    /// Print the agent skill for this version of oakum on stdout, writing nothing.
+    Skill,
 }
 
 /// Says a line on stderr without panicking when the write is refused. A broken
@@ -221,6 +224,7 @@ where
         Commands::Generate(args) => generate::run(&args),
         Commands::Init(args) => init::run(&args),
         Commands::Workflow(args) => workflow::run(&args),
+        Commands::Skill => skill::run(),
         Commands::Migrate(args) => migrate::run(&args),
         Commands::PlanIntent(args) => intent::run(&args),
         Commands::DetectReleaseTools => detect_tools::run(),

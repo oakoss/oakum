@@ -17,7 +17,7 @@ import { dirname, join, relative } from 'node:path';
 import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { build, packageDir } from './build.mjs';
+import { build, packageDir, SKILL_SOURCE } from './build.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const table = JSON.parse(readFileSync(join(here, 'platforms.json'), 'utf8'));
@@ -197,6 +197,17 @@ test('the installed main package carries the docs and schema', unix, () => {
     const installed = join(project, 'node_modules', '@oakoss', 'oakum', doc);
     assert.equal(readFileSync(installed, 'utf8'), `${doc}\n`);
   }
+});
+
+// The npm copy is the file the binary embeds, stamped with the package version.
+test('the installed main package carries the embedded skill where intent reads it', unix, () => {
+  oakum('exit', '0');
+  const installed = join(project, 'node_modules', '@oakoss', 'oakum');
+  assert.ok(manifest(installed).keywords.includes('tanstack-intent'));
+  const skill = readFileSync(join(installed, 'skills', 'oakum', 'SKILL.md'), 'utf8');
+  const source = readFileSync(SKILL_SOURCE, 'utf8');
+  assert.equal(skill.replace("\n  library_version: '1.2.3'", ''), source);
+  assert.match(skill, /^ {2}library: '@oakoss\/oakum'\n {2}library_version: '1\.2\.3'$/m);
 });
 
 test('the launcher exits with the binary’s exit code', unix, () => {
