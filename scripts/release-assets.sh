@@ -10,12 +10,14 @@ dir=${1:?usage: release-assets.sh <dir>}
 list="$(dirname "$0")/release-assets.txt"
 failures=0
 # A listing tool's stderr, rewritten for each archive; one file per run, so an
-# interrupted run leaves nothing behind.
+# interrupted run leaves nothing behind. The trap goes in before `mktemp`, so
+# a signal between the two still removes the file.
+errors=
+trap '[ -z "$errors" ] || rm -f "$errors"' EXIT
 errors=$(mktemp "${TMPDIR:-/tmp}/release-assets.XXXXXX") || {
   echo "release-assets: no temporary file to list archives with" >&2
   exit 1
 }
-trap 'rm -f "$errors"' EXIT
 # The schema files each archive carries, as `release-archive.sh` copies them.
 schemas=()
 for schema in "$(dirname "$0")"/../crates/oakum/schemas/*.json; do
