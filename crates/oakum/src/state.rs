@@ -37,6 +37,7 @@ impl Coverage {
 /// error, so a flattened tag would break a template the first time git could
 /// not diff the tree.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "kebab-case")]
 pub enum CoverageLook {
     /// The look ran; `uncovered` and `unmanaged` are its answers.
@@ -62,6 +63,7 @@ pub enum CoverageOutcome {
 /// [`CoverageLook`] for the same reason that one is: the list stays present
 /// for templates whatever happened.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "kebab-case")]
 pub enum RetiredLook {
     Ran,
@@ -74,6 +76,7 @@ pub enum RetiredLook {
 /// under a member's name, so an empty `unlinked` reads as found nothing,
 /// could not read the lockfile, or never asked.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "kebab-case")]
 pub enum UnlinkedLook {
     Ran,
@@ -85,10 +88,12 @@ pub enum UnlinkedLook {
 /// A package the workspace no longer has, whose tags stay history (okm-16ak),
 /// by its newest release.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct RetiredPackage {
     #[serde(flatten)]
     package: PackageRef,
     #[serde(with = "exact_version")]
+    #[cfg_attr(feature = "schema", schemars(with = "String"))]
     version: Version,
     tag: String,
 }
@@ -130,6 +135,7 @@ impl RetiredPackage {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Unlinked {
     #[serde(flatten)]
     dependent: PackageRef,
@@ -141,6 +147,7 @@ pub struct Unlinked {
     /// `default` for a bare `catalog:`; `null` for a range written in place.
     catalog: Option<String>,
     #[serde(with = "exact_version")]
+    #[cfg_attr(feature = "schema", schemars(with = "String"))]
     member_version: Version,
 }
 
@@ -211,6 +218,7 @@ pub const SCHEMA_VERSION: u32 = 1;
 /// state. Measured before this: the accessors hid the lists while the serde
 /// context handed to `template::render` showed them.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema), schemars(!from))]
 #[serde(from = "Wire")]
 pub struct ReleaseState {
     schema_version: u32,
@@ -698,6 +706,7 @@ impl ReleaseState {
 /// Same discriminator bumpy uses so a template can drop a date from a GitHub
 /// release body that already shows one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "kebab-case")]
 pub enum RenderTarget {
     Status,
@@ -709,6 +718,7 @@ pub enum RenderTarget {
 
 /// A commit whose release intent no package received.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct UnresolvedScope {
     pub commit: String,
     pub scope: String,
@@ -717,6 +727,7 @@ pub struct UnresolvedScope {
 /// A changed, version-managed package and what covers it, as the coverage
 /// look read it (ADR-0039). Uncovered when `covered_by` is empty.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct ChangedPackage {
     #[serde(flatten)]
     id: PackageRef,
@@ -819,12 +830,14 @@ impl ChangedPackage {
 /// `name` is `[workspace.dependencies] rusqlite` in a manifest, or the
 /// dependency a lock change reached a member by.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Through {
     pub file: String,
     pub name: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum CoverSource {
     BumpFile {
@@ -888,6 +901,7 @@ impl CoverSource {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct ReleasingCommit {
     pub commit: String,
     pub subject: String,
@@ -915,6 +929,7 @@ impl ReleasingCommit {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct PackageRef {
     name: String,
     ecosystem: EcosystemName,
@@ -967,6 +982,7 @@ impl PackageRef {
 
 /// What `version` refuses, as a stable code a reader can branch on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum BlockedReason {
     HandSet,
@@ -978,6 +994,7 @@ pub enum BlockedReason {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Blocked {
     reason: BlockedReason,
     package: Option<PackageRef>,
@@ -1021,10 +1038,12 @@ impl Blocked {
 
 /// A version set by hand, and the fix `version`'s refusal names for it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct HandSet {
     #[serde(flatten)]
     id: PackageRef,
     #[serde(with = "exact_version")]
+    #[cfg_attr(feature = "schema", schemars(with = "String"))]
     version: Version,
     fix: String,
 }
@@ -1061,6 +1080,7 @@ impl HandSet {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "kebab-case")]
 pub enum EcosystemName {
     Cargo,
@@ -1077,12 +1097,15 @@ impl EcosystemName {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct PackageRelease {
     #[serde(flatten)]
     id: PackageRef,
     #[serde(with = "exact_version")]
+    #[cfg_attr(feature = "schema", schemars(with = "String"))]
     from: Version,
     #[serde(with = "exact_version")]
+    #[cfg_attr(feature = "schema", schemars(with = "String"))]
     to: Version,
     bump: BumpName,
     source: ReleaseSource,
@@ -1133,6 +1156,7 @@ impl PackageRelease {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "kebab-case")]
 pub enum BumpName {
     Patch,
@@ -1187,6 +1211,7 @@ mod exact_version {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "kebab-case", tag = "kind")]
 pub enum ReleaseSource {
     Intent,

@@ -12,6 +12,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -33,6 +34,15 @@ const shared = {
 };
 
 const DOCS = ['README.md', 'LICENSE', 'CHANGELOG.md', 'schema.json'];
+
+// The output documents' schemas, one file per version: the `.json` files
+// `release-archive.sh` packs, `release-assets.sh` expects, and the package carries.
+export const SCHEMAS = join(here, '..', 'crates', 'oakum', 'schemas');
+export function schemaFiles() {
+  const files = readdirSync(SCHEMAS).filter((file) => file.endsWith('.json') && !file.startsWith('.'));
+  if (files.length === 0) throw new Error(`no schemas in ${SCHEMAS}`);
+  return files.map((file) => join('schemas', file));
+}
 
 // The file the binary embeds, at the path intent reads (ADR-0017).
 export const SKILL_SOURCE = join(here, '..', 'crates', 'oakum', 'skills', 'oakum', 'SKILL.md');
@@ -73,7 +83,7 @@ export function mainManifest(version) {
     // tanstack-intent: how intent finds the skill in node_modules.
     keywords: ['release', 'versioning', 'changelog', 'semver', 'monorepo', 'tanstack-intent'],
     bin: { oakum: 'oakum.js' },
-    files: ['oakum.js', 'platforms.json', 'skills', ...DOCS],
+    files: ['oakum.js', 'platforms.json', 'skills', 'schemas', ...DOCS],
     engines: { node: '>=14.14' },
     optionalDependencies: Object.fromEntries(table.packages.map((p) => [p.name, version])),
   };
@@ -118,7 +128,7 @@ export function build(version, archives, out) {
     const unpacked = found.map(([entry, archive], i) => {
       const dir = extract(archive, entry.target, mkdtempSync(join(scratch, 'x-')));
       // The main package's docs come from the first archive.
-      const needs = [exeName(entry), ...(i === 0 ? DOCS : ['LICENSE'])];
+      const needs = [exeName(entry), ...(i === 0 ? [...DOCS, ...schemaFiles()] : ['LICENSE'])];
       const missing = needs.filter((file) => !existsSync(join(dir, file)));
       if (missing.length > 0) {
         throw new Error(`${archive} lacks ${missing.join(', ')}`);
@@ -139,7 +149,8 @@ export function build(version, archives, out) {
     }
     const main = packageDir(out, '@oakoss/oakum');
     mkdirSync(main, { recursive: true });
-    for (const doc of DOCS) copyFileSync(join(docsFrom, doc), join(main, doc));
+    mkdirSync(join(main, 'schemas'), { recursive: true });
+    for (const doc of [...DOCS, ...schemaFiles()]) copyFileSync(join(docsFrom, doc), join(main, doc));
     copyFileSync(join(here, 'oakum.js'), join(main, 'oakum.js'));
     chmodSync(join(main, 'oakum.js'), 0o755);
     writeJson(join(main, 'platforms.json'), { packages: table.packages });

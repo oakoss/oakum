@@ -19,8 +19,7 @@ const NAMES_SCHEMA: &str = "#:schema ./_schema.json\n";
 fn schema_row(root: &Path) -> serde_json::Value {
     let (code, document, stderr) = oakum_exit(root, &["check", "--json"]);
     assert_eq!(code, Some(0), "{stderr}");
-    let parsed: serde_json::Value =
-        serde_json::from_str(&document).unwrap_or_else(|err| panic!("{err}: {document}"));
+    let parsed = crate::support::output_schema::check_report(&document);
     parsed["looks"]
         .as_array()
         .expect("looks")

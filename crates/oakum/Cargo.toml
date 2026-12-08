@@ -45,6 +45,10 @@ reqwest = { version = "0.13.4", default-features = false, features = [
 # Event spans for in-place catalog YAML rewrites (okm-en5.6). Schema stays
 # serde-saphyr; the walker only locates the scalar bytes.
 saphyr-parser = "0.3"
+# Derives the output documents' JSON Schemas (ADR-0016). Behind `schema`, which
+# only the tests enable (the dev-dependency on this crate below), so the binary
+# gains nothing.
+schemars = { version = "1.2.3", optional = true }
 # Cascade decisions compare resolved versions against published ranges. Never
 # compare manifest strings — yarn emits `=1.5.0` where pnpm emits `1.5.0`.
 semver = "1"
@@ -81,6 +85,12 @@ url = "2.5.8"
 changesets = "=0.4.0"
 # Mock server for cli::github and `ci version-pr` tests.
 httpmock = "0.9.0"
+# Validates real `status --json` and `check --json` output against the
+# committed schemas. Default features off: no network or file resolvers.
+jsonschema = { version = "0.65.0", default-features = false }
+# Turns on `schema` for every test build, so a plain `cargo test` runs the
+# schema tests rather than compiling them out.
+oakum = { path = ".", features = ["schema"] }
 # `tests/it/no_std_probe.rs` imports a `plan` submodule through the probe, so
 # the compiler checks the probe's `#[path]` mounts the real module tree.
 plan-no-std = { path = "../plan-no-std" }
@@ -97,6 +107,9 @@ toml = { version = "1", default-features = false, features = [
 # A golden test keeps it equal to what this binary generates.
 [package.metadata.dist]
 include = ["schema.json"]
+
+[features]
+schema = ["dep:schemars"]
 
 # The values live under the root's `[workspace.lints]` so both members carry the
 # same set; inline values here would apply to this package alone.

@@ -17,7 +17,7 @@ import { dirname, join, relative } from 'node:path';
 import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { build, packageDir, SKILL_SOURCE } from './build.mjs';
+import { build, packageDir, schemaFiles, SKILL_SOURCE } from './build.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const table = JSON.parse(readFileSync(join(here, 'platforms.json'), 'utf8'));
@@ -66,6 +66,8 @@ function archives() {
     for (const doc of ['README.md', 'LICENSE', 'CHANGELOG.md', 'schema.json']) {
       writeFileSync(join(inner, doc), `${doc}\n`);
     }
+    mkdirSync(join(inner, 'schemas'));
+    for (const schema of schemaFiles()) writeFileSync(join(inner, schema), '{}\n');
     if (target.includes('windows')) {
       execFileSync('zip', ['-qr', join(dir, `oakum-${target}.zip`), '.'], { cwd: stage });
     } else {
@@ -89,6 +91,8 @@ test('the main package pins every platform package at its own version', unix, ()
   assert.equal(main.scripts, undefined);
   assert.deepEqual(main.bin, { oakum: 'oakum.js' });
   assert.ok(main.files.includes('schema.json'));
+  assert.ok(main.files.includes('schemas'));
+  assert.equal(readFileSync(join(dirs.at(-1), 'schemas', 'release-state.v1.json'), 'utf8'), '{}\n');
   const platforms = dirs.slice(0, -1).map(manifest);
   assert.deepEqual(
     main.optionalDependencies,
@@ -145,6 +149,25 @@ test('an archive missing a file is named before anything is written', unix, () =
   });
   const out = join(scratch, 'no-license-out');
   assert.throws(() => build('1.2.3', dir, out), new RegExp(`oakum-${target}\\.tar\\.xz lacks LICENSE`));
+  assert.equal(existsSync(out), false);
+});
+
+test('an archive missing a schema is named before anything is written', unix, () => {
+  packages();
+  const dir = join(scratch, 'no-schemas');
+  cpSync(join(scratch, 'archives'), dir, { recursive: true });
+  const { target } = table.packages[0];
+  const archive = join(dir, `oakum-${target}.tar.xz`);
+  const stage = join(scratch, 'no-schemas-stage');
+  mkdirSync(stage, { recursive: true });
+  execFileSync('tar', ['-xJf', archive, '-C', stage]);
+  rmSync(join(stage, `oakum-${target}`, 'schemas', 'release-state.v1.json'));
+  execFileSync('tar', ['-cJf', archive, '-C', stage, `oakum-${target}`]);
+  const out = join(scratch, 'no-schemas-out');
+  assert.throws(
+    () => build('1.2.3', dir, out),
+    new RegExp(`oakum-${target}\\.tar\\.xz lacks schemas/release-state\\.v1\\.json`),
+  );
   assert.equal(existsSync(out), false);
 });
 

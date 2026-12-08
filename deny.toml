@@ -30,6 +30,8 @@ allow = [
   "ISC",
   # webpki-root-certs via reqwest rustls (okm-dlo).
   "CDLA-Permissive-2.0",
+  # foldhash via jsonschema, a dev-dependency (okm-fvau.1); OSI-approved Zlib.
+  "Zlib",
 ]
 
 # Defaults to `warn`, which would let an entry outlive the crate that needed it

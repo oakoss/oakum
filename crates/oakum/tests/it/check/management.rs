@@ -351,7 +351,7 @@ fn only_the_named_package_is_reported_and_version_says_so_too() {
     let root = commit_naming_private_beta("named-only", "");
     let (code, stdout, stderr) = oakum_exit(&root, &["status", "--json", "--from", "HEAD~1"]);
     assert_eq!(code, Some(0), "{stderr}");
-    let json: serde_json::Value = serde_json::from_str(&stdout).expect("json");
+    let json = crate::support::output_schema::release_state(&stdout);
     assert_eq!(
         json["named_unmanaged"],
         serde_json::json!([{"name": "beta", "ecosystem": "cargo"}]),

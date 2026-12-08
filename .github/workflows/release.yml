@@ -26,6 +26,7 @@ on:
       - 'crates/oakum/build.rs'
       - 'crates/oakum/CHANGELOG.md'
       - 'crates/oakum/schema.json'
+      - 'crates/oakum/schemas/**'
       - 'README.md'
       - 'LICENSE'
       - 'scripts/release-*'

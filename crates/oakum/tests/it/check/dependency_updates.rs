@@ -303,7 +303,7 @@ fn a_member_requirement_moving_is_covered_by_a_dependency_update() {
         "{stdout}"
     );
     let document = oakum_exit(&root, &["check", "--json", "--from", "HEAD~1"]).1;
-    let parsed: serde_json::Value = serde_json::from_str(&document).expect("json");
+    let parsed = crate::support::output_schema::check_report(&document);
     let coverage = parsed["looks"]
         .as_array()
         .expect("looks")
@@ -864,7 +864,7 @@ fn planned(root: &Path, args: &[&str]) -> BTreeMap<String, (String, String)> {
     command.extend_from_slice(args);
     let (code, stdout, stderr) = oakum_exit(root, &command);
     assert_eq!(code, Some(0), "{stdout}{stderr}");
-    let report: serde_json::Value = serde_json::from_str(&stdout).expect("status --json");
+    let report = crate::support::output_schema::release_state(&stdout);
     report["packages"]
         .as_array()
         .expect("packages")
@@ -1393,7 +1393,7 @@ fn a_lock_moving_across_a_major_still_releases() {
 fn status_json(root: &Path) -> serde_json::Value {
     let (code, stdout, stderr) = oakum_exit(root, &["status", "--json"]);
     assert_eq!(code, Some(0), "{stdout}{stderr}");
-    serde_json::from_str(&stdout).expect("status --json")
+    crate::support::output_schema::release_state(&stdout)
 }
 
 /// A release made only of dependency updates says so in `status --json`; one

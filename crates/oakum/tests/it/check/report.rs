@@ -199,8 +199,7 @@ fn an_unresolvable_explicit_from_is_not_announced_as_a_base() {
     // The notes look reads the base, so with none it did not look.
     let (code, document, stderr) = oakum_exit(&root, &["check", "--json", "--from", absent]);
     assert_eq!(code, Some(2), "{stderr}");
-    let parsed: serde_json::Value =
-        serde_json::from_str(&document).unwrap_or_else(|err| panic!("{err}: {document}"));
+    let parsed = crate::support::output_schema::check_report(&document);
     let notes = parsed["looks"]
         .as_array()
         .expect("looks")
@@ -269,8 +268,7 @@ fn tags_for_two_versions_on_one_commit_name_the_fix_below_the_summary() {
         ),
         "{stderr}"
     );
-    let parsed: serde_json::Value =
-        serde_json::from_str(&document).unwrap_or_else(|err| panic!("{err}: {document}"));
+    let parsed = crate::support::output_schema::check_report(&document);
     let tags = parsed["looks"]
         .as_array()
         .expect("looks")
@@ -306,8 +304,7 @@ fn the_document_carries_the_shadowed_look_the_exit_code_cannot() {
     let (code, document, stderr) = oakum_exit(&root, &["check", "--json"]);
     assert_eq!(code, Some(1), "the finding still decides: {stderr}");
 
-    let parsed: serde_json::Value =
-        serde_json::from_str(&document).unwrap_or_else(|err| panic!("{err}: {document}"));
+    let parsed = crate::support::output_schema::check_report(&document);
     assert_eq!(parsed["outcome"], "error", "{document}");
     assert_eq!(parsed["schema_version"], 1, "{document}");
 
@@ -367,8 +364,7 @@ fn the_document_names_every_look_including_the_ones_not_asked_for() {
     let (code, document, stderr) = oakum_exit(&root, &["check", "--json"]);
     assert_eq!(code, Some(0), "a clean repository: {stderr}");
 
-    let parsed: serde_json::Value =
-        serde_json::from_str(&document).unwrap_or_else(|err| panic!("{err}: {document}"));
+    let parsed = crate::support::output_schema::check_report(&document);
     let named: Vec<String> = parsed["looks"]
         .as_array()
         .expect("looks")
@@ -749,8 +745,7 @@ fn both_refusals_from_one_look_reach_the_document() {
     let (code, document, stderr) =
         oakum_exit(&root, &["check", "--strict", "--from", "HEAD~1", "--json"]);
     assert_eq!(code, Some(1), "{stderr}");
-    let parsed: serde_json::Value =
-        serde_json::from_str(&document).unwrap_or_else(|err| panic!("{err}: {document}"));
+    let parsed = crate::support::output_schema::check_report(&document);
     let coverage = parsed["looks"]
         .as_array()
         .expect("looks")
@@ -791,9 +786,8 @@ fn both_refusals_from_one_look_reach_the_document() {
 fn the_scope_counts_differ_when_a_package_is_excluded() {
     let root = mixed_workspace("json-scope-counts", "exclude = [\"beta\"]\n");
 
-    let (_, document, stderr) = oakum_exit(&root, &["check", "--json"]);
-    let parsed: serde_json::Value =
-        serde_json::from_str(&document).unwrap_or_else(|err| panic!("{err}: {stderr}"));
+    let (_, document, _) = oakum_exit(&root, &["check", "--json"]);
+    let parsed = crate::support::output_schema::check_report(&document);
     assert_eq!(
         parsed["scope"]["packages"], 2,
         "both members are present: {document}"
@@ -889,8 +883,7 @@ fn a_look_that_reported_without_refusing_is_not_ok() {
 
     let (code, document, stderr) = oakum_exit(&root, &["check", "--json"]);
     assert_eq!(code, Some(0), "advisory, not a refusal: {stderr}");
-    let parsed: serde_json::Value =
-        serde_json::from_str(&document).unwrap_or_else(|err| panic!("{err}: {document}"));
+    let parsed = crate::support::output_schema::check_report(&document);
 
     let coverage = parsed["looks"]
         .as_array()
@@ -938,8 +931,7 @@ fn a_run_that_only_could_not_look_says_so_in_the_document() {
 
     let (code, document, stderr) = oakum_exit(&root, &["check", "--json"]);
     assert_eq!(code, Some(2), "a look that did not happen: {stderr}");
-    let parsed: serde_json::Value =
-        serde_json::from_str(&document).unwrap_or_else(|err| panic!("{err}: {document}"));
+    let parsed = crate::support::output_schema::check_report(&document);
     assert_eq!(
         parsed["outcome"], "unverified",
         "the document must not read `ok`: {document}"

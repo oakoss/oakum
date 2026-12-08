@@ -22,6 +22,8 @@ trap 'rm -rf "$stage"' EXIT
 mkdir "$stage/$name"
 cp "$root/target/$target/release/$exe" "$root/crates/oakum/CHANGELOG.md" "$root/LICENSE" \
   "$root/README.md" "$root/crates/oakum/schema.json" "$stage/$name/"
+mkdir "$stage/$name/schemas"
+cp "$root"/crates/oakum/schemas/*.json "$stage/$name/schemas/"
 
 mkdir -p "$dir"
 dir="$(cd "$dir" && pwd)"

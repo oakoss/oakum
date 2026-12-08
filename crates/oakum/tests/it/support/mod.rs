@@ -2,6 +2,7 @@
 
 pub mod changeset_foreign;
 pub mod fixture;
+pub mod output_schema;
 pub mod repo_files;
 pub mod repo_state;
 pub mod tools;
