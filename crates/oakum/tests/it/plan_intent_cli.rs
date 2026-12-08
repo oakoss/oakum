@@ -771,7 +771,9 @@ fn check_lists_the_commits_since_the_base_once() {
         let argv = fs::read_to_string(&log).expect("the shim logged no git child");
         let listings = argv
             .lines()
-            .filter(|line| line.starts_with(&format!("log {base}..HEAD --reverse")))
+            .filter(|line| {
+                line.starts_with(&format!("log --no-show-signature {base}..HEAD --reverse"))
+            })
             .count();
         assert_eq!(listings, 1, "{args:?}:\n{argv}");
     }

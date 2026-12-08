@@ -51,6 +51,82 @@ fn generate_writes_from_conventional_scope() {
     );
 }
 
+/// Under `log.showSignature`, git writes each signed commit's verdict to
+/// stdout ahead of its hash; the listing still reads as commits.
+#[cfg(unix)]
+#[test]
+fn signed_commits_read_under_log_show_signature() {
+    let root = temp_git_repo("show-signature");
+    let key = root.join("..").join("signing-key");
+    let made = Command::new("ssh-keygen")
+        .args(["-q", "-t", "ed25519", "-N", "", "-C", "fixture", "-f"])
+        .arg(&key)
+        .output()
+        .expect("ssh-keygen");
+    assert!(
+        made.status.success(),
+        "{}",
+        String::from_utf8_lossy(&made.stderr)
+    );
+    let public = fs::read_to_string(key.with_extension("pub")).expect("public key");
+    let email = git_stdout(&root, &["config", "user.email"]);
+    let allowed = root.join("..").join("allowed-signers");
+    fs::write(&allowed, format!("{email} {public}")).expect("allowed signers");
+    for (name, value) in [
+        ("gpg.format", "ssh".to_owned()),
+        ("user.signingKey", key.display().to_string()),
+        ("gpg.ssh.allowedSignersFile", allowed.display().to_string()),
+        ("commit.gpgSign", "true".to_owned()),
+    ] {
+        git(&root, &["config", name, &value]);
+    }
+    cargo_package(&root, "demo", "0.1.0");
+    git(&root, &["add", "."]);
+    git(&root, &["commit", "-m", "chore: initial"]);
+    let base = head_sha(&root);
+    fs::write(root.join("src/lib.rs"), "// change\n").expect("edit");
+    git(&root, &["add", "."]);
+    git(&root, &["commit", "-m", "feat: add thing"]);
+    let shown = git_stdout(
+        &root,
+        &["-c", "log.showSignature=true", "log", "-1", "--format=%H"],
+    );
+    assert!(shown.contains("signature"), "fixture must sign: {shown}");
+
+    // The config as a user sets it, and as a parent `git -c` passes it down.
+    let settings: [&[(&str, &str)]; 2] = [
+        &[
+            ("GIT_CONFIG_COUNT", "1"),
+            ("GIT_CONFIG_KEY_0", "log.showSignature"),
+            ("GIT_CONFIG_VALUE_0", "true"),
+        ],
+        &[("GIT_CONFIG_PARAMETERS", "'log.showsignature'='true'")],
+    ];
+    for setting in settings {
+        let run = |args: &[&str]| {
+            let output = oakum(&root)
+                .args(args)
+                .envs(setting.iter().copied())
+                .output()
+                .expect("run");
+            let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+            let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+            assert!(
+                output.status.success(),
+                "{setting:?} {args:?}\n{stdout}{stderr}"
+            );
+            assert!(
+                !stderr.contains("signature"),
+                "{setting:?} {args:?}\n{stderr}"
+            );
+            stdout
+        };
+        let note = run(&["generate", "--from", &base, "--dry-run"]);
+        assert!(note.contains("demo: add thing"), "{setting:?}\n{note}");
+        run(&["check", "--from", &base]);
+    }
+}
+
 /// `--reverse` lists the range oldest-first and the note keeps that order —
 /// a changelog reads history forward (measured mutant: dropping the flag
 /// flips the note).

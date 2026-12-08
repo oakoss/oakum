@@ -796,6 +796,7 @@ impl<'a> Op<'a> {
                 OpShape {
                     argv: vec![
                         String::from("log"),
+                        String::from("--no-show-signature"),
                         range.clone(),
                         String::from("--reverse"),
                         String::from("--format=%H%x00%P%x00%s%x00%b%x00"),
@@ -862,8 +863,6 @@ impl<'a> Op<'a> {
                 operand: named(hash),
                 input: None,
             },
-            // `--no-show-signature`: `log.showSignature` writes gpg's verdict
-            // into stdout, between records.
             Self::RangeChanges { from } => OpShape {
                 argv: vec![
                     String::from("log"),
@@ -937,6 +936,7 @@ impl<'a> Op<'a> {
             Self::CommitMessage { commit } => OpShape {
                 argv: vec![
                     String::from("log"),
+                    String::from("--no-show-signature"),
                     String::from("-1"),
                     format!("--format=%B%x00{SKIP_CHECKS_ATOM}"),
                     String::from(commit),
@@ -1117,6 +1117,7 @@ impl<'a> Op<'a> {
             Self::FileAddedBy { path } => OpShape {
                 argv: vec![
                     String::from("log"),
+                    String::from("--no-show-signature"),
                     String::from("--ignore-missing"),
                     String::from("--diff-filter=A"),
                     String::from("-n"),
@@ -1306,6 +1307,26 @@ mod tests {
         }
     }
 
+    /// `log.showSignature` writes each signed commit's verdict to stdout ahead
+    /// of the format, where a listing reads a hash, and a parent's `git -c`
+    /// outranks any config oakum sets, so the flag rides every `log` argv.
+    /// `diff-tree` prints no verdict (measured, git 2.56).
+    #[test]
+    fn every_log_reads_without_signature_verdicts() {
+        let mut logs = 0;
+        for op in every() {
+            let argv = op.shape().argv;
+            if verb(&argv).0 == "log" {
+                logs += 1;
+                assert!(
+                    argv.iter().any(|word| word == "--no-show-signature"),
+                    "{op:?}: {argv:?}"
+                );
+            }
+        }
+        assert!(logs >= 5, "the verb finder saw {logs} log operations");
+    }
+
     /// The fake keys on these, and it matches them exactly, so the only thing
     /// keying needs from them is that no two collide. `rev-parse --verify` and
     /// `rev-parse --verify refs/tags` are the close pair — one is a character
@@ -1374,18 +1395,26 @@ mod tests {
         }
     }
 
-    /// Read past any `-c <value>` pair: `Op::WorktreeStatus` already ships one,
-    /// so a remote operation acquiring one is the established habit here, and
-    /// reading `argv[0]` alone would stop seeing the verb. `remote` needs its
-    /// subcommand — `remote update` reaches the network where `remote get-url`
-    /// does not.
-    fn reaches_the_network(argv: &[String]) -> bool {
+    /// Past the global options: operations ship `-c <value>`, `--git-dir <path>`
+    /// and `--no-optional-locks` ahead of the command.
+    fn verb(argv: &[String]) -> (&str, impl Iterator<Item = &str>) {
         let mut rest = argv.iter().map(String::as_str);
-        let mut verb = rest.next().unwrap_or_default();
-        while verb == "-c" {
-            rest.next();
-            verb = rest.next().unwrap_or_default();
-        }
+        let verb = loop {
+            match rest.next() {
+                Some("-c" | "-C" | "--git-dir") => {
+                    rest.next();
+                }
+                Some(word) if word.starts_with('-') => {}
+                other => break other.unwrap_or_default(),
+            }
+        };
+        (verb, rest)
+    }
+
+    /// `remote` needs its subcommand: `remote update` reaches the network
+    /// where `remote get-url` does not.
+    fn reaches_the_network(argv: &[String]) -> bool {
+        let (verb, mut rest) = verb(argv);
         match verb {
             "fetch" | "push" | "ls-remote" | "clone" | "pull" => true,
             "remote" => rest.next() == Some("update"),
@@ -1407,6 +1436,8 @@ mod tests {
             &["fetch", "--tags", "--", "origin"][..],
             &["-c", "protocol.version=2", "fetch", "origin"][..],
             &["-c", "a=b", "-c", "c=d", "push", "origin"][..],
+            &["--git-dir", "x", "--no-optional-locks", "fetch"][..],
+            &["-C", "dir", "push", "origin"][..],
             &["remote", "update", "origin"][..],
         ] {
             assert!(
@@ -1419,6 +1450,7 @@ mod tests {
             &["remote", "get-url", "--", "origin"][..],
             &["remote"][..],
             &["-c", "core.fsmonitor=false", "status", "--porcelain"][..],
+            &["--git-dir", "fetch", "rev-parse"][..],
             &["-c", "a=b"][..],
             &[][..],
         ] {

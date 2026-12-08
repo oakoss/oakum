@@ -3042,6 +3042,57 @@ mod base_tree_reads {
             .to_owned()
     }
 
+    /// With `log.showSignature` on, a signed commit's message and the commit
+    /// that added a file still read as git stored them.
+    #[cfg(unix)]
+    #[test]
+    fn signed_commits_read_without_their_verdict() {
+        let root = crate::test_fixture::Fixture::new("git-reads", "signed");
+        let repo = root.join("repo");
+        std::fs::create_dir_all(&repo).expect("repo");
+        git(&repo, &["init", "-q"]);
+        let key = root.join("key");
+        let made = Command::new("ssh-keygen")
+            .args(["-q", "-t", "ed25519", "-N", "", "-f"])
+            .arg(&key)
+            .output()
+            .expect("ssh-keygen");
+        assert!(made.status.success(), "{made:?}");
+        let allowed = root.join("allowed");
+        let public = std::fs::read_to_string(key.with_extension("pub")).expect("public key");
+        std::fs::write(&allowed, format!("t@t {public}")).expect("allowed signers");
+        for (name, value) in [
+            ("gpg.format", "ssh".to_owned()),
+            ("user.signingKey", key.display().to_string()),
+            ("gpg.ssh.allowedSignersFile", allowed.display().to_string()),
+            ("log.showSignature", "true".to_owned()),
+        ] {
+            git(&repo, &["config", name, &value]);
+        }
+        std::fs::write(repo.join("a"), "1").expect("a");
+        git(&repo, &["add", "a"]);
+        git(&repo, &["commit", "-S", "-qm", "feat: first"]);
+        let hash = git(&repo, &["rev-parse", "HEAD"]);
+        assert!(
+            git(&repo, &["log", "-1", "--format=%H"]).contains("signature"),
+            "fixture must sign"
+        );
+
+        let read = Git::at(&repo);
+        let text = read.commit_text("HEAD").expect("commit text");
+        assert_eq!(text.message.trim(), "feat: first");
+        let added = read
+            .optional_text(super::Op::FileAddedBy { path: "a" })
+            .expect("added")
+            .expect("a commit");
+        assert!(added.starts_with(&format!("{hash}\0")), "{added:?}");
+        let writers = read.first_parent_writers(&["a"]).expect("writers");
+        assert_eq!(
+            writers.iter().map(Commit::as_str).collect::<Vec<_>>(),
+            [hash.as_str()]
+        );
+    }
+
     /// A base manifest a blob-filtered clone lacks is unverified, and the
     /// read fetches nothing into `.git`.
     #[test]
