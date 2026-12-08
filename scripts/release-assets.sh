@@ -9,6 +9,13 @@ set -euo pipefail
 dir=${1:?usage: release-assets.sh <dir>}
 list="$(dirname "$0")/release-assets.txt"
 failures=0
+# A listing tool's stderr, rewritten for each archive; one file per run, so an
+# interrupted run leaves nothing behind.
+errors=$(mktemp "${TMPDIR:-/tmp}/release-assets.XXXXXX") || {
+  echo "release-assets: no temporary file to list archives with" >&2
+  exit 1
+}
+trap 'rm -f "$errors"' EXIT
 # The schema files each archive carries, as `release-archive.sh` copies them.
 schemas=()
 for schema in "$(dirname "$0")"/../crates/oakum/schemas/*.json; do
@@ -79,20 +86,14 @@ check_sums() {
 # A failure is reported with everything the tool said, indented beneath it:
 # GNU tar warns before its error, and unzip wraps one across lines.
 list_archive() {
-  local errors status=0 said
-  errors=$(mktemp) || {
-    fail "no temporary file to list $name with"
-    return 1
-  }
+  local status=0 said
   listing=$("$@" 2>"$errors") || status=$?
   if [ "$status" -eq 0 ]; then
     cat "$errors" >&2
-    rm -f "$errors"
     return 0
   fi
   # unzip opens its stderr with a `[<file>]` line.
   said=$(sed -e '/^\[.*\]$/d' -e '/^[[:space:]]*$/d' -e 's/^[[:space:]]*/  /' "$errors")
-  rm -f "$errors"
   if [ "$status" -gt 128 ]; then
     status="killed by signal $((status - 128))"
   else
