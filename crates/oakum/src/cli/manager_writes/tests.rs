@@ -67,13 +67,13 @@ fn plan_manager_writes(
             )
         })
         .collect();
-    let writes = ManagerWrites::with_bumps(dir, workspace, bumps);
     let mut write_set = WriteSet::new();
     let mut refusals = Refusals::default();
-    let planned = writes
-        .pins(&mut write_set, &mut refusals)
-        .and_then(|_| writes.members(&mut write_set, &mut refusals))
-        .and_then(|()| writes.locks(&mut write_set, &mut refusals));
+    let planned = ManagerWrites::with_bumps(dir, workspace, bumps).plan(
+        &mut write_set,
+        &mut refusals,
+        |_, _| Ok(()),
+    );
     if let Err(failure) = planned {
         return Err(match failure {
             PlanningFailure::Stopped(stop) => stop.err,
@@ -1682,6 +1682,53 @@ mod steps {
             said,
             vec![
                 "beta inherits [workspace.package].version but the plan needs 0.3.0; another inheritor needs 0.2.0"
+            ]
+        );
+    }
+
+    #[test]
+    fn the_inheritor_refusal_keeps_its_place_among_members() {
+        let root = scratch("inheritor-order");
+        fs::write(
+            root.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"aaa\", \"alpha\", \"beta\", \"gamma\"]\n[workspace.package]\nversion = \"0.1.0\"\n",
+        )
+        .unwrap();
+        for name in ["aaa", "alpha", "beta", "gamma"] {
+            fs::create_dir_all(root.join(name)).unwrap();
+        }
+        fs::write(
+            root.join("aaa/Cargo.toml"),
+            "[package]\nname = \"aaa\"\nversion = 1\n",
+        )
+        .unwrap();
+        for name in ["alpha", "beta", "gamma"] {
+            fs::write(root.join(name).join("Cargo.toml"), inheritor(name)).unwrap();
+        }
+        let workspace = workspace_with(
+            ["aaa", "alpha", "beta", "gamma"].map(|name| pkg(cargo(name), name, vec![])),
+            Some(""),
+            None,
+        );
+
+        let dir = Dir::open_ambient_dir(&root, cap_std::ambient_authority()).unwrap();
+        let (_, refusals) = plan_manager_writes(
+            &dir,
+            &workspace,
+            &BTreeMap::from([
+                (cargo("aaa"), v("0.2.0")),
+                (cargo("beta"), v("0.2.0")),
+                (cargo("gamma"), v("0.2.0")),
+            ]),
+        )
+        .expect("plan");
+
+        let said: Vec<String> = refusals.iter().map(ToString::to_string).collect();
+        assert_eq!(
+            said,
+            vec![
+                "aaa/Cargo.toml: TOML path `version` is not a string",
+                "alpha inherits [workspace.package].version and is not in the plan; writing 0.2.0 would change it without a changeset",
             ]
         );
     }

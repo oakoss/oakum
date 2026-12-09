@@ -23,7 +23,7 @@ use super::fs::repo_path_display;
 use super::git::{Git, Op};
 use super::install_pin::{self, PinPolicy};
 use super::intent::DroppedIntent;
-use super::manager_writes::ManagerWrites;
+use super::manager_writes::{ManagerNotes, ManagerWrites};
 use super::preconditions;
 use super::printable::Printable;
 use super::refusals::{in_context, PlanningFailure, Refusal, Refusals};
@@ -433,11 +433,16 @@ fn plan_steps(
     };
     let settled = settled_links(git, links.as_ref(), merge_into, consume_ids)?;
     let mut write_set = WriteSet::new();
-    let manager_writes = ManagerWrites::new(dir, workspace, plan);
-    let anchor_notes = manager_writes.pins(&mut write_set, refusals)?;
-    manager_writes.members(&mut write_set, refusals)?;
-    plan_extra_file_writes(dir, workspace, plan, config, &mut write_set, refusals)?;
-    let lockfile_left = manager_writes.locks(&mut write_set, refusals)?;
+    let ManagerNotes {
+        anchor_notes,
+        lockfile_left,
+    } = ManagerWrites::new(dir, workspace, plan).plan(
+        &mut write_set,
+        refusals,
+        |write_set, refusals| {
+            plan_extra_file_writes(dir, workspace, plan, config, write_set, refusals)
+        },
+    )?;
     // A template that does not parse renders no entry, so there is no
     // changelog to plan.
     let (changelogs, release_notes) = if template_reads.is_some() {

@@ -1,7 +1,6 @@
 //! What `version` writes to the files package managers own: the dependency
 //! pins in a workspace root or catalog, each member's manifest, and each
-//! lockfile. `plan_steps` runs the steps in that order, with extra files
-//! between the members and the lockfiles.
+//! lockfile, planned in that order by [`ManagerWrites::plan`].
 
 use std::collections::BTreeMap;
 use std::io;
@@ -27,6 +26,12 @@ type Opened = (PathBuf, String);
 
 /// A lockfile's write, beside a line for each entry it left.
 type LockWrite = (PlannedWrite, Vec<String>);
+
+/// What [`ManagerWrites::plan`] returns.
+pub(super) struct ManagerNotes {
+    pub(super) anchor_notes: Vec<String>,
+    pub(super) lockfile_left: Vec<String>,
+}
 
 pub(super) struct Bump {
     pub(super) from: Version,
@@ -73,10 +78,28 @@ impl<'a> ManagerWrites<'a> {
         }
     }
 
+    /// Pins, then members, then `extras`, then lockfiles: each step reads
+    /// what the ones before it planned.
+    pub(super) fn plan(
+        &self,
+        write_set: &mut WriteSet,
+        refusals: &mut Refusals,
+        extras: impl FnOnce(&mut WriteSet, &mut Refusals) -> Result<(), PlanningFailure>,
+    ) -> Result<ManagerNotes, PlanningFailure> {
+        let anchor_notes = self.pins(write_set, refusals)?;
+        self.members(write_set, refusals)?;
+        extras(write_set, refusals)?;
+        let lockfile_left = self.locks(write_set, refusals)?;
+        Ok(ManagerNotes {
+            anchor_notes,
+            lockfile_left,
+        })
+    }
+
     /// The pins a Cargo `[workspace.dependencies]` table or a pnpm catalog
     /// holds for a bumped package. Returns a line for each thing a catalog
     /// rewrite does past a pin through a YAML anchor.
-    pub(super) fn pins(
+    fn pins(
         &self,
         write_set: &mut WriteSet,
         refusals: &mut Refusals,
@@ -88,7 +111,7 @@ impl<'a> ManagerWrites<'a> {
 
     /// Each member a bump moves or a retarget reaches, one refusal per
     /// member, with every inheritor of a shared version refused once.
-    pub(super) fn members(
+    fn members(
         &self,
         write_set: &mut WriteSet,
         refusals: &mut Refusals,
@@ -117,7 +140,7 @@ impl<'a> ManagerWrites<'a> {
     /// Each manager's lockfile, after every write that can change a
     /// manifest or catalog. Returns one line per lockfile entry left for
     /// the manager's own install to finish.
-    pub(super) fn locks(
+    fn locks(
         &self,
         write_set: &mut WriteSet,
         refusals: &mut Refusals,
@@ -125,18 +148,13 @@ impl<'a> ManagerWrites<'a> {
         let mut left = Vec::new();
         for manager in PackageManager::ALL {
             let planned = match manager {
-                PackageManager::Cargo => refusals
-                    .keep((BlockedReason::Lockfile, None), self.plan_cargo_lock())?
-                    .flatten()
-                    .map(|write| (write, Vec::new())),
-                PackageManager::Pnpm => refusals
-                    .keep(
-                        (BlockedReason::Lockfile, None),
-                        self.plan_pnpm_lock(write_set),
-                    )?
-                    .flatten(),
+                PackageManager::Cargo => self.plan_cargo_lock(),
+                PackageManager::Pnpm => self.plan_pnpm_lock(write_set),
             };
-            let Some((write, entries_left)) = planned else {
+            let Some((write, entries_left)) = refusals
+                .keep((BlockedReason::Lockfile, None), planned)?
+                .flatten()
+            else {
                 continue;
             };
             write_set.extend([write]);
@@ -392,7 +410,7 @@ impl<'a> ManagerWrites<'a> {
         Ok(())
     }
 
-    fn plan_cargo_lock(&self) -> Result<Option<PlannedWrite>, Box<dyn std::error::Error>> {
+    fn plan_cargo_lock(&self) -> Result<Option<LockWrite>, Box<dyn std::error::Error>> {
         let bumps: Vec<CargoLockBump<'_>> = self
             .bumps_of(PackageManager::Cargo)
             .map(|(id, bump)| CargoLockBump {
@@ -421,7 +439,7 @@ impl<'a> ManagerWrites<'a> {
                 format!("{}: {err}", repo_path_display(&path)).into()
             },
         )?;
-        Ok(Some(PlannedWrite::new(path, original, next)))
+        Ok(Some((PlannedWrite::new(path, original, next), Vec::new())))
     }
 
     /// Reads the manifests and catalog after every other write is planned, so
