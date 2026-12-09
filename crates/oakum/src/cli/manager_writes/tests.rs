@@ -8,7 +8,7 @@ use cap_std::fs::Dir;
 use oakum::plan::{PackageId, PackageManager, Workspace};
 use semver::Version;
 
-use super::super::version::{PlanningFailure, Refusals};
+use super::super::refusals::{PlanningFailure, Refusals};
 use super::super::write_set::{commit_writes, WriteSet};
 use super::{Bump, ManagerWrites};
 

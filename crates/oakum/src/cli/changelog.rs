@@ -23,7 +23,7 @@ use super::config::LoadedConfig;
 use super::fs::{read_resolved_text, repo_path_display};
 use super::git::Git;
 use super::markdown::{indent_columns, Hidden};
-use super::version::{PlanningFailure, Refusals};
+use super::refusals::{PlanningFailure, Refusals};
 use super::write_set::{read_planned, read_text, PlannedWrite};
 use super::CliError;
 

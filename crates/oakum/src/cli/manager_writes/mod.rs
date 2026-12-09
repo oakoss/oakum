@@ -18,7 +18,7 @@ use oakum::state::BlockedReason;
 use semver::Version;
 
 use super::fs::repo_path_display;
-use super::version::{PlanningFailure, Refusals};
+use super::refusals::{PlanningFailure, Refusals};
 use super::write_set::{read_planned, read_text, PlannedWrite, WriteSet};
 use super::CliError;
 
