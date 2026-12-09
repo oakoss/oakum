@@ -73,7 +73,7 @@ fn a_package_path_joins_its_directory_with_a_slash() {
     for (dir, manifest) in [("", "Cargo.toml"), ("rust", "rust/Cargo.toml")] {
         let workspace = Workspace::new([root.clone()])
             .expect("workspace")
-            .with_cargo_workspace_root(dir);
+            .with_cargo_root(CargoRoot::new(dir));
         assert_eq!(workspace.cargo_root_manifest().as_deref(), Some(manifest));
     }
 }
@@ -116,12 +116,12 @@ fn discovery_paths_survive_a_package_rebuild() {
     assert_eq!(bare.cargo_workspace_root(), None);
     assert_eq!(bare.catalog_file(), None);
     let original = bare
-        .with_cargo_workspace_root("rust")
+        .with_cargo_root(CargoRoot::new("rust"))
         .with_catalog_file("js/pnpm-workspace.yaml")
         .with_pnpm_lock_dir("js");
     let rebuilt = Workspace::new(original.packages().cloned())
         .expect("workspace")
-        .with_discovery_paths(&original);
+        .with_roots_of(&original);
     assert_eq!(rebuilt.cargo_workspace_root(), Some("rust"));
     assert_eq!(rebuilt.catalog_file(), Some("js/pnpm-workspace.yaml"));
     assert_eq!(rebuilt.pnpm_lock_dir(), Some("js"));

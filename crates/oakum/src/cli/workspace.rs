@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use oakum::discover::{discover_cargo, discover_pnpm, DiscoverError};
-use oakum::plan::{Package, Workspace};
+use oakum::plan::{CargoRoot, Package, PnpmRoot, Workspace};
 
 use super::config::LoadedConfig;
 use super::repository::Repository;
@@ -62,10 +62,8 @@ pub(super) fn try_discover_workspace(
     let mut unanswered = true;
     let cwd = std::env::current_dir()?;
 
-    let mut cargo_workspace_root = None;
-    let mut catalog_file = None;
-    let mut pnpm_lock_dir = None;
-    let mut pnpm_projects = Vec::new();
+    let mut cargo_root = None;
+    let mut pnpm_root = PnpmRoot::default();
 
     let cargo_dir = find_manifest_dir(&cwd, path, "Cargo.toml");
     if cargo_dir.is_some() || path.join("Cargo.toml").is_file() {
@@ -73,10 +71,7 @@ pub(super) fn try_discover_workspace(
         let start = cargo_dir.as_deref().unwrap_or(path);
         match discover_cargo(start, path) {
             Ok(ws) => {
-                cargo_workspace_root = ws
-                    .cargo_workspace_root()
-                    .map(str::to_owned)
-                    .zip(ws.cargo_root_files());
+                cargo_root = ws.cargo_root().cloned();
                 packages.extend(ws.packages().cloned());
             }
             Err(err) => {
@@ -96,9 +91,7 @@ pub(super) fn try_discover_workspace(
             .unwrap_or_else(|| path.to_path_buf());
         match discover_pnpm(&start, path) {
             Ok(ws) => {
-                catalog_file = ws.catalog_file().map(str::to_owned);
-                pnpm_lock_dir = ws.pnpm_lock_dir().map(str::to_owned);
-                pnpm_projects = ws.pnpm_projects().to_vec();
+                pnpm_root = ws.pnpm_root().clone();
                 packages.extend(ws.packages().cloned());
             }
             Err(err) => {
@@ -126,10 +119,23 @@ pub(super) fn try_discover_workspace(
     if packages.is_empty() {
         return Ok(None);
     }
-    Ok(Some(
-        workspace_from_discovered(packages, cargo_workspace_root, catalog_file, pnpm_lock_dir)?
-            .with_pnpm_projects(pnpm_projects),
-    ))
+    Ok(Some(workspace_from_discovered(
+        packages, cargo_root, pnpm_root,
+    )?))
+}
+
+fn workspace_from_discovered(
+    packages: Vec<Package>,
+    cargo_root: Option<CargoRoot>,
+    pnpm_root: PnpmRoot,
+) -> Result<Workspace, CliError> {
+    let workspace = Workspace::new(packages)
+        .map_err(|err| CliError::new(err.to_string()))?
+        .with_pnpm_root(pnpm_root);
+    Ok(match cargo_root {
+        Some(root) => workspace.with_cargo_root(root),
+        None => workspace,
+    })
 }
 
 fn discover_workspace(repo: &Repository) -> Result<Workspace, CliError> {
@@ -137,29 +143,6 @@ fn discover_workspace(repo: &Repository) -> Result<Workspace, CliError> {
         Some(workspace) => Ok(workspace),
         None => Err(CliError::new(NOTHING_TO_DISCOVER)),
     }
-}
-
-/// `cargo_workspace_root` carries the root files beside the directory, as
-/// [`Workspace::cargo_root_files`] resolved them.
-fn workspace_from_discovered(
-    packages: Vec<Package>,
-    cargo_workspace_root: Option<(String, (String, String))>,
-    catalog_file: Option<String>,
-    pnpm_lock_dir: Option<String>,
-) -> Result<Workspace, CliError> {
-    let mut workspace = Workspace::new(packages).map_err(|err| CliError::new(err.to_string()))?;
-    if let Some((dir, (manifest, lock))) = cargo_workspace_root {
-        workspace = workspace
-            .with_cargo_workspace_root(dir)
-            .with_cargo_root_files(manifest, lock);
-    }
-    if let Some(path) = catalog_file {
-        workspace = workspace.with_catalog_file(path);
-    }
-    if let Some(dir) = pnpm_lock_dir {
-        workspace = workspace.with_pnpm_lock_dir(dir);
-    }
-    Ok(workspace)
 }
 
 /// Where [`try_discover_workspace`] runs cargo from, relative to `root` with
@@ -227,7 +210,9 @@ fn windows_abs(path: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use oakum::plan::{Ecosystem, Package, PackageId, ResolvesDependenciesAt};
+    use oakum::plan::{
+        CargoRoot, Ecosystem, Package, PackageId, PnpmRoot, ResolvesDependenciesAt, Workspace,
+    };
     use semver::Version;
 
     use super::{bun_note, workspace_from_discovered};
@@ -278,14 +263,17 @@ mod tests {
 
     #[test]
     fn cargo_and_pnpm_merge_keeps_both_discovery_paths() {
+        let pnpm = Workspace::new([pkg(Ecosystem::Npm, "app")])
+            .expect("pnpm")
+            .with_catalog_file("js/pnpm-workspace.yaml")
+            .with_pnpm_lock_dir("js");
         let workspace = workspace_from_discovered(
             vec![pkg(Ecosystem::Cargo, "core"), pkg(Ecosystem::Npm, "app")],
-            Some((
-                "rust".into(),
-                ("rust/Cargo.toml".into(), "locks/Cargo.lock".into()),
-            )),
-            Some("js/pnpm-workspace.yaml".into()),
-            Some("js".into()),
+            Some(
+                CargoRoot::new("rust")
+                    .with_linked("rust/Cargo.toml".into(), "locks/Cargo.lock".into()),
+            ),
+            pnpm.pnpm_root().clone(),
         )
         .expect("merge");
         assert_eq!(workspace.cargo_workspace_root(), Some("rust"));
@@ -299,9 +287,12 @@ mod tests {
 
     #[test]
     fn merge_without_paths_leaves_them_none() {
-        let workspace =
-            workspace_from_discovered(vec![pkg(Ecosystem::Cargo, "core")], None, None, None)
-                .expect("merge");
+        let workspace = workspace_from_discovered(
+            vec![pkg(Ecosystem::Cargo, "core")],
+            None,
+            PnpmRoot::default(),
+        )
+        .expect("merge");
         assert_eq!(workspace.cargo_workspace_root(), None);
         assert_eq!(workspace.catalog_file(), None);
         assert_eq!(workspace.pnpm_lock_dir(), None);

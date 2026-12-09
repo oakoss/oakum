@@ -17,8 +17,8 @@ use crate::manifest::{
     workspace_entry_declares_version, EntryMiss, MemberVersion, WorkspaceMiss,
 };
 use crate::plan::{
-    Bounds, BuildResolution, CargoKind, Declaration, DeclaredRange, Dependency, DependencyKind,
-    Ecosystem, ExternalDependency, Package, PackageId, PackageManager, PathCrate,
+    Bounds, BuildResolution, CargoKind, CargoRoot, Declaration, DeclaredRange, Dependency,
+    DependencyKind, Ecosystem, ExternalDependency, Package, PackageId, PackageManager, PathCrate,
     ResolvesDependenciesAt, Workspace,
 };
 
@@ -86,11 +86,12 @@ pub fn workspace_from_cargo_metadata(
         )?);
     }
     let root = repo_relative(workspace_root, repository_root)?;
-    let workspace = Workspace::new(packages)?.with_cargo_workspace_root(root);
-    Ok(match linked_root_files(workspace_root, repository_root) {
-        Some((manifest, lock)) => workspace.with_cargo_root_files(manifest, lock),
-        None => workspace,
-    })
+    let root = CargoRoot::new(root);
+    let root = match linked_root_files(workspace_root, repository_root) {
+        Some((manifest, lock)) => root.with_linked(manifest, lock),
+        None => root,
+    };
+    Ok(Workspace::new(packages)?.with_cargo_root(root))
 }
 
 /// Where the root `Cargo.toml` and `Cargo.lock` lead when either is a link
