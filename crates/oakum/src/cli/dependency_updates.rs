@@ -11,7 +11,7 @@ use oakum::manifest::{
 };
 use oakum::plan::{
     cargo_move_level, declaration_changes, feature_changes, npm_move_level, BumpLevel, Change,
-    Ecosystem, Moved, NoteChange, NoteLine, Outside, Package, PackageId, Workspace,
+    Ecosystem, Moved, NoteChange, NoteLine, Outside, Package, PackageId, PackageManager, Workspace,
 };
 
 use super::git::{Commit, Followed, Git};
@@ -165,11 +165,11 @@ impl Verdicts {
 /// The root files a lockfile or catalog update reaches packages through by
 /// their entries, never as files in the directory of a package holding them.
 fn read_by_entries(workspace: &Workspace) -> BTreeSet<String> {
-    let mut files = BTreeSet::new();
-    if let Some((_, lock)) = workspace.cargo_root_files() {
-        files.insert(lock);
-    }
-    files.extend(root_files::pnpm_lock_path(workspace));
+    let mut files: BTreeSet<String> = PackageManager::ALL
+        .into_iter()
+        .filter_map(|manager| workspace.lock(manager))
+        .map(|lock| lock.read_path())
+        .collect();
     files.extend(workspace.catalog_file().map(str::to_owned));
     files
 }

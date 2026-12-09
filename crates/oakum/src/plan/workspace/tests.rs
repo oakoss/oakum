@@ -78,6 +78,56 @@ fn a_package_path_joins_its_directory_with_a_slash() {
     }
 }
 
+/// Keys pnpm 12.26.0 wrote, `../other` among them.
+#[test]
+fn importer_keys_match_what_pnpm_writes() {
+    for (lock_dir, manifest_dir, importer) in [
+        ("", "packages/b", "packages/b"),
+        ("", "", "."),
+        ("js", "js", "."),
+        ("js", "js/packages/b", "packages/b"),
+        ("js", "tools/e", "../tools/e"),
+        ("js", "other", "../other"),
+        ("js", "jsx/b", "../jsx/b"),
+        ("js/app", "js/lib", "../lib"),
+        ("pkg", "", ".."),
+    ] {
+        assert_eq!(
+            PackageManager::Pnpm.importer_key(lock_dir, manifest_dir),
+            importer,
+            "lock {lock_dir:?}, member {manifest_dir:?}"
+        );
+    }
+}
+
+/// A linked root `Cargo.lock` is read where it leads and written where it
+/// sits.
+#[test]
+fn a_lockfile_is_written_in_place_and_read_through_its_link() {
+    let bare = Workspace::new([package(cargo("core"), vec![])]).expect("workspace");
+    assert_eq!(bare.lock(PackageManager::Cargo), None);
+    assert_eq!(bare.lock(PackageManager::Pnpm), None);
+    let linked = bare
+        .clone()
+        .with_cargo_root(
+            CargoRoot::new("rust")
+                .with_linked("shared/Cargo.toml".into(), "shared/Cargo.lock".into()),
+        )
+        .with_pnpm_lock_dir("js");
+    let cargo = linked.lock(PackageManager::Cargo).expect("cargo lock");
+    assert_eq!(cargo.path(), "rust/Cargo.lock");
+    assert_eq!(cargo.read_path(), "shared/Cargo.lock");
+    let pnpm = linked.lock(PackageManager::Pnpm).expect("pnpm lock");
+    assert_eq!(pnpm.path(), "js/pnpm-lock.yaml");
+    assert_eq!(pnpm.read_path(), "js/pnpm-lock.yaml");
+    assert_eq!(pnpm.importer("js/packages/a"), "packages/a");
+    let root = bare.with_cargo_root(CargoRoot::new(""));
+    assert_eq!(
+        root.lock(PackageManager::Cargo).expect("cargo lock").path(),
+        "Cargo.lock"
+    );
+}
+
 #[test]
 fn a_duplicate_package_is_refused() {
     let error = Workspace::new([

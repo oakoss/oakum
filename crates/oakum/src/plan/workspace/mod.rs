@@ -22,7 +22,7 @@ mod manager;
 mod range;
 
 pub use error::WorkspaceError;
-pub use manager::{CargoRoot, PackageManager, PnpmRoot};
+pub use manager::{CargoRoot, LockFile, PackageManager, PnpmRoot};
 pub use range::{DeclaredRange, RangeProtocol, Tracking};
 
 /// The registry namespace within which a package name is unique.
@@ -753,6 +753,23 @@ impl Workspace {
                 in_dir(&root.dir, PackageManager::Cargo.lock_name()),
             )
         }))
+    }
+
+    /// `manager`'s lockfile, when discovery found where it keeps one.
+    #[must_use]
+    pub fn lock(&self, manager: PackageManager) -> Option<LockFile<'_>> {
+        match manager {
+            PackageManager::Cargo => self.cargo.as_ref().map(|root| LockFile {
+                manager,
+                dir: &root.dir,
+                read: root.linked.as_ref().map(|(_, lock)| lock.as_str()),
+            }),
+            PackageManager::Pnpm => self.pnpm.lock_dir.as_deref().map(|dir| LockFile {
+                manager,
+                dir,
+                read: None,
+            }),
+        }
     }
 
     #[must_use]

@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use oakum::manifest::{cargo_locked_versions, pnpm_locked_version};
 use oakum::plan::{
     reach, render_update_note, update_level, DependencyUpdate, NoteChange, NoteLine, Package,
-    PackageId, UpdateReach, Workspace,
+    PackageId, PackageManager, UpdateReach, Workspace,
 };
 use semver::Version;
 
@@ -239,13 +239,19 @@ impl Locks {
                 .collect())
         };
         let (cargo, cargo_versions) = if wants_cargo {
-            let lock = workspace.cargo_root_files().map(|(_, lock)| lock);
+            let lock = workspace
+                .lock(PackageManager::Cargo)
+                .map(|lock| lock.read_path());
             (both(lock)?, [versions(base)?, versions(head)?])
         } else {
             ([None, None], [BTreeMap::new(), BTreeMap::new()])
         };
         let pnpm = if wants_pnpm {
-            both(root_files::pnpm_lock_path(workspace))?
+            both(
+                workspace
+                    .lock(PackageManager::Pnpm)
+                    .map(|lock| lock.read_path()),
+            )?
         } else {
             [None, None]
         };

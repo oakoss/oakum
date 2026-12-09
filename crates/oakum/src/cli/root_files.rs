@@ -5,10 +5,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use oakum::manifest::{
-    changed_catalog_entries, pnpm_importer_key, pnpm_importer_links, pnpm_lock_reach, root_changes,
+    changed_catalog_entries, pnpm_importer_links, pnpm_lock_reach, root_changes,
     runtime_catalog_uses, RootChanges, RootFile, RootFiles, RootReason,
 };
-use oakum::plan::{Bounds, Ecosystem, Package, PackageId, Workspace};
+use oakum::plan::{Bounds, Ecosystem, Package, PackageId, PackageManager, Workspace};
 use oakum::state::Through;
 
 use super::dependency_updates::Ask;
@@ -382,13 +382,9 @@ pub(super) fn touched(workspace: &Workspace, changed: &[String]) -> bool {
             .into_iter()
             .any(|path| paths.linked(path) || listed(path) || listed(paths.in_place(path)))
     }) || workspace.catalog_file().is_some_and(listed)
-        || pnpm_lock_path(workspace).is_some_and(|path| listed(&path))
-}
-
-pub(super) fn pnpm_lock_path(workspace: &Workspace) -> Option<String> {
-    workspace
-        .pnpm_lock_dir()
-        .map(|dir| joined(dir, "pnpm-lock.yaml"))
+        || workspace
+            .lock(PackageManager::Pnpm)
+            .is_some_and(|lock| listed(&lock.read_path()))
 }
 
 fn joined(dir: &str, path: &str) -> String {
@@ -513,9 +509,10 @@ fn lock_reach(
     changed: &[String],
     head: impl Fn(&[&str]) -> Result<Vec<Option<String>>, CliError>,
 ) -> Result<BTreeMap<PackageId, BTreeSet<LockedEntry>>, CliError> {
-    let (Some(dir), Some(path)) = (workspace.pnpm_lock_dir(), pnpm_lock_path(workspace)) else {
+    let Some(lock) = workspace.lock(PackageManager::Pnpm) else {
         return Ok(BTreeMap::new());
     };
+    let (dir, path) = (lock.dir(), lock.read_path());
     if !changed.contains(&path) {
         return Ok(BTreeMap::new());
     }
@@ -531,7 +528,7 @@ fn lock_reach(
     let members: BTreeMap<String, &PackageId> = workspace
         .packages()
         .filter(|package| package.id().ecosystem == Ecosystem::Npm)
-        .map(|package| (pnpm_importer_key(dir, package.manifest_dir()), package.id()))
+        .map(|package| (lock.importer(package.manifest_dir()), package.id()))
         .collect();
     let linked_by = linked_by(
         dir,

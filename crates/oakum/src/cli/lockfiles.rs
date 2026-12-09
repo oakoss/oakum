@@ -5,15 +5,16 @@
 use std::path::Path;
 
 use oakum::manifest::{
-    pnpm_importer_key, pnpm_installed, pnpm_lock_drift, PnpmInstalled, PnpmLockDrift, PnpmManifest,
+    pnpm_installed, pnpm_lock_drift, PnpmInstalled, PnpmLockDrift, PnpmManifest,
 };
-use oakum::plan::Workspace;
+use oakum::plan::{PackageManager, Workspace};
 
 use super::fs::{read_resolved_text, repo_path_display};
 use super::repository::Repository;
 use super::verdict::{LookReport, Refusal};
-use super::version::PNPM_LOCK;
 use super::CliError;
+
+const PNPM_LOCK: &str = PackageManager::Pnpm.lock_name();
 
 /// Says nothing without a pnpm workspace or without its lockfile.
 pub(super) fn evaluate_pnpm_lock(repo: &Repository, workspace: &Workspace) -> LookReport {
@@ -34,12 +35,12 @@ fn read_pnpm_lock<'a>(
     repo: &Repository,
     workspace: &'a Workspace,
 ) -> Result<Option<PnpmLock<'a>>, CliError> {
-    let Some(dir) = workspace.pnpm_lock_dir() else {
+    let Some(lock) = workspace.lock(PackageManager::Pnpm) else {
         return Ok(None);
     };
-    let path = Path::new(dir).join(PNPM_LOCK);
+    let path = Path::new(&lock.path()).to_path_buf();
     Ok(read_resolved_text(repo.dir(), &path)?.map(|text| PnpmLock {
-        dir,
+        dir: lock.dir(),
         shown: repo_path_display(&path),
         text,
     }))
@@ -61,7 +62,7 @@ fn drift(
     let manifests: Vec<PnpmManifest> = projects
         .into_iter()
         .map(|dir| PnpmManifest {
-            importer: pnpm_importer_key(lock.dir, dir),
+            importer: PackageManager::Pnpm.importer_key(lock.dir, dir),
             text: read_resolved_text(repo.dir(), &Path::new(dir).join("package.json"))
                 .map_err(|err| err.detail()),
         })
@@ -145,7 +146,7 @@ pub(super) fn pnpm_installs(
     }
     let wanted: Vec<(String, &str)> = wanted
         .iter()
-        .map(|&(dir, key)| (pnpm_importer_key(lock.dir, dir), key))
+        .map(|&(dir, key)| (PackageManager::Pnpm.importer_key(lock.dir, dir), key))
         .collect();
     let wanted: Vec<(&str, &str)> = wanted
         .iter()

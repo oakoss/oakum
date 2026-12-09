@@ -11,9 +11,9 @@ use cap_std::fs::Dir;
 use clap::Args;
 use oakum::config::ExtraFileFormat;
 use oakum::manifest::{
-    cargo_package_version_inherits_workspace, pnpm_importer_key, replace_json_at_key,
-    retarget_cargo_lock, retarget_pnpm_lock, rewrite_dependencies, set_json_string,
-    set_toml_string, CargoLockBump, PnpmCatalogChange, PnpmCatalogRef, PnpmImporterChange,
+    cargo_package_version_inherits_workspace, replace_json_at_key, retarget_cargo_lock,
+    retarget_pnpm_lock, rewrite_dependencies, set_json_string, set_toml_string, CargoLockBump,
+    PnpmCatalogChange, PnpmCatalogRef, PnpmImporterChange,
 };
 use oakum::plan::{
     AggregatedBump, BumpFile, ChangeSource, DeclaredRange, Ecosystem, Package, PackageId,
@@ -42,8 +42,6 @@ use super::write_set::{
 };
 use super::CliError;
 
-const CARGO_LOCK: &str = PackageManager::Cargo.lock_name();
-pub(super) const PNPM_LOCK: &str = PackageManager::Pnpm.lock_name();
 pub(super) const CHANGESET_DIR: &str = ".changeset";
 
 pub(super) struct VersionWritePlan {
@@ -1074,14 +1072,14 @@ fn plan_pnpm_lock_write(
     plan: &Plan,
     write_set: &WriteSet,
 ) -> Result<(Option<PlannedWrite>, Vec<String>), Box<dyn std::error::Error>> {
-    let Some(lock_dir) = workspace.pnpm_lock_dir() else {
+    let Some(lock) = workspace.lock(PackageManager::Pnpm) else {
         return Ok((None, Vec::new()));
     };
     let new_versions = versions_from_plan(plan);
     if !new_versions.keys().any(|id| id.ecosystem == Ecosystem::Npm) {
         return Ok((None, Vec::new()));
     }
-    let path = Path::new(lock_dir).join(PNPM_LOCK);
+    let path = PathBuf::from(lock.path());
     let Some(original) = read_planned(dir, &path)? else {
         return Ok((None, Vec::new()));
     };
@@ -1092,7 +1090,7 @@ fn plan_pnpm_lock_write(
         if package.id().ecosystem != Ecosystem::Npm {
             continue;
         }
-        let importer = pnpm_importer_key(lock_dir, package.manifest_dir());
+        let importer = lock.importer(package.manifest_dir());
         let mut edges = Vec::new();
         for dep in package.dependencies() {
             if !new_versions.contains_key(&dep.on_id()) {
@@ -1280,12 +1278,9 @@ fn bump_package_version(
 }
 
 fn cargo_lock_path(workspace: &Workspace) -> Option<PathBuf> {
-    let root = workspace.cargo_workspace_root()?;
-    Some(if root.is_empty() {
-        PathBuf::from(CARGO_LOCK)
-    } else {
-        Path::new(root).join(CARGO_LOCK)
-    })
+    workspace
+        .lock(PackageManager::Cargo)
+        .map(|lock| PathBuf::from(lock.path()))
 }
 
 #[cfg(test)]

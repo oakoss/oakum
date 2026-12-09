@@ -10,8 +10,9 @@ use semver::Version;
 
 use super::workflow_pins::exact_version;
 use super::{read_pin_source, FoundPin, NPM_PACKAGE};
-use crate::cli::version::PNPM_LOCK;
 use crate::cli::CliError;
+
+const PNPM_LOCK: &str = oakum::plan::PackageManager::Pnpm.lock_name();
 
 /// The pin in the root `package.json`.
 pub(super) fn read(

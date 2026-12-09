@@ -77,4 +77,64 @@ impl PackageManager {
             Self::Pnpm => "pnpm-lock.yaml",
         }
     }
+
+    /// The key a lockfile in `lock_dir` files the project in `project_dir`
+    /// under: its directory relative to the lockfile's, `.` for the same
+    /// directory, and `../` steps for a project outside it. Both are
+    /// repository-relative with `/` separators.
+    #[must_use]
+    pub fn importer_key(self, lock_dir: &str, project_dir: &str) -> String {
+        let lock: Vec<&str> = lock_dir.split('/').filter(|s| !s.is_empty()).collect();
+        let project: Vec<&str> = project_dir.split('/').filter(|s| !s.is_empty()).collect();
+        let shared = lock
+            .iter()
+            .zip(&project)
+            .take_while(|(a, b)| a == b)
+            .count();
+        let mut steps = alloc::vec![".."; lock.len() - shared];
+        steps.extend(&project[shared..]);
+        if steps.is_empty() {
+            String::from(".")
+        } else {
+            steps.join("/")
+        }
+    }
+}
+
+/// A manager's lockfile, at the root [`super::Workspace::lock`] found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LockFile<'a> {
+    pub(super) manager: PackageManager,
+    pub(super) dir: &'a str,
+    pub(super) read: Option<&'a str>,
+}
+
+impl<'a> LockFile<'a> {
+    #[must_use]
+    pub const fn manager(&self) -> PackageManager {
+        self.manager
+    }
+
+    /// Repository-relative; empty string is the repository root.
+    #[must_use]
+    pub const fn dir(&self) -> &'a str {
+        self.dir
+    }
+
+    /// Where it sits, which `version` writes.
+    #[must_use]
+    pub fn path(&self) -> String {
+        super::in_dir(self.dir, self.manager.lock_name())
+    }
+
+    /// Where a comparison reads it: the file a link at the root leads to.
+    #[must_use]
+    pub fn read_path(&self) -> String {
+        self.read.map_or_else(|| self.path(), String::from)
+    }
+
+    #[must_use]
+    pub fn importer(&self, project_dir: &str) -> String {
+        self.manager.importer_key(self.dir, project_dir)
+    }
 }
