@@ -430,8 +430,8 @@ impl Refusals {
     }
 
     #[cfg(test)]
-    pub(super) fn into_first(self) -> Option<Box<dyn std::error::Error>> {
-        self.kept.into_iter().next().map(|kept| kept.err)
+    pub(super) fn into_kept(self) -> Vec<Box<dyn std::error::Error>> {
+        self.kept.into_iter().map(|kept| kept.err).collect()
     }
 
     /// The planned writes, unless anything was refused.

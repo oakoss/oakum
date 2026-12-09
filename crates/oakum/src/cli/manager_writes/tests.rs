@@ -12,17 +12,29 @@ use super::super::version::{PlanningFailure, Refusals};
 use super::super::write_set::{commit_writes, WriteSet};
 use super::{Bump, ManagerWrites};
 
+type BoxError = Box<dyn std::error::Error>;
+
 /// What `version` writes to manager-owned files for `new_versions`, each
 /// bumped from the workspace's version.
-///
-/// A package with no dependencies and no manifest on disk first gets one
-/// naming only its version, so a fixture writes just the files its test is
-/// about.
 fn apply_manager_writes(
     dir: &Dir,
     workspace: &Workspace,
     new_versions: &BTreeMap<PackageId, Version>,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    let (write_set, refusals) = plan_manager_writes(dir, workspace, new_versions)?;
+    if let Some(refusal) = refusals.into_iter().next() {
+        return Err(refusal);
+    }
+    Ok(commit_writes(dir, &write_set.writes())?)
+}
+
+/// A stop is the error. A dependency-free package with no manifest gets one
+/// naming its version, so a fixture writes only the files its test is about.
+fn plan_manager_writes(
+    dir: &Dir,
+    workspace: &Workspace,
+    new_versions: &BTreeMap<PackageId, Version>,
+) -> Result<(WriteSet, Vec<BoxError>), BoxError> {
     for package in workspace.packages() {
         let path = package.manifest_path();
         if !package.dependencies().is_empty() || dir.exists(&path) {
@@ -68,10 +80,7 @@ fn apply_manager_writes(
             PlanningFailure::Refused { .. } => "refused".into(),
         });
     }
-    if let Some(refusal) = refusals.into_first() {
-        return Err(refusal);
-    }
-    Ok(commit_writes(dir, &write_set.writes())?)
+    Ok((write_set, refusals.into_kept()))
 }
 
 mod pins {
@@ -93,15 +102,15 @@ mod pins {
     use super::super::super::fs::repo_path_display;
     use super::apply_manager_writes;
 
-    fn scratch(label: &str) -> Fixture {
+    pub(super) fn scratch(label: &str) -> Fixture {
         Fixture::new("inherited", label)
     }
 
-    fn v(text: &str) -> Version {
+    pub(super) fn v(text: &str) -> Version {
         Version::parse(text).expect("version")
     }
 
-    fn cargo(name: &str) -> PackageId {
+    pub(super) fn cargo(name: &str) -> PackageId {
         PackageId::new(Ecosystem::Cargo, name)
     }
 
@@ -109,7 +118,7 @@ mod pins {
         PackageId::new(Ecosystem::Npm, name)
     }
 
-    fn pkg(id: PackageId, dir: &str, deps: Vec<Dependency>) -> Package {
+    pub(super) fn pkg(id: PackageId, dir: &str, deps: Vec<Dependency>) -> Package {
         Package::new(
             id,
             Version::new(0, 1, 0),
@@ -120,7 +129,7 @@ mod pins {
         .with_manifest_dir(dir)
     }
 
-    fn workspace_with(
+    pub(super) fn workspace_with(
         packages: impl IntoIterator<Item = Package>,
         cargo_root: Option<&str>,
         catalog: Option<&str>,
@@ -1623,5 +1632,107 @@ mod pins {
             "{err}"
         );
         assert!(err.to_string().contains("failed to read"), "{err}");
+    }
+}
+
+mod steps {
+    use std::collections::BTreeMap;
+    use std::fs;
+
+    use cap_std::fs::Dir;
+
+    use super::pins::{cargo, pkg, scratch, v, workspace_with};
+    use super::{apply_manager_writes, plan_manager_writes};
+
+    fn inheritor(name: &str) -> String {
+        format!("[package]\nname = \"{name}\"\nversion.workspace = true\n")
+    }
+
+    #[test]
+    fn inheritors_bumped_apart_are_one_refusal() {
+        let root = scratch("inheritors-apart");
+        fs::write(
+            root.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"alpha\", \"beta\"]\n[workspace.package]\nversion = \"0.1.0\"\n",
+        )
+        .unwrap();
+        for name in ["alpha", "beta"] {
+            fs::create_dir_all(root.join(name)).unwrap();
+            fs::write(root.join(name).join("Cargo.toml"), inheritor(name)).unwrap();
+        }
+        let workspace = workspace_with(
+            [
+                pkg(cargo("alpha"), "alpha", vec![]),
+                pkg(cargo("beta"), "beta", vec![]),
+            ],
+            Some(""),
+            None,
+        );
+
+        let dir = Dir::open_ambient_dir(&root, cap_std::ambient_authority()).unwrap();
+        let (_, refusals) = plan_manager_writes(
+            &dir,
+            &workspace,
+            &BTreeMap::from([(cargo("alpha"), v("0.2.0")), (cargo("beta"), v("0.3.0"))]),
+        )
+        .expect("plan");
+
+        let said: Vec<String> = refusals.iter().map(ToString::to_string).collect();
+        assert_eq!(
+            said,
+            vec![
+                "beta inherits [workspace.package].version but the plan needs 0.3.0; another inheritor needs 0.2.0"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_root_that_inherits_moves_its_own_workspace_version() {
+        let root = scratch("root-inherits");
+        fs::write(
+            root.join("Cargo.toml"),
+            "[package]\nname = \"core\"\nversion.workspace = true\n\n[workspace]\nmembers = [\".\"]\n[workspace.package]\nversion = \"0.1.0\"\n",
+        )
+        .unwrap();
+        let workspace = workspace_with([pkg(cargo("core"), "", vec![])], Some(""), None);
+
+        let dir = Dir::open_ambient_dir(&root, cap_std::ambient_authority()).unwrap();
+        apply_manager_writes(
+            &dir,
+            &workspace,
+            &BTreeMap::from([(cargo("core"), v("0.2.0"))]),
+        )
+        .expect("apply");
+
+        assert_eq!(
+            fs::read_to_string(root.join("Cargo.toml")).unwrap(),
+            "[package]\nname = \"core\"\nversion.workspace = true\n\n[workspace]\nmembers = [\".\"]\n[workspace.package]\nversion = \"0.2.0\"\n"
+        );
+    }
+
+    #[test]
+    fn a_bump_retargets_cargo_lock() {
+        let root = scratch("cargo-lock");
+        fs::write(
+            root.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"crates/core\"]\n",
+        )
+        .unwrap();
+        let lock = "version = 4\n\n[[package]]\nname = \"core\"\nversion = \"0.1.0\"\n";
+        fs::write(root.join("Cargo.lock"), lock).unwrap();
+        let workspace = workspace_with([pkg(cargo("core"), "crates/core", vec![])], Some(""), None);
+
+        let dir = Dir::open_ambient_dir(&root, cap_std::ambient_authority()).unwrap();
+        apply_manager_writes(
+            &dir,
+            &workspace,
+            &BTreeMap::from([(cargo("core"), v("0.2.0"))]),
+        )
+        .expect("apply");
+
+        assert_eq!(
+            fs::read_to_string(root.join("Cargo.lock")).unwrap(),
+            lock.replace("0.1.0", "0.2.0")
+        );
     }
 }
