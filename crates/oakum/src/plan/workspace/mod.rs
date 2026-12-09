@@ -745,19 +745,6 @@ impl Workspace {
         self.cargo.as_ref()
     }
 
-    /// The root `Cargo.toml` and `Cargo.lock` a comparison reads,
-    /// repository-relative: where a link at the root leads, else in place.
-    #[must_use]
-    pub fn cargo_root_files(&self) -> Option<(String, String)> {
-        let root = self.cargo.as_ref()?;
-        Some(root.linked.clone().unwrap_or_else(|| {
-            (
-                in_dir(&root.dir, PackageManager::Cargo.manifest_name()),
-                in_dir(&root.dir, PackageManager::Cargo.lock_name()),
-            )
-        }))
-    }
-
     /// Every file a manager keeps for the whole workspace, Cargo's before
     /// pnpm's, each manifest before its lock. Empty when no manager found a
     /// root.
@@ -872,23 +859,12 @@ impl Workspace {
         self
     }
 
-    /// Empty string is the repository root.
-    #[must_use]
-    pub fn pnpm_lock_dir(&self) -> Option<&str> {
-        self.pnpm.lock_dir.as_deref()
-    }
-
-    /// Empty string is the repository root.
-    #[must_use]
-    pub fn cargo_workspace_root(&self) -> Option<&str> {
-        self.cargo.as_ref().map(|root| root.dir.as_str())
-    }
-
     /// The Cargo workspace root's `Cargo.toml`, repository-relative.
     #[must_use]
     pub fn cargo_root_manifest(&self) -> Option<String> {
-        self.cargo_workspace_root()
-            .map(|root| in_dir(root, Ecosystem::Cargo.manifest_name()))
+        self.cargo
+            .as_ref()
+            .map(|root| in_dir(&root.dir, PackageManager::Cargo.manifest_name()))
     }
 
     #[must_use]

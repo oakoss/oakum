@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use clap::Args;
 
 use oakum::plan::aggregate::BumpFile;
-use oakum::plan::{Package, PackageId, Reading, Workspace};
+use oakum::plan::{Package, PackageId, PackageManager, Reading, Workspace};
 use oakum::state::{BlockedReason, ChangedPackage, HandSet, RetiredPackage};
 use oakum::tags::{Behind, Drift, Untagged};
 use semver::Version;
@@ -927,10 +927,6 @@ fn evaluate_staging(repo: &Repository, loaded: &Loaded) -> LookReport {
     }
 }
 
-/// Files `version` writes in each package directory, besides declared
-/// extra-files.
-const PACKAGE_WRITES: [&str; 3] = ["Cargo.toml", "package.json", "CHANGELOG.md"];
-
 fn workspace_writes(workspace: &Workspace) -> Vec<PathBuf> {
     workspace
         .workspace_files(Reading::InPlace)
@@ -948,7 +944,12 @@ fn staging_refusal(repo: &Repository, loaded: &Loaded) -> Result<LookReport, Cli
         if !dir.is_empty() {
             dirs.insert(dir.to_owned());
         }
-        for name in PACKAGE_WRITES {
+        // Every manager's manifest name, not only the package's own.
+        let names = PackageManager::ALL
+            .map(PackageManager::manifest_name)
+            .into_iter()
+            .chain(["CHANGELOG.md"]);
+        for name in names {
             written.push(PathBuf::from(package.file_path(name)));
         }
         for extra in loaded.config.extra_files_for(&package.id().name) {

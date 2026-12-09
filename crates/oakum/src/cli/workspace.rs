@@ -211,7 +211,8 @@ fn windows_abs(path: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use oakum::plan::{
-        CargoRoot, Ecosystem, Package, PackageId, PnpmRoot, ResolvesDependenciesAt, Workspace,
+        CargoRoot, Ecosystem, Package, PackageId, PackageManager, PnpmRoot, ResolvesDependenciesAt,
+        Workspace,
     };
     use semver::Version;
 
@@ -276,13 +277,21 @@ mod tests {
             pnpm.pnpm_root().clone(),
         )
         .expect("merge");
-        assert_eq!(workspace.cargo_workspace_root(), Some("rust"));
         assert_eq!(
-            workspace.cargo_root_files(),
-            Some(("rust/Cargo.toml".into(), "locks/Cargo.lock".into()))
+            workspace.lock(PackageManager::Cargo).map(|lock| lock.dir()),
+            Some("rust")
+        );
+        assert_eq!(
+            workspace
+                .lock(PackageManager::Cargo)
+                .map(|lock| lock.read_path()),
+            Some("locks/Cargo.lock".into())
         );
         assert_eq!(workspace.catalog_file(), Some("js/pnpm-workspace.yaml"));
-        assert_eq!(workspace.pnpm_lock_dir(), Some("js"));
+        assert_eq!(
+            workspace.lock(PackageManager::Pnpm).map(|lock| lock.dir()),
+            Some("js")
+        );
     }
 
     #[test]
@@ -293,9 +302,15 @@ mod tests {
             PnpmRoot::default(),
         )
         .expect("merge");
-        assert_eq!(workspace.cargo_workspace_root(), None);
+        assert_eq!(
+            workspace.lock(PackageManager::Cargo).map(|lock| lock.dir()),
+            None
+        );
         assert_eq!(workspace.catalog_file(), None);
-        assert_eq!(workspace.pnpm_lock_dir(), None);
+        assert_eq!(
+            workspace.lock(PackageManager::Pnpm).map(|lock| lock.dir()),
+            None
+        );
     }
 
     #[test]

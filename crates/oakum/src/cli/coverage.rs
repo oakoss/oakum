@@ -2,7 +2,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use oakum::changeset::{is_bump_file_name, load_bump_files};
 use oakum::commits::path_crate_changes;
-use oakum::plan::{BumpFile, Ecosystem, Package, PackageId, VersionPaths, Workspace};
+use oakum::plan::{
+    BumpFile, Ecosystem, Package, PackageId, PackageManager, VersionPaths, Workspace,
+};
 use oakum::state::{BumpName, ChangedPackage, CoverSource, Coverage, ReleasingCommit};
 use oakum::tags::Declared;
 
@@ -637,14 +639,20 @@ pub(super) fn refuse_shallow(git: &Git) -> Result<(), CliError> {
     Ok(())
 }
 
-/// Files `version` writes in a package's directory beside its changelog.
-/// `extra-files` are left out, so a version commit's writes there still count.
-/// Its pnpm lockfile and catalog writes are the ones `read_by_entries` skips.
-const VERSION_WRITES: [&str; 4] = ["Cargo.toml", "package.json", "CHANGELOG.md", "Cargo.lock"];
+/// A file `version` writes in a package's directory: its manifest, its
+/// changelog, and a `Cargo.lock` beside it. `extra-files` are left out, so a
+/// version commit's writes there still count. Its pnpm lockfile and catalog
+/// writes are the ones `read_by_entries` skips.
+fn version_writes(name: &str) -> bool {
+    is_manifest(name) || name == "CHANGELOG.md" || name == PackageManager::Cargo.lock_name()
+}
 
-/// The manifests among [`VERSION_WRITES`], excused only for the package a
-/// version commit released.
-const MANIFESTS: [&str; 2] = ["Cargo.toml", "package.json"];
+/// Manifests are excused only for the package a version commit released.
+fn is_manifest(name: &str) -> bool {
+    PackageManager::ALL
+        .iter()
+        .any(|manager| manager.manifest_name() == name)
+}
 
 /// Paths in `from..HEAD` that only version commits touched, among the files
 /// `version` writes for a package it released.
@@ -684,7 +692,7 @@ fn written_only_by_version_commits(
             };
             let candidate = !commit.merge
                 && written(status)
-                && VERSION_WRITES.contains(&name)
+                && version_writes(name)
                 && dirs.contains(dir)
                 && wrote.contains(changelog.as_str());
             if candidate && !by_dir.contains_key(dir) {
@@ -694,8 +702,7 @@ fn written_only_by_version_commits(
             // directory's changelog and lockfiles for any package in it.
             let released_here = candidate
                 && by_dir.get(dir).is_some_and(|manifests| {
-                    !manifests.is_empty()
-                        && (!MANIFESTS.contains(&name) || manifests.contains(path))
+                    !manifests.is_empty() && (!is_manifest(name) || manifests.contains(path))
                 });
             if released_here {
                 excused.insert(path.clone());

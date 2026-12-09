@@ -235,7 +235,10 @@ fn an_empty_workspace_is_refused_and_names_the_likely_cause() {
 #[test]
 fn discovery_paths_survive_a_package_rebuild() {
     let bare = Workspace::new([package(cargo("core"), vec![])]).expect("workspace");
-    assert_eq!(bare.cargo_workspace_root(), None);
+    assert_eq!(
+        bare.lock(PackageManager::Cargo).map(|lock| lock.dir()),
+        None
+    );
     assert_eq!(bare.catalog_file(), None);
     let original = bare
         .with_cargo_root(CargoRoot::new("rust"))
@@ -244,9 +247,15 @@ fn discovery_paths_survive_a_package_rebuild() {
     let rebuilt = Workspace::new(original.packages().cloned())
         .expect("workspace")
         .with_roots_of(&original);
-    assert_eq!(rebuilt.cargo_workspace_root(), Some("rust"));
+    assert_eq!(
+        rebuilt.lock(PackageManager::Cargo).map(|lock| lock.dir()),
+        Some("rust")
+    );
     assert_eq!(rebuilt.catalog_file(), Some("js/pnpm-workspace.yaml"));
-    assert_eq!(rebuilt.pnpm_lock_dir(), Some("js"));
+    assert_eq!(
+        rebuilt.lock(PackageManager::Pnpm).map(|lock| lock.dir()),
+        Some("js")
+    );
 }
 
 /// An edge onto a package the workspace does not contain reaches nothing, so

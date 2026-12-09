@@ -8,7 +8,9 @@ use oakum::manifest::{
     changed_catalog_entries, pnpm_importer_links, pnpm_lock_reach, root_changes,
     runtime_catalog_uses, RootChanges, RootFile, RootFiles, RootReason,
 };
-use oakum::plan::{Bounds, Ecosystem, Package, PackageId, PackageManager, Workspace};
+use oakum::plan::{
+    Bounds, Ecosystem, Package, PackageId, PackageManager, Reading, Workspace, WorkspaceFileKind,
+};
 use oakum::state::Through;
 
 use super::dependency_updates::Ask;
@@ -27,12 +29,26 @@ struct Paths {
 
 impl Paths {
     fn of(workspace: &Workspace) -> Option<Self> {
-        let (manifest, lock) = workspace.cargo_root_files()?;
-        let root = workspace.cargo_workspace_root()?;
+        let cargo = |reading| {
+            let (mut manifest, mut lock) = (None, None);
+            for file in workspace.workspace_files(reading) {
+                match (file.manager, file.kind) {
+                    (PackageManager::Cargo, WorkspaceFileKind::Manifest) => {
+                        manifest = Some(file.path);
+                    }
+                    (PackageManager::Cargo, WorkspaceFileKind::Lock) => {
+                        lock = Some(file.path);
+                    }
+                    _ => {}
+                }
+            }
+            manifest.zip(lock)
+        };
+        let (manifest, lock) = cargo(Reading::Followed)?;
         Some(Self {
             manifest,
             lock,
-            in_place: (joined(root, "Cargo.toml"), joined(root, "Cargo.lock")),
+            in_place: cargo(Reading::InPlace)?,
         })
     }
 
@@ -385,14 +401,6 @@ pub(super) fn touched(workspace: &Workspace, changed: &[String]) -> bool {
         || workspace
             .lock(PackageManager::Pnpm)
             .is_some_and(|lock| listed(&lock.read_path()))
-}
-
-fn joined(dir: &str, path: &str) -> String {
-    match (dir, path) {
-        (dir, "." | "") => dir.to_owned(),
-        ("", path) => path.to_owned(),
-        (dir, path) => format!("{dir}/{path}"),
-    }
 }
 
 fn cargo_packages(workspace: &Workspace) -> impl Iterator<Item = &Package> {
@@ -855,14 +863,6 @@ pub(super) fn declared_at(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_root_importer_is_the_lock_directory() {
-        assert_eq!(joined("", "."), "");
-        assert_eq!(joined("js", "."), "js");
-        assert_eq!(joined("", "packages/a"), "packages/a");
-        assert_eq!(joined("js", "packages/a"), "js/packages/a");
-    }
 
     fn lock_linking(importer: &str, name: &str) -> String {
         format!(

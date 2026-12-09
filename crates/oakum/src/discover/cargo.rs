@@ -939,7 +939,10 @@ mod tests {
         );
         assert_eq!(pkg.manifest_dir(), "");
         assert!(pkg.ships_library());
-        assert_eq!(workspace.cargo_workspace_root(), Some(""));
+        assert_eq!(
+            workspace.lock(PackageManager::Cargo).map(|lock| lock.dir()),
+            Some("")
+        );
         assert!(
             !root.join("Cargo.lock").exists(),
             "--no-deps must not write a lockfile"
@@ -1008,7 +1011,10 @@ mod tests {
                 .manifest_dir(),
             "core"
         );
-        assert_eq!(workspace.cargo_workspace_root(), Some(""));
+        assert_eq!(
+            workspace.lock(PackageManager::Cargo).map(|lock| lock.dir()),
+            Some("")
+        );
     }
 
     #[test]

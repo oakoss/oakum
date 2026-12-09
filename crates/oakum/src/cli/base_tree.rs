@@ -171,9 +171,9 @@ fn base_lock_crates(
     workspace: &Workspace,
     by_path: &BTreeMap<&str, &TreeFile>,
 ) -> Result<Option<std::collections::BTreeSet<String>>, CliError> {
-    let path = in_dir(
-        workspace.cargo_workspace_root().unwrap_or_default(),
-        PackageManager::Cargo.lock_name(),
+    let path = workspace.lock(PackageManager::Cargo).map_or_else(
+        || String::from(PackageManager::Cargo.lock_name()),
+        |lock| lock.path(),
     );
     let Some(lock) = by_path
         .get(path.as_str())
