@@ -21,6 +21,8 @@ pub enum VersionEditError {
         current: String,
         next: String,
     },
+    /// The manager's members never take their version from a root.
+    NoRoot(PackageManager),
 }
 
 impl From<TomlEditError> for VersionEditError {
@@ -44,6 +46,10 @@ impl fmt::Display for VersionEditError {
                 f,
                 "[workspace.package].version is already {current}; cannot also set {next}"
             ),
+            Self::NoRoot(manager) => write!(
+                f,
+                "{manager:?} members declare their own version; there is no root version to set"
+            ),
         }
     }
 }
@@ -51,17 +57,26 @@ impl fmt::Display for VersionEditError {
 impl std::error::Error for VersionEditError {}
 
 impl PackageManager {
-    /// Whether a member's manifest takes its version from the workspace root:
-    /// Cargo's `version.workspace = true`. A pnpm member always declares its own.
+    /// Whether this manager's members can take their version from the
+    /// workspace root, as Cargo's `version.workspace = true` does.
+    #[must_use]
+    pub const fn inherits_versions(self) -> bool {
+        match self {
+            Self::Cargo => true,
+            Self::Pnpm => false,
+        }
+    }
+
+    /// Whether a member's manifest takes its version from the workspace root.
     ///
     /// # Errors
     ///
     /// The manifest does not parse.
     pub fn inherits_version(self, text: &str) -> Result<bool, TomlEditError> {
-        match self {
-            Self::Cargo => cargo_package_version_inherits_workspace(text),
-            Self::Pnpm => Ok(false),
+        if !self.inherits_versions() {
+            return Ok(false);
         }
+        cargo_package_version_inherits_workspace(text)
     }
 
     /// A member manifest that declares its own version, set to `to`.
@@ -78,20 +93,20 @@ impl PackageManager {
     }
 
     /// The workspace root inheriting members take their version from, moved
-    /// from `from` to `to`; unchanged when it already holds `to`. Only Cargo
-    /// members inherit, so a pnpm root is returned as it is.
+    /// from `from` to `to`; unchanged when it already holds `to`.
     ///
     /// # Errors
     ///
-    /// The root does not parse, or already holds a version other than `from`.
+    /// The manager's members never inherit, the root does not parse, or it
+    /// already holds a version other than `from`.
     pub fn set_root_version(
         self,
         text: &str,
         from: &Version,
         to: &Version,
     ) -> Result<String, VersionEditError> {
-        if self == Self::Pnpm {
-            return Ok(text.to_owned());
+        if !self.inherits_versions() {
+            return Err(VersionEditError::NoRoot(self));
         }
         let next = to.to_string();
         if let Some(current) = cargo_workspace_version(text)? {
@@ -153,6 +168,14 @@ mod tests {
         assert!(!PackageManager::Pnpm
             .inherits_version("{\"version\":\"1.0.0\"}")
             .expect("never parsed"));
+        assert!(matches!(
+            PackageManager::Pnpm.set_root_version(
+                ROOT,
+                &Version::new(1, 0, 0),
+                &Version::new(2, 0, 0)
+            ),
+            Err(super::VersionEditError::NoRoot(PackageManager::Pnpm))
+        ));
     }
 
     #[test]

@@ -851,7 +851,7 @@ impl Workspace {
         &self.pnpm.projects
     }
 
-    /// After a package rebuild; a manager `other` has no root for has none.
+    /// After a package rebuild; a root `other` lacks is cleared.
     #[must_use]
     pub fn with_roots_of(mut self, other: &Self) -> Self {
         self.cargo.clone_from(&other.cargo);

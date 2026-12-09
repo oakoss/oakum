@@ -78,6 +78,19 @@ fn a_package_path_joins_its_directory_with_a_slash() {
     }
 }
 
+/// `ALL` is kept by hand: a new manager stops this match compiling, and is
+/// then listed in the match, the expected array and `ALL` together.
+#[test]
+fn all_lists_every_manager() {
+    let every = |manager| match manager {
+        PackageManager::Cargo | PackageManager::Pnpm => manager,
+    };
+    assert_eq!(
+        PackageManager::ALL.map(every),
+        [PackageManager::Cargo, PackageManager::Pnpm]
+    );
+}
+
 /// Keys pnpm 12.26.0 wrote, `../other` among them.
 #[test]
 fn importer_keys_match_what_pnpm_writes() {
@@ -100,8 +113,6 @@ fn importer_keys_match_what_pnpm_writes() {
     }
 }
 
-/// A linked root `Cargo.lock` is read where it leads and written where it
-/// sits.
 #[test]
 fn a_lockfile_is_written_in_place_and_read_through_its_link() {
     let bare = Workspace::new([package(cargo("core"), vec![])]).expect("workspace");
@@ -169,8 +180,6 @@ fn workspace_files_name_where_they_sit_or_where_their_links_lead() {
     assert_eq!(bare.workspace_files(Reading::InPlace), vec![]);
 }
 
-/// A Cargo member inherits from the root manifest only when it is another
-/// file; without a root nothing is guessed, so the member reads its own text.
 #[test]
 fn a_version_is_read_from_the_member_and_cargos_root() {
     let core = package(cargo("core"), vec![]).with_manifest_dir("crates/core");

@@ -44,8 +44,6 @@ pub struct PnpmRoot {
 /// The adapter axis (ADR-0012): what writes a package's manifest and
 /// lockfile. [`Ecosystem`] is the identity axis, so several managers can share
 /// one.
-///
-/// Variant order is the order `version` plans lockfile writes in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum PackageManager {
     Cargo,
@@ -63,13 +61,11 @@ impl PackageManager {
         }
     }
 
-    /// A member's own manifest.
     #[must_use]
     pub const fn manifest_name(self) -> &'static str {
         self.ecosystem().manifest_name()
     }
 
-    /// The lockfile at the manager's workspace root.
     #[must_use]
     pub const fn lock_name(self) -> &'static str {
         match self {
@@ -154,13 +150,11 @@ impl<'a> LockFile<'a> {
         self.dir
     }
 
-    /// Where it sits, which `version` writes.
     #[must_use]
     pub fn path(&self) -> String {
         super::in_dir(self.dir, self.manager.lock_name())
     }
 
-    /// Where a comparison reads it: the file a link at the root leads to.
     #[must_use]
     pub fn read_path(&self) -> String {
         self.read.map_or_else(|| self.path(), String::from)

@@ -1189,12 +1189,13 @@ fn ensure_inheritors_are_planned(
     to: &Version,
 ) -> Result<(), Box<dyn std::error::Error>> {
     for package in workspace.packages() {
-        if package.manager() != PackageManager::Cargo {
+        if !package.manager().inherits_versions() {
             continue;
         }
         let path = PathBuf::from(package.manifest_path());
         let (_, text) = write_set.source_text(dir, &path)?;
-        if !PackageManager::Cargo
+        if !package
+            .manager()
             .inherits_version(&text)
             .map_err(|err| format!("{}: {err}", repo_path_display(&path)))?
         {

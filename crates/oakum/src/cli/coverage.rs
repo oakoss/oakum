@@ -639,15 +639,12 @@ pub(super) fn refuse_shallow(git: &Git) -> Result<(), CliError> {
     Ok(())
 }
 
-/// A file `version` writes in a package's directory: its manifest, its
-/// changelog, and a `Cargo.lock` beside it. `extra-files` are left out, so a
-/// version commit's writes there still count. Its pnpm lockfile and catalog
-/// writes are the ones `read_by_entries` skips.
+/// Leaves out `extra-files`, so a version commit's writes there still count,
+/// and the pnpm lockfile and catalog, which `read_by_entries` skips.
 fn version_writes(name: &str) -> bool {
     is_manifest(name) || name == "CHANGELOG.md" || name == PackageManager::Cargo.lock_name()
 }
 
-/// Manifests are excused only for the package a version commit released.
 fn is_manifest(name: &str) -> bool {
     PackageManager::ALL
         .iter()
