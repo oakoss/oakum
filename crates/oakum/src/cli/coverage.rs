@@ -10,7 +10,7 @@ use super::changelog;
 use super::config::{LoadedConfig, PlanIntentSource};
 use super::dependency_updates::{self, Ask, HeadPackages, Verdicts};
 use super::generate::{resolve_from_ref, CommitTypes};
-use super::git::{Commit, Followed, Git, Op};
+use super::git::{Commit, Followed, Git, Op, RangeCommit};
 use super::intent::{load_coverage_intent, BranchCommits, DroppedIntent, PlanIntent};
 use super::reasons;
 use super::repository::Repository;
@@ -665,7 +665,7 @@ fn written_only_by_version_commits(
 ) -> Result<BTreeSet<String>, CliError> {
     let mut excused = BTreeSet::new();
     let mut ordinary = BTreeSet::new();
-    for commit in range_commits(git, base)? {
+    for commit in git.range_changes(base)? {
         // `version` adds and rewrites; a deletion is never one of its writes.
         let written = |status: &str| status != "D";
         let wrote: BTreeSet<&str> = commit
@@ -779,59 +779,6 @@ fn released_in(
         }
     }
     Ok(released)
-}
-
-struct RangeCommit {
-    hash: String,
-    merge: bool,
-    changes: Vec<(String, String)>,
-}
-
-/// Parses [`Op::RangeChanges`] field by field: a path is read only as the
-/// second half of a pair, so a path holding `\x01` cannot pose as a header.
-/// Anything else out of place, or fewer records than [`Op::RangeCount`]
-/// counts, is a listing cut short, so it is `unverified`.
-fn range_commits(git: &Git, base: &str) -> Result<Vec<RangeCommit>, CliError> {
-    let cut_short = || {
-        CliError::unverified(
-            "unverified: `git log --name-status` ended mid-record, so version commits could not be told from the rest",
-        )
-    };
-    let is_hash =
-        |id: &str| matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit());
-    let raw = git.text(Op::RangeChanges { from: base })?;
-    let mut fields = raw.split('\0');
-    let mut commits: Vec<RangeCommit> = Vec::new();
-    while let Some(field) = fields.next() {
-        let field = field.strip_prefix('\n').unwrap_or(field);
-        if field.is_empty() {
-            continue;
-        }
-        if let Some(header) = field.strip_prefix('\u{1}') {
-            // A root commit has no parents, so its header ends in a space.
-            let ids: Vec<&str> = header.split_ascii_whitespace().collect();
-            if ids.is_empty() || !ids.iter().all(|id| is_hash(id)) {
-                return Err(cut_short());
-            }
-            commits.push(RangeCommit {
-                hash: ids[0].to_owned(),
-                merge: ids.len() > 2,
-                changes: Vec::new(),
-            });
-            continue;
-        }
-        let status_letters = field.bytes().all(|b| b.is_ascii_uppercase());
-        let path = fields.next().filter(|path| !path.is_empty());
-        let (Some(commit), Some(path), true) = (commits.last_mut(), path, status_letters) else {
-            return Err(cut_short());
-        };
-        commit.changes.push((field.to_owned(), path.to_owned()));
-    }
-    let counted = git.text(Op::RangeCount { from: base })?;
-    if counted.trim().parse::<usize>().ok() != Some(commits.len()) {
-        return Err(cut_short());
-    }
-    Ok(commits)
 }
 
 /// Repository-relative paths the index or the worktree holds that `HEAD` does
