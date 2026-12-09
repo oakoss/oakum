@@ -249,7 +249,7 @@ mod tests {
     ) -> Workspace {
         let mut workspace = Workspace::new(packages).expect("workspace");
         if let Some(dir) = cargo_root {
-            workspace = workspace.with_cargo_workspace_root(dir);
+            workspace = workspace.with_cargo_root(oakum::plan::CargoRoot::new(dir));
         }
         if let Some(path) = catalog {
             workspace = workspace.with_catalog_file(path);

@@ -18,9 +18,14 @@ use core::fmt;
 use semver::{Version, VersionReq};
 
 mod error;
+mod manager;
 mod range;
 
 pub use error::WorkspaceError;
+pub use manager::{
+    CargoRoot, LockFile, PackageManager, PnpmRoot, Reading, VersionPaths, WorkspaceFile,
+    WorkspaceFileKind,
+};
 pub use range::{DeclaredRange, RangeProtocol, Tracking};
 
 /// The registry namespace within which a package name is unique.
@@ -547,6 +552,16 @@ impl Package {
         &self.id
     }
 
+    /// Discovery reads every `package.json` through pnpm, so an npm package
+    /// is pnpm's.
+    #[must_use]
+    pub const fn manager(&self) -> PackageManager {
+        match self.id.ecosystem {
+            Ecosystem::Cargo => PackageManager::Cargo,
+            Ecosystem::Npm => PackageManager::Pnpm,
+        }
+    }
+
     /// Working-tree manifest version, not the tagged version (ADR-0014).
     #[must_use]
     pub const fn version(&self) -> &Version {
@@ -616,19 +631,8 @@ impl Package {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Workspace {
     packages: BTreeMap<PackageId, Package>,
-    /// Empty string is the repository root.
-    cargo_workspace_root: Option<String>,
-    /// The root `Cargo.toml` and `Cargo.lock` cargo reads when either is a
-    /// link, resolved within the repository; `None` reads them in place.
-    cargo_root_files: Option<(String, String)>,
-    /// Empty is not a path, unlike the Cargo root.
-    catalog_file: Option<String>,
-    /// Where pnpm keeps `pnpm-lock.yaml` for these packages. Empty string is
-    /// the repository root.
-    pnpm_lock_dir: Option<String>,
-    /// Every directory pnpm reports as a workspace project, the root and
-    /// unversioned members included, repository-relative.
-    pnpm_projects: Vec<String>,
+    cargo: Option<CargoRoot>,
+    pnpm: PnpmRoot,
 }
 
 impl Workspace {
@@ -725,100 +729,147 @@ impl Workspace {
 
         Ok(Self {
             packages: map,
-            cargo_workspace_root: None,
-            cargo_root_files: None,
-            catalog_file: None,
-            pnpm_lock_dir: None,
-            pnpm_projects: Vec::new(),
+            cargo: None,
+            pnpm: PnpmRoot::default(),
         })
     }
 
-    /// The root `Cargo.toml` and `Cargo.lock`, repository-relative, as their
-    /// links resolve.
     #[must_use]
-    pub fn with_cargo_root_files(mut self, manifest: String, lock: String) -> Self {
-        self.cargo_root_files = Some((manifest, lock));
+    pub fn with_cargo_root(mut self, root: CargoRoot) -> Self {
+        self.cargo = Some(root);
         self
     }
 
-    /// The root `Cargo.toml` and `Cargo.lock` a comparison reads,
-    /// repository-relative: where a link at the root leads, else in place.
     #[must_use]
-    pub fn cargo_root_files(&self) -> Option<(String, String)> {
-        let root = self.cargo_workspace_root()?;
-        Some(self.cargo_root_files.clone().unwrap_or_else(|| {
-            (
-                in_dir(root, Ecosystem::Cargo.manifest_name()),
-                in_dir(root, "Cargo.lock"),
-            )
-        }))
+    pub const fn cargo_root(&self) -> Option<&CargoRoot> {
+        self.cargo.as_ref()
     }
 
-    /// Empty string is the repository root.
+    /// Every file a manager keeps for the whole workspace, Cargo's before
+    /// pnpm's, each manifest before its lock. Empty when no manager found a
+    /// root.
     #[must_use]
-    pub fn with_cargo_workspace_root(mut self, dir: impl Into<String>) -> Self {
-        self.cargo_workspace_root = Some(dir.into());
+    pub fn workspace_files(&self, reading: Reading) -> Vec<WorkspaceFile> {
+        let file = |manager, kind, path| WorkspaceFile {
+            manager,
+            kind,
+            path,
+        };
+        let mut files = Vec::new();
+        if let Some(root) = &self.cargo {
+            let manager = PackageManager::Cargo;
+            let manifest = match (reading, &root.linked) {
+                (Reading::Followed, Some((manifest, _))) => manifest.clone(),
+                _ => in_dir(&root.dir, manager.manifest_name()),
+            };
+            files.push(file(manager, WorkspaceFileKind::Manifest, manifest));
+        }
+        for manager in PackageManager::ALL {
+            if let Some(lock) = self.lock(manager) {
+                let path = match reading {
+                    Reading::InPlace => lock.path(),
+                    Reading::Followed => lock.read_path(),
+                };
+                files.push(file(manager, WorkspaceFileKind::Lock, path));
+            }
+        }
+        if let Some(path) = &self.pnpm.catalog_file {
+            files.push(file(
+                PackageManager::Pnpm,
+                WorkspaceFileKind::Catalog,
+                path.clone(),
+            ));
+        }
+        files
+    }
+
+    /// Without a Cargo root, an inheriting member reads its own text as the
+    /// root, so its version reads as unset rather than from a guessed path.
+    #[must_use]
+    pub fn version_paths(&self, package: &Package) -> VersionPaths {
+        let manifest = package.manifest_path();
+        let root = match package.manager() {
+            PackageManager::Cargo => self
+                .cargo
+                .as_ref()
+                .map(|root| in_dir(&root.dir, PackageManager::Cargo.manifest_name()))
+                .filter(|root| *root != manifest),
+            PackageManager::Pnpm => None,
+        };
+        VersionPaths { manifest, root }
+    }
+
+    /// `manager`'s lockfile, when discovery found where it keeps one.
+    #[must_use]
+    pub fn lock(&self, manager: PackageManager) -> Option<LockFile<'_>> {
+        match manager {
+            PackageManager::Cargo => self.cargo.as_ref().map(|root| LockFile {
+                manager,
+                dir: &root.dir,
+                read: root.linked.as_ref().map(|(_, lock)| lock.as_str()),
+            }),
+            PackageManager::Pnpm => self.pnpm.lock_dir.as_deref().map(|dir| LockFile {
+                manager,
+                dir,
+                read: None,
+            }),
+        }
+    }
+
+    #[must_use]
+    pub fn with_pnpm_root(mut self, root: PnpmRoot) -> Self {
+        self.pnpm = root;
         self
+    }
+
+    #[must_use]
+    pub const fn pnpm_root(&self) -> &PnpmRoot {
+        &self.pnpm
     }
 
     #[must_use]
     pub fn with_catalog_file(mut self, path: impl Into<String>) -> Self {
-        self.catalog_file = Some(path.into());
+        self.pnpm.catalog_file = Some(path.into());
         self
     }
 
     /// Empty string is the repository root.
     #[must_use]
     pub fn with_pnpm_lock_dir(mut self, dir: impl Into<String>) -> Self {
-        self.pnpm_lock_dir = Some(dir.into());
+        self.pnpm.lock_dir = Some(dir.into());
         self
     }
 
     #[must_use]
     pub fn with_pnpm_projects(mut self, dirs: Vec<String>) -> Self {
-        self.pnpm_projects = dirs;
+        self.pnpm.projects = dirs;
         self
     }
 
     #[must_use]
     pub fn pnpm_projects(&self) -> &[String] {
-        &self.pnpm_projects
+        &self.pnpm.projects
     }
 
-    /// After a package rebuild. `None` on `other` clears the field.
+    /// After a package rebuild; a root `other` lacks is cleared.
     #[must_use]
-    pub fn with_discovery_paths(mut self, other: &Self) -> Self {
-        self.cargo_workspace_root
-            .clone_from(&other.cargo_workspace_root);
-        self.cargo_root_files.clone_from(&other.cargo_root_files);
-        self.catalog_file.clone_from(&other.catalog_file);
-        self.pnpm_lock_dir.clone_from(&other.pnpm_lock_dir);
-        self.pnpm_projects.clone_from(&other.pnpm_projects);
+    pub fn with_roots_of(mut self, other: &Self) -> Self {
+        self.cargo.clone_from(&other.cargo);
+        self.pnpm.clone_from(&other.pnpm);
         self
-    }
-
-    /// Empty string is the repository root.
-    #[must_use]
-    pub fn pnpm_lock_dir(&self) -> Option<&str> {
-        self.pnpm_lock_dir.as_deref()
-    }
-
-    /// Empty string is the repository root.
-    #[must_use]
-    pub fn cargo_workspace_root(&self) -> Option<&str> {
-        self.cargo_workspace_root.as_deref()
     }
 
     /// The Cargo workspace root's `Cargo.toml`, repository-relative.
     #[must_use]
     pub fn cargo_root_manifest(&self) -> Option<String> {
-        self.cargo_workspace_root()
-            .map(|root| in_dir(root, Ecosystem::Cargo.manifest_name()))
+        self.cargo
+            .as_ref()
+            .map(|root| in_dir(&root.dir, PackageManager::Cargo.manifest_name()))
     }
 
     #[must_use]
     pub fn catalog_file(&self) -> Option<&str> {
-        self.catalog_file.as_deref()
+        self.pnpm.catalog_file.as_deref()
     }
 
     #[must_use]

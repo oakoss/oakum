@@ -11,13 +11,12 @@ use cap_std::fs::Dir;
 use clap::Args;
 use oakum::config::ExtraFileFormat;
 use oakum::manifest::{
-    cargo_package_version_inherits_workspace, pnpm_importer_key, replace_json_at_key,
-    retarget_cargo_lock, retarget_pnpm_lock, rewrite_dependencies, set_json_string,
-    set_toml_string, CargoLockBump, PnpmCatalogChange, PnpmCatalogRef, PnpmImporterChange,
+    replace_json_at_key, retarget_cargo_lock, retarget_pnpm_lock, rewrite_dependencies,
+    CargoLockBump, PnpmCatalogChange, PnpmCatalogRef, PnpmImporterChange,
 };
 use oakum::plan::{
-    AggregatedBump, BumpFile, ChangeSource, DeclaredRange, Ecosystem, Package, PackageId, Plan,
-    Workspace,
+    AggregatedBump, BumpFile, ChangeSource, DeclaredRange, Ecosystem, Package, PackageId,
+    PackageManager, Plan, Workspace,
 };
 use oakum::state::{Blocked, BlockedReason, CoverageOutcome, ReleaseState, RenderTarget};
 use semver::Version;
@@ -42,8 +41,6 @@ use super::write_set::{
 };
 use super::CliError;
 
-const CARGO_LOCK: &str = "Cargo.lock";
-pub(super) const PNPM_LOCK: &str = "pnpm-lock.yaml";
 pub(super) const CHANGESET_DIR: &str = ".changeset";
 
 pub(super) struct VersionWritePlan {
@@ -845,9 +842,10 @@ fn plan_member_write(
     let path = PathBuf::from(package.manifest_path());
     let (original, mut next) = write_set.source_text(dir, &path)?;
     if let Some(change) = bump {
-        if package.id().ecosystem == Ecosystem::Cargo
-            && cargo_package_version_inherits_workspace(&next)
-                .map_err(|err| format!("{}: {err}", repo_path_display(&path)))?
+        if package
+            .manager()
+            .inherits_version(&next)
+            .map_err(|err| format!("{}: {err}", repo_path_display(&path)))?
         {
             // Every inheritor checks the same set, so one refusal covers them all.
             if *inheritors_refused {
@@ -869,11 +867,10 @@ fn plan_member_write(
                 change.to(),
             )?;
         } else {
-            next = bump_package_version(package.id().ecosystem, &next, change.to()).map_err(
-                |err| -> Box<dyn std::error::Error> {
-                    format!("{}: {err}", repo_path_display(&path)).into()
-                },
-            )?;
+            next = package
+                .manager()
+                .bump_version(&next, change.to())
+                .map_err(|err| format!("{}: {err}", repo_path_display(&path)))?;
         }
     }
     if retargets {
@@ -1074,14 +1071,14 @@ fn plan_pnpm_lock_write(
     plan: &Plan,
     write_set: &WriteSet,
 ) -> Result<(Option<PlannedWrite>, Vec<String>), Box<dyn std::error::Error>> {
-    let Some(lock_dir) = workspace.pnpm_lock_dir() else {
+    let Some(lock) = workspace.lock(PackageManager::Pnpm) else {
         return Ok((None, Vec::new()));
     };
     let new_versions = versions_from_plan(plan);
     if !new_versions.keys().any(|id| id.ecosystem == Ecosystem::Npm) {
         return Ok((None, Vec::new()));
     }
-    let path = Path::new(lock_dir).join(PNPM_LOCK);
+    let path = PathBuf::from(lock.path());
     let Some(original) = read_planned(dir, &path)? else {
         return Ok((None, Vec::new()));
     };
@@ -1092,7 +1089,7 @@ fn plan_pnpm_lock_write(
         if package.id().ecosystem != Ecosystem::Npm {
             continue;
         }
-        let importer = pnpm_importer_key(lock_dir, package.manifest_dir());
+        let importer = lock.importer(package.manifest_dir());
         let mut edges = Vec::new();
         for dep in package.dependencies() {
             if !new_versions.contains_key(&dep.on_id()) {
@@ -1170,16 +1167,16 @@ fn plan_workspace_package_version(
     to: &Version,
 ) -> Result<String, Box<dyn std::error::Error>> {
     let path = cargo_workspace_toml_path(workspace)?;
+    let set = |text: &str| {
+        PackageManager::Cargo
+            .set_root_version(text, from, to)
+            .map_err(|err| format!("{}: {err}", repo_path_display(&path)))
+    };
     if member_path == path {
-        return set_workspace_package_version(&member_next, from, to)
-            .map_err(|err| format!("{}: {err}", repo_path_display(&path)).into());
+        return Ok(set(&member_next)?);
     }
     let (original, next) = write_set.source_text(dir, &path)?;
-    let next = set_workspace_package_version(&next, from, to).map_err(
-        |err| -> Box<dyn std::error::Error> {
-            format!("{}: {err}", repo_path_display(&path)).into()
-        },
-    )?;
+    let next = set(&next)?;
     write_set.put_write(path, original, next);
     Ok(member_next)
 }
@@ -1192,12 +1189,14 @@ fn ensure_inheritors_are_planned(
     to: &Version,
 ) -> Result<(), Box<dyn std::error::Error>> {
     for package in workspace.packages() {
-        if package.id().ecosystem != Ecosystem::Cargo {
+        if !package.manager().inherits_versions() {
             continue;
         }
         let path = PathBuf::from(package.manifest_path());
         let (_, text) = write_set.source_text(dir, &path)?;
-        if !cargo_package_version_inherits_workspace(&text)
+        if !package
+            .manager()
+            .inherits_version(&text)
             .map_err(|err| format!("{}: {err}", repo_path_display(&path)))?
         {
             continue;
@@ -1224,40 +1223,6 @@ fn ensure_inheritors_are_planned(
     Ok(())
 }
 
-fn set_workspace_package_version(
-    text: &str,
-    from: &Version,
-    to: &Version,
-) -> Result<String, Box<dyn std::error::Error>> {
-    let next = to.to_string();
-    if let Some(current) = workspace_package_version(text)? {
-        if current == next {
-            return Ok(text.to_owned());
-        }
-        if current != from.to_string() {
-            return Err(format!(
-                "[workspace.package].version is already {current}; cannot also set {next}"
-            )
-            .into());
-        }
-    }
-    Ok(set_toml_string(
-        text,
-        &["workspace", "package", "version"],
-        &next,
-    )?)
-}
-
-fn workspace_package_version(text: &str) -> Result<Option<String>, Box<dyn std::error::Error>> {
-    let doc: toml_edit::DocumentMut = text.parse().map_err(|err| format!("{err}"))?;
-    Ok(doc
-        .get("workspace")
-        .and_then(|workspace| workspace.get("package"))
-        .and_then(|package| package.get("version"))
-        .and_then(|version| version.as_str())
-        .map(str::to_owned))
-}
-
 fn cargo_workspace_toml_path(workspace: &Workspace) -> Result<PathBuf, Box<dyn std::error::Error>> {
     let manifest = workspace.cargo_root_manifest().ok_or_else(|| {
         CliError::new(
@@ -1267,25 +1232,10 @@ fn cargo_workspace_toml_path(workspace: &Workspace) -> Result<PathBuf, Box<dyn s
     Ok(PathBuf::from(manifest))
 }
 
-fn bump_package_version(
-    ecosystem: Ecosystem,
-    text: &str,
-    to: &Version,
-) -> Result<String, Box<dyn std::error::Error>> {
-    let next = to.to_string();
-    match ecosystem {
-        Ecosystem::Cargo => Ok(set_toml_string(text, &["package", "version"], &next)?),
-        Ecosystem::Npm => Ok(set_json_string(text, &["version"], &next)?),
-    }
-}
-
 fn cargo_lock_path(workspace: &Workspace) -> Option<PathBuf> {
-    let root = workspace.cargo_workspace_root()?;
-    Some(if root.is_empty() {
-        PathBuf::from(CARGO_LOCK)
-    } else {
-        Path::new(root).join(CARGO_LOCK)
-    })
+    workspace
+        .lock(PackageManager::Cargo)
+        .map(|lock| PathBuf::from(lock.path()))
 }
 
 #[cfg(test)]

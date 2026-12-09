@@ -17,9 +17,9 @@ use crate::manifest::{
     workspace_entry_declares_version, EntryMiss, MemberVersion, WorkspaceMiss,
 };
 use crate::plan::{
-    Bounds, BuildResolution, CargoKind, Declaration, DeclaredRange, Dependency, DependencyKind,
-    Ecosystem, ExternalDependency, Package, PackageId, PathCrate, ResolvesDependenciesAt,
-    Workspace,
+    Bounds, BuildResolution, CargoKind, CargoRoot, Declaration, DeclaredRange, Dependency,
+    DependencyKind, Ecosystem, ExternalDependency, Package, PackageId, PackageManager, PathCrate,
+    ResolvesDependenciesAt, Workspace,
 };
 
 /// Discover the Cargo workspace visible from `manifest_dir`.
@@ -86,11 +86,12 @@ pub fn workspace_from_cargo_metadata(
         )?);
     }
     let root = repo_relative(workspace_root, repository_root)?;
-    let workspace = Workspace::new(packages)?.with_cargo_workspace_root(root);
-    Ok(match linked_root_files(workspace_root, repository_root) {
-        Some((manifest, lock)) => workspace.with_cargo_root_files(manifest, lock),
-        None => workspace,
-    })
+    let root = CargoRoot::new(root);
+    let root = match linked_root_files(workspace_root, repository_root) {
+        Some((manifest, lock)) => root.with_linked(manifest, lock),
+        None => root,
+    };
+    Ok(Workspace::new(packages)?.with_cargo_root(root))
 }
 
 /// Where the root `Cargo.toml` and `Cargo.lock` lead when either is a link
@@ -110,8 +111,8 @@ fn linked_root_files(workspace_root: &Path, repository_root: &Path) -> Option<(S
             None => Some((false, repo_relative(&path, repository_root).ok()?)),
         }
     };
-    let (manifest_linked, manifest) = resolve("Cargo.toml")?;
-    let (lock_linked, lock) = resolve("Cargo.lock")?;
+    let (manifest_linked, manifest) = resolve(PackageManager::Cargo.manifest_name())?;
+    let (lock_linked, lock) = resolve(PackageManager::Cargo.lock_name())?;
     (manifest_linked || lock_linked).then_some((manifest, lock))
 }
 
@@ -938,7 +939,10 @@ mod tests {
         );
         assert_eq!(pkg.manifest_dir(), "");
         assert!(pkg.ships_library());
-        assert_eq!(workspace.cargo_workspace_root(), Some(""));
+        assert_eq!(
+            workspace.lock(PackageManager::Cargo).map(|lock| lock.dir()),
+            Some("")
+        );
         assert!(
             !root.join("Cargo.lock").exists(),
             "--no-deps must not write a lockfile"
@@ -1007,7 +1011,10 @@ mod tests {
                 .manifest_dir(),
             "core"
         );
-        assert_eq!(workspace.cargo_workspace_root(), Some(""));
+        assert_eq!(
+            workspace.lock(PackageManager::Cargo).map(|lock| lock.dir()),
+            Some("")
+        );
     }
 
     #[test]

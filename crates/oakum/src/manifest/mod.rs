@@ -14,6 +14,7 @@ mod pnpm_lock;
 mod pnpm_root;
 mod rewrite;
 mod toml;
+mod version_edit;
 mod workspace_root;
 mod yaml_scalar;
 
@@ -42,10 +43,10 @@ pub use key_path::{
 };
 pub(crate) use npm_spec::split_name_version;
 pub use pnpm_lock::{
-    pnpm_importer_key, pnpm_importer_links, pnpm_installed, pnpm_lock_drift, pnpm_lock_reach,
-    pnpm_locked_version, pnpm_recorded, retarget_pnpm_lock, PnpmCatalogChange, PnpmCatalogRef,
-    PnpmImporterChange, PnpmInstalled, PnpmLockDrift, PnpmLockDrifted, PnpmLockLeft,
-    PnpmLockLeftReason, PnpmLockRetarget, PnpmManifest,
+    pnpm_importer_links, pnpm_installed, pnpm_lock_drift, pnpm_lock_reach, pnpm_locked_version,
+    pnpm_recorded, retarget_pnpm_lock, PnpmCatalogChange, PnpmCatalogRef, PnpmImporterChange,
+    PnpmInstalled, PnpmLockDrift, PnpmLockDrifted, PnpmLockLeft, PnpmLockLeftReason,
+    PnpmLockRetarget, PnpmManifest,
 };
 pub use pnpm_root::{changed_catalog_entries, runtime_catalog_uses, CatalogEntry, Repinned};
 pub use rewrite::{
@@ -53,6 +54,7 @@ pub use rewrite::{
 };
 pub(crate) use toml::{cargo_declared_version, cargo_workspace_version, DeclaredVersion};
 pub use toml::{cargo_package_version_inherits_workspace, set_toml_string, TomlEditError};
+pub use version_edit::VersionEditError;
 pub use workspace_root::{
     cargo_locked_versions, root_changes, RootChanges, RootFile, RootFileError, RootFiles,
     RootReason,

@@ -11,7 +11,8 @@ use oakum::manifest::{
 };
 use oakum::plan::{
     cargo_move_level, declaration_changes, feature_changes, npm_move_level, BumpLevel, Change,
-    Ecosystem, Moved, NoteChange, NoteLine, Outside, Package, PackageId, Workspace,
+    Ecosystem, Moved, NoteChange, NoteLine, Outside, Package, PackageId, Reading, Workspace,
+    WorkspaceFileKind,
 };
 
 use super::git::{Commit, Followed, Git};
@@ -165,13 +166,12 @@ impl Verdicts {
 /// The root files a lockfile or catalog update reaches packages through by
 /// their entries, never as files in the directory of a package holding them.
 fn read_by_entries(workspace: &Workspace) -> BTreeSet<String> {
-    let mut files = BTreeSet::new();
-    if let Some((_, lock)) = workspace.cargo_root_files() {
-        files.insert(lock);
-    }
-    files.extend(root_files::pnpm_lock_path(workspace));
-    files.extend(workspace.catalog_file().map(str::to_owned));
-    files
+    workspace
+        .workspace_files(Reading::Followed)
+        .into_iter()
+        .filter(|file| file.kind != WorkspaceFileKind::Manifest)
+        .map(|file| file.path)
+        .collect()
 }
 
 /// What each package a change starts at asks: its own paths, and the root
@@ -525,13 +525,17 @@ fn worktree_matches(
         .iter()
         .map(|(package, ..)| package.manifest_path())
         .collect();
-    paths.extend(workspace.cargo_root_files().map(|(manifest, _)| manifest));
     // Where it sits, too: a link retargeted on disk leads elsewhere than at
     // `commit` though the file it leads to now is unchanged.
-    paths.extend(workspace.cargo_workspace_root().map(|root| match root {
-        "" => String::from("Cargo.toml"),
-        root => format!("{root}/Cargo.toml"),
-    }));
+    for reading in [Reading::Followed, Reading::InPlace] {
+        paths.extend(
+            workspace
+                .workspace_files(reading)
+                .into_iter()
+                .filter(|file| file.kind == WorkspaceFileKind::Manifest)
+                .map(|file| file.path),
+        );
+    }
     let wanted: Vec<&str> = paths.iter().map(String::as_str).collect();
     let committed = followed(git, commit, &wanted)?;
     Ok(wanted

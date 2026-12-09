@@ -73,9 +73,140 @@ fn a_package_path_joins_its_directory_with_a_slash() {
     for (dir, manifest) in [("", "Cargo.toml"), ("rust", "rust/Cargo.toml")] {
         let workspace = Workspace::new([root.clone()])
             .expect("workspace")
-            .with_cargo_workspace_root(dir);
+            .with_cargo_root(CargoRoot::new(dir));
         assert_eq!(workspace.cargo_root_manifest().as_deref(), Some(manifest));
     }
+}
+
+/// `ALL` is kept by hand: a new manager stops this match compiling, and is
+/// then listed in the match, the expected array and `ALL` together.
+#[test]
+fn all_lists_every_manager() {
+    let every = |manager| match manager {
+        PackageManager::Cargo | PackageManager::Pnpm => manager,
+    };
+    assert_eq!(
+        PackageManager::ALL.map(every),
+        [PackageManager::Cargo, PackageManager::Pnpm]
+    );
+}
+
+/// Keys pnpm 12.26.0 wrote, `../other` among them.
+#[test]
+fn importer_keys_match_what_pnpm_writes() {
+    for (lock_dir, manifest_dir, importer) in [
+        ("", "packages/b", "packages/b"),
+        ("", "", "."),
+        ("js", "js", "."),
+        ("js", "js/packages/b", "packages/b"),
+        ("js", "tools/e", "../tools/e"),
+        ("js", "other", "../other"),
+        ("js", "jsx/b", "../jsx/b"),
+        ("js/app", "js/lib", "../lib"),
+        ("pkg", "", ".."),
+    ] {
+        assert_eq!(
+            PackageManager::Pnpm.importer_key(lock_dir, manifest_dir),
+            importer,
+            "lock {lock_dir:?}, member {manifest_dir:?}"
+        );
+    }
+}
+
+#[test]
+fn a_lockfile_is_written_in_place_and_read_through_its_link() {
+    let bare = Workspace::new([package(cargo("core"), vec![])]).expect("workspace");
+    assert_eq!(bare.lock(PackageManager::Cargo), None);
+    assert_eq!(bare.lock(PackageManager::Pnpm), None);
+    let linked = bare
+        .clone()
+        .with_cargo_root(
+            CargoRoot::new("rust")
+                .with_linked("shared/Cargo.toml".into(), "shared/Cargo.lock".into()),
+        )
+        .with_pnpm_lock_dir("js");
+    let cargo = linked.lock(PackageManager::Cargo).expect("cargo lock");
+    assert_eq!(cargo.path(), "rust/Cargo.lock");
+    assert_eq!(cargo.read_path(), "shared/Cargo.lock");
+    let pnpm = linked.lock(PackageManager::Pnpm).expect("pnpm lock");
+    assert_eq!(pnpm.path(), "js/pnpm-lock.yaml");
+    assert_eq!(pnpm.read_path(), "js/pnpm-lock.yaml");
+    assert_eq!(pnpm.importer("js/packages/a"), "packages/a");
+    let root = bare.with_cargo_root(CargoRoot::new(""));
+    assert_eq!(
+        root.lock(PackageManager::Cargo).expect("cargo lock").path(),
+        "Cargo.lock"
+    );
+}
+
+#[test]
+fn workspace_files_name_where_they_sit_or_where_their_links_lead() {
+    let workspace = Workspace::new([package(cargo("core"), vec![])])
+        .expect("workspace")
+        .with_cargo_root(
+            CargoRoot::new("rust")
+                .with_linked("shared/Cargo.toml".into(), "shared/Cargo.lock".into()),
+        )
+        .with_pnpm_lock_dir("js")
+        .with_catalog_file("js/pnpm-workspace.yaml");
+    let paths = |reading| -> Vec<(PackageManager, WorkspaceFileKind, String)> {
+        workspace
+            .workspace_files(reading)
+            .into_iter()
+            .map(|file| (file.manager, file.kind, file.path))
+            .collect()
+    };
+    let row = |manager, kind, path: &str| (manager, kind, String::from(path));
+    let (cargo_, pnpm) = (PackageManager::Cargo, PackageManager::Pnpm);
+    assert_eq!(
+        paths(Reading::InPlace),
+        vec![
+            row(cargo_, WorkspaceFileKind::Manifest, "rust/Cargo.toml"),
+            row(cargo_, WorkspaceFileKind::Lock, "rust/Cargo.lock"),
+            row(pnpm, WorkspaceFileKind::Lock, "js/pnpm-lock.yaml"),
+            row(pnpm, WorkspaceFileKind::Catalog, "js/pnpm-workspace.yaml"),
+        ]
+    );
+    assert_eq!(
+        paths(Reading::Followed),
+        vec![
+            row(cargo_, WorkspaceFileKind::Manifest, "shared/Cargo.toml"),
+            row(cargo_, WorkspaceFileKind::Lock, "shared/Cargo.lock"),
+            row(pnpm, WorkspaceFileKind::Lock, "js/pnpm-lock.yaml"),
+            row(pnpm, WorkspaceFileKind::Catalog, "js/pnpm-workspace.yaml"),
+        ]
+    );
+    let bare = Workspace::new([package(cargo("core"), vec![])]).expect("workspace");
+    assert_eq!(bare.workspace_files(Reading::InPlace), vec![]);
+}
+
+#[test]
+fn a_version_is_read_from_the_member_and_cargos_root() {
+    let core = package(cargo("core"), vec![]).with_manifest_dir("crates/core");
+    let app = package(npm("app"), vec![]).with_manifest_dir("app");
+    let root = package(cargo("root"), vec![]);
+    let bare = Workspace::new([core.clone(), app.clone(), root.clone()]).expect("workspace");
+    let paths = |workspace: &Workspace, package: &Package| {
+        let VersionPaths { manifest, root } = workspace.version_paths(package);
+        (manifest, root)
+    };
+    assert_eq!(
+        paths(&bare, &core),
+        (String::from("crates/core/Cargo.toml"), None)
+    );
+    let rooted = bare.with_cargo_root(CargoRoot::new(""));
+    assert_eq!(
+        paths(&rooted, &core),
+        (
+            String::from("crates/core/Cargo.toml"),
+            Some(String::from("Cargo.toml"))
+        )
+    );
+    assert_eq!(paths(&rooted, &root), (String::from("Cargo.toml"), None));
+    assert_eq!(
+        paths(&rooted, &app),
+        (String::from("app/package.json"), None)
+    );
 }
 
 #[test]
@@ -113,18 +244,27 @@ fn an_empty_workspace_is_refused_and_names_the_likely_cause() {
 #[test]
 fn discovery_paths_survive_a_package_rebuild() {
     let bare = Workspace::new([package(cargo("core"), vec![])]).expect("workspace");
-    assert_eq!(bare.cargo_workspace_root(), None);
+    assert_eq!(
+        bare.lock(PackageManager::Cargo).map(|lock| lock.dir()),
+        None
+    );
     assert_eq!(bare.catalog_file(), None);
     let original = bare
-        .with_cargo_workspace_root("rust")
+        .with_cargo_root(CargoRoot::new("rust"))
         .with_catalog_file("js/pnpm-workspace.yaml")
         .with_pnpm_lock_dir("js");
     let rebuilt = Workspace::new(original.packages().cloned())
         .expect("workspace")
-        .with_discovery_paths(&original);
-    assert_eq!(rebuilt.cargo_workspace_root(), Some("rust"));
+        .with_roots_of(&original);
+    assert_eq!(
+        rebuilt.lock(PackageManager::Cargo).map(|lock| lock.dir()),
+        Some("rust")
+    );
     assert_eq!(rebuilt.catalog_file(), Some("js/pnpm-workspace.yaml"));
-    assert_eq!(rebuilt.pnpm_lock_dir(), Some("js"));
+    assert_eq!(
+        rebuilt.lock(PackageManager::Pnpm).map(|lock| lock.dir()),
+        Some("js")
+    );
 }
 
 /// An edge onto a package the workspace does not contain reaches nothing, so

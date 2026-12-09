@@ -47,5 +47,6 @@ Architecture decision records: what was chosen, what was rejected, and why. Star
 | [0041 — Ship the npm binary in per-platform packages](0041-ship-npm-binaries-in-platform-packages.md) | accepted |
 | [0042 — Own oakum's release pipeline instead of generating it with cargo-dist](0042-own-the-release-pipeline.md) | accepted |
 | [0043 — Report what `version` would refuse from `version`'s own planning](0043-status-reports-what-version-would-refuse.md) | accepted |
+| [0044 — Package managers are an enum the workspace answers for, not a trait](0044-package-managers-are-enum-dispatched.md) | accepted |
 
 0008 through 0010 are the reason this project exists. Read them together: 0008 decides which edges are eligible, 0010 decides when an eligible edge fires, and 0009 is the override that makes the whole thing correct for binaries.

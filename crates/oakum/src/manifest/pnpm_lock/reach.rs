@@ -9,6 +9,7 @@ use serde::Deserialize;
 
 use super::read_model;
 use crate::manifest::from_pnpm_yaml;
+use crate::plan::PackageManager;
 
 #[derive(Default, Deserialize)]
 struct Lock {
@@ -127,7 +128,7 @@ fn linked_key(lock_dir: &str, importer: &str, link: &str) -> String {
             part => parts.push(part),
         }
     }
-    super::pnpm_importer_key(lock_dir, &parts.join("/"))
+    PackageManager::Pnpm.importer_key(lock_dir, &parts.join("/"))
 }
 
 /// The version the lockfile resolves `name` to for `importer` at runtime,

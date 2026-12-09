@@ -8,7 +8,9 @@ use std::fmt;
 use semver::{Version, VersionReq};
 use toml::{Table, Value};
 
-use crate::plan::{Bounds, Ecosystem, ExternalDependency, Package, PackageId, Workspace};
+use crate::plan::{
+    Bounds, Ecosystem, ExternalDependency, Package, PackageId, PackageManager, Workspace,
+};
 
 /// One side of the comparison; `None` is a file absent on that side.
 #[derive(Clone, Copy, Debug, Default)]
@@ -27,8 +29,8 @@ impl RootFile {
     #[must_use]
     pub const fn file_name(self) -> &'static str {
         match self {
-            Self::Lock => "Cargo.lock",
-            Self::Manifest => "Cargo.toml",
+            Self::Lock => PackageManager::Cargo.lock_name(),
+            Self::Manifest => PackageManager::Cargo.manifest_name(),
         }
     }
 }

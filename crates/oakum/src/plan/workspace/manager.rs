@@ -1,0 +1,167 @@
+//! Which package manager owns a package, and the root files each manager
+//! keeps for its whole workspace.
+
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use super::Ecosystem;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CargoRoot {
+    /// Empty string is the repository root.
+    pub(super) dir: String,
+    /// Where the root `Cargo.toml` and `Cargo.lock` lead when either is a
+    /// link; `None` reads them in place.
+    pub(super) linked: Option<(String, String)>,
+}
+
+impl CargoRoot {
+    #[must_use]
+    pub fn new(dir: impl Into<String>) -> Self {
+        Self {
+            dir: dir.into(),
+            linked: None,
+        }
+    }
+
+    #[must_use]
+    pub fn with_linked(mut self, manifest: String, lock: String) -> Self {
+        self.linked = Some((manifest, lock));
+        self
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PnpmRoot {
+    /// Empty string is the repository root.
+    pub(super) lock_dir: Option<String>,
+    /// May name a `pnpm-workspace.yaml` that does not exist.
+    pub(super) catalog_file: Option<String>,
+    /// Every project pnpm reports, the root and unversioned ones included.
+    pub(super) projects: Vec<String>,
+}
+
+/// The adapter axis (ADR-0012): what writes a package's manifest and
+/// lockfile. [`Ecosystem`] is the identity axis, so several managers can share
+/// one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum PackageManager {
+    Cargo,
+    Pnpm,
+}
+
+impl PackageManager {
+    pub const ALL: [Self; 2] = [Self::Cargo, Self::Pnpm];
+
+    #[must_use]
+    pub const fn ecosystem(self) -> Ecosystem {
+        match self {
+            Self::Cargo => Ecosystem::Cargo,
+            Self::Pnpm => Ecosystem::Npm,
+        }
+    }
+
+    #[must_use]
+    pub const fn manifest_name(self) -> &'static str {
+        self.ecosystem().manifest_name()
+    }
+
+    #[must_use]
+    pub const fn lock_name(self) -> &'static str {
+        match self {
+            Self::Cargo => "Cargo.lock",
+            Self::Pnpm => "pnpm-lock.yaml",
+        }
+    }
+
+    /// The key a lockfile in `lock_dir` files the project in `project_dir`
+    /// under: its directory relative to the lockfile's, `.` for the same
+    /// directory, and `../` steps for a project outside it. Both are
+    /// repository-relative with `/` separators.
+    #[must_use]
+    pub fn importer_key(self, lock_dir: &str, project_dir: &str) -> String {
+        let lock: Vec<&str> = lock_dir.split('/').filter(|s| !s.is_empty()).collect();
+        let project: Vec<&str> = project_dir.split('/').filter(|s| !s.is_empty()).collect();
+        let shared = lock
+            .iter()
+            .zip(&project)
+            .take_while(|(a, b)| a == b)
+            .count();
+        let mut steps = alloc::vec![".."; lock.len() - shared];
+        steps.extend(&project[shared..]);
+        if steps.is_empty() {
+            String::from(".")
+        } else {
+            steps.join("/")
+        }
+    }
+}
+
+/// Which of two paths a root file reached through a link answers to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reading {
+    /// Where it sits, which `version` writes.
+    InPlace,
+    /// Where a link at the root leads, which a comparison reads.
+    Followed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorkspaceFileKind {
+    /// The manifest a workspace's shared version and pins live in.
+    Manifest,
+    Lock,
+    Catalog,
+}
+
+/// A file a manager keeps for its whole workspace, repository-relative.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkspaceFile {
+    pub manager: PackageManager,
+    pub kind: WorkspaceFileKind,
+    pub path: String,
+}
+
+/// The files a package's version is read from, repository-relative.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VersionPaths {
+    pub manifest: String,
+    /// Cargo's workspace root, when it is not `manifest` itself.
+    pub root: Option<String>,
+}
+
+/// A manager's lockfile, at the root [`super::Workspace::lock`] found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LockFile<'a> {
+    pub(super) manager: PackageManager,
+    pub(super) dir: &'a str,
+    pub(super) read: Option<&'a str>,
+}
+
+impl<'a> LockFile<'a> {
+    #[must_use]
+    pub const fn manager(&self) -> PackageManager {
+        self.manager
+    }
+
+    /// Repository-relative; empty string is the repository root.
+    #[must_use]
+    pub const fn dir(&self) -> &'a str {
+        self.dir
+    }
+
+    #[must_use]
+    pub fn path(&self) -> String {
+        super::in_dir(self.dir, self.manager.lock_name())
+    }
+
+    #[must_use]
+    pub fn read_path(&self) -> String {
+        self.read.map_or_else(|| self.path(), String::from)
+    }
+
+    #[must_use]
+    pub fn importer(&self, project_dir: &str) -> String {
+        self.manager.importer_key(self.dir, project_dir)
+    }
+}

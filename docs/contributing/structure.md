@@ -22,6 +22,15 @@ See [ADR-0002](../decisions/0002-single-crate-until-io.md).
 - **Run context** (`RunContext`, `src/cli/run_context.rs`): the GitHub Actions run `ci` is inside, its variables read once and its event payload parsed once with a failed read kept. Built from the environment in `ci`, or from values in tests.
 - **Tag naming** (`src/cli/tag_name.rs`): the `tag-format` template, what it renders for a package version, and whether that reads back; `release` cuts these names and the other commands advise them.
 
+## Package managers
+
+[ADR-0044](../decisions/0044-package-managers-are-enum-dispatched.md) sets the shape. To add one:
+
+1. A `PackageManager` variant (`src/plan/workspace/manager.rs`) with its ecosystem, manifest and lock names, and importer key; the compiler then lists every `match` that has to decide for it, and `all_lists_every_manager` asks for it in `ALL`.
+2. Its root data beside `CargoRoot` and `PnpmRoot`, held by `Workspace`, which `lock`, `workspace_files` and `version_paths` answer from.
+3. Its version edits on `PackageManager` in `src/manifest/version_edit.rs`; text in, text out.
+4. Discovery under `src/discover/` that builds its root. `Package::manager()` derives the manager from the ecosystem, so a second manager on one ecosystem makes it a field discovery sets.
+
 ## Integration tests
 
 `tests/it/main.rs` is the one integration test binary; each suite is a module declared there. Add a suite as a module, not as a new `tests/*.rs` file — Cargo builds every top-level file as its own binary, and each one relinks on every library change. Filter with `cargo test -p oakum --test it <module>::`; libtest matches by substring, so `cli::` also selects `add_cli::` and every other `*_cli::` suite. Narrow it with a test name, as in `cli::binary`.

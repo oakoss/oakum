@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use oakum::discover::{discover_cargo_under, running_toolchain};
-use oakum::plan::Workspace;
+use oakum::plan::{PackageManager, Workspace};
 
 use super::git::{Commit, Git, TreeFile};
 use super::CliError;
@@ -171,9 +171,9 @@ fn base_lock_crates(
     workspace: &Workspace,
     by_path: &BTreeMap<&str, &TreeFile>,
 ) -> Result<Option<std::collections::BTreeSet<String>>, CliError> {
-    let path = in_dir(
-        workspace.cargo_workspace_root().unwrap_or_default(),
-        "Cargo.lock",
+    let path = workspace.lock(PackageManager::Cargo).map_or_else(
+        || String::from(PackageManager::Cargo.lock_name()),
+        |lock| lock.path(),
     );
     let Some(lock) = by_path
         .get(path.as_str())

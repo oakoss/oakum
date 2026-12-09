@@ -490,7 +490,7 @@ mod tests {
 
     use crate::plan::{
         Bounds, BuildResolution, DeclaredRange, DependencyKind, Ecosystem, NpmKind, Package,
-        PackageId, ResolvesDependenciesAt, Tracking, UnlinkedDependency,
+        PackageId, PackageManager, ResolvesDependenciesAt, Tracking, UnlinkedDependency,
     };
     use crate::test_fixture::Fixture;
 
@@ -688,7 +688,10 @@ mod tests {
         assert_eq!(pkg.dependencies(), []);
         assert_eq!(pkg.manifest_dir(), "");
         assert_eq!(workspace.catalog_file(), None);
-        assert_eq!(workspace.pnpm_lock_dir(), Some(""));
+        assert_eq!(
+            workspace.lock(PackageManager::Pnpm).map(|lock| lock.dir()),
+            Some("")
+        );
     }
 
     /// A lone package below the repository root keeps its lockfile beside it.
@@ -697,7 +700,10 @@ mod tests {
         let root = fixture_dir("lone");
         let repository = root.parent().expect("fixtures dir");
         let workspace = discover_pnpm(&root, repository).expect("discover");
-        assert_eq!(workspace.pnpm_lock_dir(), Some("lone"));
+        assert_eq!(
+            workspace.lock(PackageManager::Pnpm).map(|lock| lock.dir()),
+            Some("lone")
+        );
     }
 
     #[test]
