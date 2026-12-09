@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use oakum::config::DependencyUpdates;
 use oakum::manifest::PnpmInstalled;
 use oakum::plan::{
     aggregate_with_updates, compose_managed, declared_range, explain_plan, AggregatedBump,
@@ -54,6 +55,17 @@ impl Discovered {
     ) -> Result<Self, CliError> {
         let workspace = discover_validated(repo, config)?;
         let git = Git::at_repository(repo)?;
+        // Named before the plan reads it, in the outcome that read gives:
+        // dependency updates read it first and cannot be verified without it.
+        let base = BaseRef::new(&git, from);
+        if config.dependency_updates() == DependencyUpdates::Release {
+            base.require().map_err(|err| match err.exit_code() {
+                2 => err,
+                _ => CliError::unverified(format!("unverified: {err}")),
+            })?;
+        } else if config.plan_intent_source()? == PlanIntentSource::CommitsOnly {
+            base.require()?;
+        }
         let history = TagHistory::default();
         let PlanIntent {
             files,
