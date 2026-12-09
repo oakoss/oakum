@@ -13,8 +13,6 @@ mod generate;
 mod git;
 mod github;
 mod handoff;
-#[cfg(test)]
-mod inherited;
 mod init;
 mod install_pin;
 mod intent;

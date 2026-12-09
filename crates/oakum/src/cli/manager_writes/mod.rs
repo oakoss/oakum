@@ -525,3 +525,6 @@ impl<'a> ManagerWrites<'a> {
 fn text_of(opened: Option<&Opened>) -> Option<&str> {
     opened.map(|(_, text)| text.as_str())
 }
+
+#[cfg(test)]
+mod tests;

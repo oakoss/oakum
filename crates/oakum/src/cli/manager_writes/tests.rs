@@ -1,40 +1,68 @@
-//! Tests of the inherited pins `version` writes: `[workspace.dependencies]`
-//! and catalog entries for a bumped package. Member `workspace = true` and
-//! `catalog:` lines are not rewritten.
+//! The writes `version` plans, in its order, for the inherited pins in a
+//! `[workspace.dependencies]` table or a catalog: member `workspace = true`
+//! and `catalog:` lines are not rewritten.
 
 use std::collections::BTreeMap;
 
 use cap_std::fs::Dir;
-use oakum::plan::{PackageId, Workspace};
+use oakum::plan::{PackageId, PackageManager, Workspace};
 use semver::Version;
 
-use super::manager_writes::{Bump, ManagerWrites};
-use super::version::{PlanningFailure, Refusals};
-use super::write_set::{commit_writes, WriteSet};
+use super::super::version::{PlanningFailure, Refusals};
+use super::super::write_set::{commit_writes, WriteSet};
+use super::{Bump, ManagerWrites};
 
-/// # Errors
+/// What `version` writes to manager-owned files for `new_versions`, each
+/// bumped from the workspace's version.
 ///
-/// Returns when a required file cannot be read, a rewrite fails, or a writer fails.
-pub(super) fn apply_inherited_pins(
+/// A package with no dependencies and no manifest on disk first gets one
+/// naming only its version, so a fixture writes just the files its test is
+/// about.
+fn apply_manager_writes(
     dir: &Dir,
     workspace: &Workspace,
     new_versions: &BTreeMap<PackageId, Version>,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    for package in workspace.packages() {
+        let path = package.manifest_path();
+        if !package.dependencies().is_empty() || dir.exists(&path) {
+            continue;
+        }
+        let (name, version) = (&package.id().name, package.version());
+        let text = match package.manager() {
+            PackageManager::Cargo => {
+                format!("[package]\nname = \"{name}\"\nversion = \"{version}\"\n")
+            }
+            PackageManager::Pnpm => format!("{{\"name\":\"{name}\",\"version\":\"{version}\"}}\n"),
+        };
+        if !package.manifest_dir().is_empty() {
+            dir.create_dir_all(package.manifest_dir())?;
+        }
+        dir.write(&path, text)?;
+    }
     let bumps = new_versions
         .iter()
         .map(|(id, to)| {
-            let bump = Bump {
-                from: to.clone(),
-                to: to.clone(),
-            };
-            (id.clone(), bump)
+            let from = workspace
+                .get(id)
+                .map_or_else(|| to.clone(), |package| package.version().clone());
+            (
+                id.clone(),
+                Bump {
+                    from,
+                    to: to.clone(),
+                },
+            )
         })
         .collect();
+    let writes = ManagerWrites::with_bumps(dir, workspace, bumps);
     let mut write_set = WriteSet::new();
     let mut refusals = Refusals::default();
-    if let Err(failure) =
-        ManagerWrites::with_bumps(dir, workspace, bumps).pins(&mut write_set, &mut refusals)
-    {
+    let planned = writes
+        .pins(&mut write_set, &mut refusals)
+        .and_then(|_| writes.members(&mut write_set, &mut refusals))
+        .and_then(|()| writes.locks(&mut write_set, &mut refusals));
+    if let Err(failure) = planned {
         return Err(match failure {
             PlanningFailure::Stopped(stop) => stop.err,
             PlanningFailure::Refused { .. } => "refused".into(),
@@ -46,8 +74,7 @@ pub(super) fn apply_inherited_pins(
     Ok(commit_writes(dir, &write_set.writes())?)
 }
 
-#[cfg(test)]
-mod tests {
+mod pins {
     use std::collections::BTreeMap;
     use std::fs;
     use std::path::Path;
@@ -63,8 +90,8 @@ mod tests {
     use crate::test_fixture::expect_refused;
     use crate::test_fixture::Fixture;
 
-    use super::super::fs::repo_path_display;
-    use super::apply_inherited_pins;
+    use super::super::super::fs::repo_path_display;
+    use super::apply_manager_writes;
 
     fn scratch(label: &str) -> Fixture {
         Fixture::new("inherited", label)
@@ -144,7 +171,7 @@ mod tests {
         );
 
         let dir = Dir::open_ambient_dir(&root, cap_std::ambient_authority()).unwrap();
-        apply_inherited_pins(
+        apply_manager_writes(
             &dir,
             &workspace,
             &BTreeMap::from([(cargo("core"), v("0.2.0"))]),
@@ -185,7 +212,7 @@ mod tests {
         );
 
         let dir = Dir::open_ambient_dir(&root, cap_std::ambient_authority()).unwrap();
-        let err = apply_inherited_pins(
+        let err = apply_manager_writes(
             &dir,
             &workspace,
             &BTreeMap::from([(cargo("core"), v("0.2.0"))]),
@@ -205,8 +232,10 @@ mod tests {
         );
     }
 
+    /// The member's own `version` beside `workspace = true` is its pin, so
+    /// the member write retargets it too.
     #[test]
-    fn cargo_both_writes_workspace_toml_and_leaves_member_version() {
+    fn cargo_both_writes_workspace_toml_and_member_version() {
         let root = scratch("cargo-both");
         fs::create_dir_all(root.join("crates/app")).unwrap();
         fs::write(
@@ -238,7 +267,7 @@ mod tests {
         );
 
         let dir = Dir::open_ambient_dir(&root, cap_std::ambient_authority()).unwrap();
-        apply_inherited_pins(
+        apply_manager_writes(
             &dir,
             &workspace,
             &BTreeMap::from([(cargo("core"), v("0.2.0"))]),
@@ -251,7 +280,7 @@ mod tests {
         );
         assert_eq!(
             fs::read_to_string(root.join("crates/app/Cargo.toml")).unwrap(),
-            member
+            member.replace("version = \"^0.1.0\"", "version = \"^0.2.0\"")
         );
     }
 
@@ -268,23 +297,28 @@ mod tests {
         )
         .unwrap();
 
-        let workspace = Workspace::new([
-            pkg(cargo("core"), "crates/core", vec![]),
-            pkg(
-                cargo("app"),
-                "crates/app",
-                vec![Dependency {
-                    on: "core".into(),
-                    kind: DependencyKind::cargo(CargoKind::Normal),
-                    declared_as: "core".into(),
-                    range: DeclaredRange::Plain(Bounds::from_cargo_text("^0.1.0").expect("range")),
-                }],
-            ),
-        ])
-        .expect("workspace");
+        let workspace = workspace_with(
+            [
+                pkg(cargo("core"), "crates/core", vec![]),
+                pkg(
+                    cargo("app"),
+                    "crates/app",
+                    vec![Dependency {
+                        on: "core".into(),
+                        kind: DependencyKind::cargo(CargoKind::Normal),
+                        declared_as: "core".into(),
+                        range: DeclaredRange::Plain(
+                            Bounds::from_cargo_text("^0.1.0").expect("range"),
+                        ),
+                    }],
+                ),
+            ],
+            Some(""),
+            None,
+        );
 
         let dir = Dir::open_ambient_dir(&root, cap_std::ambient_authority()).unwrap();
-        apply_inherited_pins(
+        apply_manager_writes(
             &dir,
             &workspace,
             &BTreeMap::from([(cargo("core"), v("0.2.0"))]),
@@ -297,7 +331,7 @@ mod tests {
         );
         assert_eq!(
             fs::read_to_string(root.join("crates/app/Cargo.toml")).unwrap(),
-            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n[dependencies]\ncore = \"^0.1.0\"\n"
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n[dependencies]\ncore = \"^0.2.0\"\n"
         );
     }
 
@@ -342,7 +376,7 @@ mod tests {
         );
 
         let dir = Dir::open_ambient_dir(&root, cap_std::ambient_authority()).unwrap();
-        apply_inherited_pins(
+        apply_manager_writes(
             &dir,
             &workspace,
             &BTreeMap::from([(cargo("core"), v("0.2.0"))]),
@@ -396,7 +430,7 @@ mod tests {
         );
 
         let dir = Dir::open_ambient_dir(&root, cap_std::ambient_authority()).unwrap();
-        apply_inherited_pins(
+        apply_manager_writes(
             &dir,
             &workspace,
             &BTreeMap::from([(npm("core"), v("0.2.0"))]),
@@ -424,6 +458,7 @@ mod tests {
             "catalog:\n  core: '^0.1.0'\n",
         )
         .unwrap();
+        fs::write(root.join("js/packages/app/package.json"), CATALOG_MEMBER).unwrap();
 
         let workspace = workspace_with(
             [
@@ -447,7 +482,7 @@ mod tests {
         );
 
         let dir = Dir::open_ambient_dir(&root, cap_std::ambient_authority()).unwrap();
-        apply_inherited_pins(
+        apply_manager_writes(
             &dir,
             &workspace,
             &BTreeMap::from([(npm("core"), v("0.2.0"))]),
@@ -458,7 +493,14 @@ mod tests {
             fs::read_to_string(root.join("js/pnpm-workspace.yaml")).unwrap(),
             "catalog:\n  core: '^0.2.0'\n"
         );
+        assert_eq!(
+            fs::read_to_string(root.join("js/packages/app/package.json")).unwrap(),
+            CATALOG_MEMBER
+        );
     }
+
+    const CATALOG_MEMBER: &str =
+        "{\n  \"name\": \"app\",\n  \"dependencies\": {\n    \"core\": \"catalog:\"\n  }\n}\n";
 
     #[test]
     fn named_catalog_is_not_passed_as_none() {
@@ -491,7 +533,7 @@ mod tests {
         );
 
         let dir = Dir::open_ambient_dir(&root, cap_std::ambient_authority()).unwrap();
-        apply_inherited_pins(
+        apply_manager_writes(
             &dir,
             &workspace,
             &BTreeMap::from([(npm("core"), v("2.0.0"))]),
@@ -534,12 +576,12 @@ mod tests {
             "catalog:\n  core: '^0.1.0'\n",
         )
         .unwrap();
-        let json = "{\n  \"catalog\": {\n    \"core\": \"^0.1.0\"\n  }\n}\n";
+        let json = "{\n  \"catalog\": {\n    \"core\": \"^0.1.0\"\n  },\n  \"dependencies\": {\n    \"core\": \"catalog:\"\n  }\n}\n";
         fs::write(root.join("package.json"), json).unwrap();
 
         let workspace = workspace_with(
             [
-                pkg(npm("core"), "", vec![]),
+                pkg(npm("core"), "packages/core", vec![]),
                 pkg(npm("app"), "", vec![npm_catalog_dep()]),
             ],
             None,
@@ -547,7 +589,7 @@ mod tests {
         );
 
         let dir = Dir::open_ambient_dir(&root, cap_std::ambient_authority()).unwrap();
-        apply_inherited_pins(
+        apply_manager_writes(
             &dir,
             &workspace,
             &BTreeMap::from([(npm("core"), v("0.2.0"))]),
@@ -571,6 +613,8 @@ mod tests {
         fs::write(root.join("js/pnpm-workspace.yaml"), decoy).unwrap();
         fs::write(root.join("other/pnpm-workspace.yaml"), decoy).unwrap();
         fs::write(root.join("catalogs/pnpm-workspace.yaml"), decoy).unwrap();
+        fs::write(root.join("js/packages/app/package.json"), CATALOG_MEMBER).unwrap();
+        fs::write(root.join("other/packages/cli/package.json"), CATALOG_MEMBER).unwrap();
 
         let workspace = workspace_with(
             [
@@ -583,7 +627,7 @@ mod tests {
         );
 
         let dir = Dir::open_ambient_dir(&root, cap_std::ambient_authority()).unwrap();
-        apply_inherited_pins(
+        apply_manager_writes(
             &dir,
             &workspace,
             &BTreeMap::from([(npm("core"), v("0.2.0"))]),
@@ -620,7 +664,7 @@ mod tests {
             None,
         );
         let dir = Dir::open_ambient_dir(&root, cap_std::ambient_authority()).unwrap();
-        let err = apply_inherited_pins(
+        let err = apply_manager_writes(
             &dir,
             &workspace,
             &BTreeMap::from([(npm("core"), v("0.2.0"))]),
@@ -665,7 +709,7 @@ mod tests {
         );
 
         let dir = Dir::open_ambient_dir(&root, cap_std::ambient_authority()).unwrap();
-        apply_inherited_pins(
+        apply_manager_writes(
             &dir,
             &workspace,
             &BTreeMap::from([(cargo("core"), v("0.2.0"))]),
@@ -708,7 +752,7 @@ mod tests {
             None,
         );
         let dir = Dir::open_ambient_dir(&root, cap_std::ambient_authority()).unwrap();
-        let err = apply_inherited_pins(
+        let err = apply_manager_writes(
             &dir,
             &workspace,
             &BTreeMap::from([(cargo("core"), v("0.2.0"))]),
@@ -750,7 +794,7 @@ mod tests {
         );
 
         let dir = Dir::open_ambient_dir(&root, cap_std::ambient_authority()).unwrap();
-        apply_inherited_pins(
+        apply_manager_writes(
             &dir,
             &workspace,
             &BTreeMap::from([(cargo("core"), v("0.2.0"))]),
@@ -788,7 +832,7 @@ mod tests {
         );
 
         let dir = Dir::open_ambient_dir(&root, cap_std::ambient_authority()).unwrap();
-        apply_inherited_pins(
+        apply_manager_writes(
             &dir,
             &workspace,
             &BTreeMap::from([(cargo("core"), v("0.2.0"))]),
@@ -844,7 +888,7 @@ mod tests {
         write_mixed(&root);
         let workspace = mixed_graph();
         let dir = Dir::open_ambient_dir(&root, cap_std::ambient_authority()).unwrap();
-        apply_inherited_pins(
+        apply_manager_writes(
             &dir,
             &workspace,
             &BTreeMap::from([(cargo("core"), v("0.2.0")), (npm("core"), v("0.2.0"))]),
@@ -876,7 +920,7 @@ mod tests {
         perms.set_mode(0o555);
         fs::set_permissions(&js, perms).unwrap();
 
-        let err = apply_inherited_pins(
+        let err = apply_manager_writes(
             &dir,
             &workspace,
             &BTreeMap::from([(cargo("core"), v("0.2.0")), (npm("core"), v("0.2.0"))]),
@@ -935,7 +979,7 @@ mod tests {
         );
 
         let dir = Dir::open_ambient_dir(&root, cap_std::ambient_authority()).unwrap();
-        apply_inherited_pins(
+        apply_manager_writes(
             &dir,
             &workspace,
             &BTreeMap::from([(cargo("core"), v("0.2.0"))]),
@@ -980,7 +1024,7 @@ mod tests {
         );
 
         let dir = Dir::open_ambient_dir(&root, cap_std::ambient_authority()).unwrap();
-        apply_inherited_pins(
+        apply_manager_writes(
             &dir,
             &workspace,
             &BTreeMap::from([(npm("core"), v("0.2.0"))]),
@@ -1031,7 +1075,7 @@ mod tests {
         );
 
         let dir = Dir::open_ambient_dir(&root, cap_std::ambient_authority()).unwrap();
-        let err = apply_inherited_pins(
+        let err = apply_manager_writes(
             &dir,
             &workspace,
             &BTreeMap::from([(cargo("core"), v("0.2.0"))]),
@@ -1073,7 +1117,7 @@ mod tests {
         );
 
         let dir = Dir::open_ambient_dir(&root, cap_std::ambient_authority()).unwrap();
-        apply_inherited_pins(
+        apply_manager_writes(
             &dir,
             &workspace,
             &BTreeMap::from([(cargo("core"), v("0.2.0"))]),
@@ -1117,7 +1161,7 @@ mod tests {
         );
 
         let dir = Dir::open_ambient_dir(&root, cap_std::ambient_authority()).unwrap();
-        apply_inherited_pins(
+        apply_manager_writes(
             &dir,
             &workspace,
             &BTreeMap::from([(cargo("core"), v("0.2.0"))]),
@@ -1149,15 +1193,18 @@ mod tests {
         )
         .unwrap();
 
-        let workspace = Workspace::new([
-            pkg(cargo("core"), "rust/crates/core", vec![]),
-            pkg(cargo("app"), "rust/crates/app", vec![cargo_core_dep()]),
-            pkg(cargo("other"), "go", vec![]),
-        ])
-        .expect("workspace");
+        let workspace = workspace_with(
+            [
+                pkg(cargo("core"), "rust/crates/core", vec![]),
+                pkg(cargo("app"), "rust/crates/app", vec![cargo_core_dep()]),
+                pkg(cargo("other"), "go", vec![]),
+            ],
+            Some("rust"),
+            None,
+        );
 
         let dir = Dir::open_ambient_dir(&root, cap_std::ambient_authority()).unwrap();
-        apply_inherited_pins(
+        apply_manager_writes(
             &dir,
             &workspace,
             &BTreeMap::from([(cargo("core"), v("0.2.0"))]),
@@ -1191,7 +1238,7 @@ mod tests {
         );
 
         let dir = Dir::open_ambient_dir(&root, cap_std::ambient_authority()).unwrap();
-        let err = apply_inherited_pins(
+        let err = apply_manager_writes(
             &dir,
             &workspace,
             &BTreeMap::from([(npm("core"), v("0.2.0"))]),
@@ -1238,7 +1285,7 @@ mod tests {
         );
 
         let dir = Dir::open_ambient_dir(&root, cap_std::ambient_authority()).unwrap();
-        apply_inherited_pins(
+        apply_manager_writes(
             &dir,
             &workspace,
             &BTreeMap::from([(npm("core"), v("2.0.0"))]),
@@ -1277,7 +1324,7 @@ mod tests {
         );
 
         let dir = Dir::open_ambient_dir(&root, cap_std::ambient_authority()).unwrap();
-        apply_inherited_pins(
+        apply_manager_writes(
             &dir,
             &workspace,
             &BTreeMap::from([(cargo("core"), v("0.2.0"))]),
@@ -1307,6 +1354,7 @@ mod tests {
         .unwrap();
         let other = "catalog:\n  leftover: '^9.0.0'\n";
         fs::write(root.join("other/pnpm-workspace.yaml"), other).unwrap();
+        fs::write(root.join("js/packages/app/package.json"), CATALOG_MEMBER).unwrap();
 
         let workspace = workspace_with(
             [
@@ -1319,7 +1367,7 @@ mod tests {
         );
 
         let dir = Dir::open_ambient_dir(&root, cap_std::ambient_authority()).unwrap();
-        apply_inherited_pins(
+        apply_manager_writes(
             &dir,
             &workspace,
             &BTreeMap::from([(npm("core"), v("0.2.0"))]),
@@ -1356,7 +1404,7 @@ mod tests {
         );
 
         let dir = Dir::open_ambient_dir(&root, cap_std::ambient_authority()).unwrap();
-        let err = apply_inherited_pins(
+        let err = apply_manager_writes(
             &dir,
             &workspace,
             &BTreeMap::from([(npm("core"), v("0.2.0"))]),
@@ -1403,7 +1451,7 @@ mod tests {
         );
 
         let dir = Dir::open_ambient_dir(&root, cap_std::ambient_authority()).unwrap();
-        apply_inherited_pins(
+        apply_manager_writes(
             &dir,
             &workspace,
             &BTreeMap::from([(cargo("core"), v("0.2.0"))]),
@@ -1436,7 +1484,7 @@ mod tests {
         );
 
         let dir = Dir::open_ambient_dir(&root, cap_std::ambient_authority()).unwrap();
-        let err = apply_inherited_pins(
+        let err = apply_manager_writes(
             &dir,
             &workspace,
             &BTreeMap::from([(cargo("core"), v("0.2.0"))]),
@@ -1470,7 +1518,7 @@ mod tests {
         );
 
         let dir = Dir::open_ambient_dir(&root, cap_std::ambient_authority()).unwrap();
-        let err = apply_inherited_pins(
+        let err = apply_manager_writes(
             &dir,
             &workspace,
             &BTreeMap::from([(npm("core"), v("0.2.0"))]),
@@ -1501,7 +1549,7 @@ mod tests {
         );
 
         let dir = Dir::open_ambient_dir(&root, cap_std::ambient_authority()).unwrap();
-        let err = apply_inherited_pins(
+        let err = apply_manager_writes(
             &dir,
             &workspace,
             &BTreeMap::from([(npm("core"), v("0.2.0"))]),
@@ -1530,7 +1578,7 @@ mod tests {
         );
 
         let dir = Dir::open_ambient_dir(&root, cap_std::ambient_authority()).unwrap();
-        let err = apply_inherited_pins(
+        let err = apply_manager_writes(
             &dir,
             &workspace,
             &BTreeMap::from([(npm("core"), v("0.2.0"))]),
@@ -1562,7 +1610,7 @@ mod tests {
         );
 
         let dir = Dir::open_ambient_dir(&root, cap_std::ambient_authority()).unwrap();
-        let err = apply_inherited_pins(
+        let err = apply_manager_writes(
             &dir,
             &workspace,
             &BTreeMap::from([(cargo("core"), v("0.2.0"))]),
