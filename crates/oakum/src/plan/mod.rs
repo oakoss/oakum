@@ -48,6 +48,6 @@ pub use update_level::{
 };
 pub use workspace::{
     BuildResolution, CargoKind, Declaration, DeclaredRange, Dependency, DependencyKind, Ecosystem,
-    ExternalDependency, NpmKind, Package, PackageId, PathCrate, RangeProtocol,
+    ExternalDependency, NpmKind, Package, PackageId, PackageManager, PathCrate, RangeProtocol,
     ResolvesDependenciesAt, Tracking, UnlinkedDependency, Workspace, WorkspaceError,
 };

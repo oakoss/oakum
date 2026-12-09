@@ -18,8 +18,8 @@ use crate::manifest::{
 };
 use crate::plan::{
     Bounds, BuildResolution, CargoKind, Declaration, DeclaredRange, Dependency, DependencyKind,
-    Ecosystem, ExternalDependency, Package, PackageId, PathCrate, ResolvesDependenciesAt,
-    Workspace,
+    Ecosystem, ExternalDependency, Package, PackageId, PackageManager, PathCrate,
+    ResolvesDependenciesAt, Workspace,
 };
 
 /// Discover the Cargo workspace visible from `manifest_dir`.
@@ -110,8 +110,8 @@ fn linked_root_files(workspace_root: &Path, repository_root: &Path) -> Option<(S
             None => Some((false, repo_relative(&path, repository_root).ok()?)),
         }
     };
-    let (manifest_linked, manifest) = resolve("Cargo.toml")?;
-    let (lock_linked, lock) = resolve("Cargo.lock")?;
+    let (manifest_linked, manifest) = resolve(PackageManager::Cargo.manifest_name())?;
+    let (lock_linked, lock) = resolve(PackageManager::Cargo.lock_name())?;
     (manifest_linked || lock_linked).then_some((manifest, lock))
 }
 

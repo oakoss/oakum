@@ -18,9 +18,11 @@ use core::fmt;
 use semver::{Version, VersionReq};
 
 mod error;
+mod manager;
 mod range;
 
 pub use error::WorkspaceError;
+pub use manager::PackageManager;
 pub use range::{DeclaredRange, RangeProtocol, Tracking};
 
 /// The registry namespace within which a package name is unique.
@@ -545,6 +547,16 @@ impl Package {
     #[must_use]
     pub const fn id(&self) -> &PackageId {
         &self.id
+    }
+
+    /// Discovery reads every `package.json` through pnpm, so an npm package
+    /// is pnpm's.
+    #[must_use]
+    pub const fn manager(&self) -> PackageManager {
+        match self.id.ecosystem {
+            Ecosystem::Cargo => PackageManager::Cargo,
+            Ecosystem::Npm => PackageManager::Pnpm,
+        }
     }
 
     /// Working-tree manifest version, not the tagged version (ADR-0014).

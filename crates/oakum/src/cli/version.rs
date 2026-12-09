@@ -16,8 +16,8 @@ use oakum::manifest::{
     set_toml_string, CargoLockBump, PnpmCatalogChange, PnpmCatalogRef, PnpmImporterChange,
 };
 use oakum::plan::{
-    AggregatedBump, BumpFile, ChangeSource, DeclaredRange, Ecosystem, Package, PackageId, Plan,
-    Workspace,
+    AggregatedBump, BumpFile, ChangeSource, DeclaredRange, Ecosystem, Package, PackageId,
+    PackageManager, Plan, Workspace,
 };
 use oakum::state::{Blocked, BlockedReason, CoverageOutcome, ReleaseState, RenderTarget};
 use semver::Version;
@@ -42,8 +42,8 @@ use super::write_set::{
 };
 use super::CliError;
 
-const CARGO_LOCK: &str = "Cargo.lock";
-pub(super) const PNPM_LOCK: &str = "pnpm-lock.yaml";
+const CARGO_LOCK: &str = PackageManager::Cargo.lock_name();
+pub(super) const PNPM_LOCK: &str = PackageManager::Pnpm.lock_name();
 pub(super) const CHANGESET_DIR: &str = ".changeset";
 
 pub(super) struct VersionWritePlan {

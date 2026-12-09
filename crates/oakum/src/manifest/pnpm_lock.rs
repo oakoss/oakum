@@ -24,6 +24,7 @@ use serde::Deserialize;
 use super::catalog_file::{from_pnpm_yaml, CatalogFile};
 use super::json::{json_string, JsonEditError};
 use super::yaml_scalar::{apply_edits, find_yaml_scalar};
+use crate::plan::PackageManager;
 
 mod drift;
 mod installed;
@@ -369,7 +370,7 @@ pub fn retarget_pnpm_lock(
         Ok(read) => read,
         Err(detail) => {
             return unchanged(vec![PnpmLockLeft {
-                entry: String::from("pnpm-lock.yaml"),
+                entry: String::from(PackageManager::Pnpm.lock_name()),
                 reason: PnpmLockLeftReason::UnknownFormat { detail },
             }])
         }
