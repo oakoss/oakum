@@ -22,7 +22,9 @@ mod manager;
 mod range;
 
 pub use error::WorkspaceError;
-pub use manager::{CargoRoot, LockFile, PackageManager, PnpmRoot};
+pub use manager::{
+    CargoRoot, LockFile, PackageManager, PnpmRoot, Reading, WorkspaceFile, WorkspaceFileKind,
+};
 pub use range::{DeclaredRange, RangeProtocol, Tracking};
 
 /// The registry namespace within which a package name is unique.
@@ -753,6 +755,44 @@ impl Workspace {
                 in_dir(&root.dir, PackageManager::Cargo.lock_name()),
             )
         }))
+    }
+
+    /// Every file a manager keeps for the whole workspace, Cargo's before
+    /// pnpm's, each manifest before its lock. Empty when no manager found a
+    /// root.
+    #[must_use]
+    pub fn workspace_files(&self, reading: Reading) -> Vec<WorkspaceFile> {
+        let file = |manager, kind, path| WorkspaceFile {
+            manager,
+            kind,
+            path,
+        };
+        let mut files = Vec::new();
+        if let Some(root) = &self.cargo {
+            let manager = PackageManager::Cargo;
+            let manifest = match (reading, &root.linked) {
+                (Reading::Followed, Some((manifest, _))) => manifest.clone(),
+                _ => in_dir(&root.dir, manager.manifest_name()),
+            };
+            files.push(file(manager, WorkspaceFileKind::Manifest, manifest));
+        }
+        for manager in PackageManager::ALL {
+            if let Some(lock) = self.lock(manager) {
+                let path = match reading {
+                    Reading::InPlace => lock.path(),
+                    Reading::Followed => lock.read_path(),
+                };
+                files.push(file(manager, WorkspaceFileKind::Lock, path));
+            }
+        }
+        if let Some(path) = &self.pnpm.catalog_file {
+            files.push(file(
+                PackageManager::Pnpm,
+                WorkspaceFileKind::Catalog,
+                path.clone(),
+            ));
+        }
+        files
     }
 
     /// `manager`'s lockfile, when discovery found where it keeps one.

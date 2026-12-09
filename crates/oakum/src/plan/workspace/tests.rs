@@ -129,6 +129,47 @@ fn a_lockfile_is_written_in_place_and_read_through_its_link() {
 }
 
 #[test]
+fn workspace_files_name_where_they_sit_or_where_their_links_lead() {
+    let workspace = Workspace::new([package(cargo("core"), vec![])])
+        .expect("workspace")
+        .with_cargo_root(
+            CargoRoot::new("rust")
+                .with_linked("shared/Cargo.toml".into(), "shared/Cargo.lock".into()),
+        )
+        .with_pnpm_lock_dir("js")
+        .with_catalog_file("js/pnpm-workspace.yaml");
+    let paths = |reading| -> Vec<(PackageManager, WorkspaceFileKind, String)> {
+        workspace
+            .workspace_files(reading)
+            .into_iter()
+            .map(|file| (file.manager, file.kind, file.path))
+            .collect()
+    };
+    let row = |manager, kind, path: &str| (manager, kind, String::from(path));
+    let (cargo_, pnpm) = (PackageManager::Cargo, PackageManager::Pnpm);
+    assert_eq!(
+        paths(Reading::InPlace),
+        vec![
+            row(cargo_, WorkspaceFileKind::Manifest, "rust/Cargo.toml"),
+            row(cargo_, WorkspaceFileKind::Lock, "rust/Cargo.lock"),
+            row(pnpm, WorkspaceFileKind::Lock, "js/pnpm-lock.yaml"),
+            row(pnpm, WorkspaceFileKind::Catalog, "js/pnpm-workspace.yaml"),
+        ]
+    );
+    assert_eq!(
+        paths(Reading::Followed),
+        vec![
+            row(cargo_, WorkspaceFileKind::Manifest, "shared/Cargo.toml"),
+            row(cargo_, WorkspaceFileKind::Lock, "shared/Cargo.lock"),
+            row(pnpm, WorkspaceFileKind::Lock, "js/pnpm-lock.yaml"),
+            row(pnpm, WorkspaceFileKind::Catalog, "js/pnpm-workspace.yaml"),
+        ]
+    );
+    let bare = Workspace::new([package(cargo("core"), vec![])]).expect("workspace");
+    assert_eq!(bare.workspace_files(Reading::InPlace), vec![]);
+}
+
+#[test]
 fn a_duplicate_package_is_refused() {
     let error = Workspace::new([
         package(cargo("core"), vec![]),

@@ -101,6 +101,31 @@ impl PackageManager {
     }
 }
 
+/// Which of two paths a root file reached through a link answers to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reading {
+    /// Where it sits, which `version` writes.
+    InPlace,
+    /// Where a link at the root leads, which a comparison reads.
+    Followed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorkspaceFileKind {
+    /// The manifest a workspace's shared version and pins live in.
+    Manifest,
+    Lock,
+    Catalog,
+}
+
+/// A file a manager keeps for its whole workspace, repository-relative.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkspaceFile {
+    pub manager: PackageManager,
+    pub kind: WorkspaceFileKind,
+    pub path: String,
+}
+
 /// A manager's lockfile, at the root [`super::Workspace::lock`] found.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LockFile<'a> {

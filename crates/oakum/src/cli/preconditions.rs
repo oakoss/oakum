@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use clap::Args;
 
 use oakum::plan::aggregate::BumpFile;
-use oakum::plan::{Package, PackageId, Workspace};
+use oakum::plan::{Package, PackageId, Reading, Workspace};
 use oakum::state::{BlockedReason, ChangedPackage, HandSet, RetiredPackage};
 use oakum::tags::{Behind, Drift, Untagged};
 use semver::Version;
@@ -931,19 +931,12 @@ fn evaluate_staging(repo: &Repository, loaded: &Loaded) -> LookReport {
 /// extra-files.
 const PACKAGE_WRITES: [&str; 3] = ["Cargo.toml", "package.json", "CHANGELOG.md"];
 
-/// Files `version` writes for the workspace as a whole: the cargo workspace
-/// manifest and lock, the pnpm lock, and the catalog.
 fn workspace_writes(workspace: &Workspace) -> Vec<PathBuf> {
-    let mut written = Vec::new();
-    written.extend(workspace.cargo_root_manifest().map(PathBuf::from));
-    if let Some(root) = workspace.cargo_workspace_root() {
-        written.push(Path::new(root).join("Cargo.lock"));
-    }
-    if let Some(dir) = workspace.pnpm_lock_dir() {
-        written.push(Path::new(dir).join("pnpm-lock.yaml"));
-    }
-    written.extend(workspace.catalog_file().map(PathBuf::from));
-    written
+    workspace
+        .workspace_files(Reading::InPlace)
+        .into_iter()
+        .map(|file| PathBuf::from(file.path))
+        .collect()
 }
 
 fn staging_refusal(repo: &Repository, loaded: &Loaded) -> Result<LookReport, CliError> {
