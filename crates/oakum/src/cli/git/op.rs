@@ -639,6 +639,7 @@ impl<'a> Op<'a> {
                     String::from("-z"),
                     String::from("--name-only"),
                     String::from("--no-renames"),
+                    String::from("--end-of-options"),
                     format!("{from}...HEAD"),
                 ],
                 spec: Spec::LOOK,
@@ -776,7 +777,7 @@ impl<'a> Op<'a> {
                 input: None,
             },
             Self::MergeBase { tip } => OpShape {
-                argv: owned(&["merge-base", tip, "HEAD"]),
+                argv: owned(&["merge-base", "--end-of-options", tip, "HEAD"]),
                 spec: Spec::ANSWERING_ACT,
                 name: "merge-base",
                 contact: None,
@@ -789,9 +790,10 @@ impl<'a> Op<'a> {
                     argv: vec![
                         String::from("log"),
                         String::from("--no-show-signature"),
-                        range.clone(),
                         String::from("--reverse"),
                         String::from(super::log::COMMITS_FORMAT),
+                        String::from("--end-of-options"),
+                        range.clone(),
                     ],
                     spec: Spec::LOSSY_ACT,
                     name: "log",
@@ -864,6 +866,7 @@ impl<'a> Op<'a> {
                     String::from("--no-renames"),
                     String::from("--diff-merges=first-parent"),
                     String::from("-z"),
+                    String::from("--end-of-options"),
                     format!("{from}..HEAD"),
                 ],
                 spec: Spec::LOOK,
@@ -876,6 +879,7 @@ impl<'a> Op<'a> {
                 argv: vec![
                     String::from("rev-list"),
                     String::from("--count"),
+                    String::from("--end-of-options"),
                     format!("{from}..HEAD"),
                 ],
                 spec: Spec::ANSWERING_LOOK,
@@ -1889,6 +1893,28 @@ mod tests {
         let unopened = "warning: could not open directory 'beta/': Permission denied";
         assert!(Whole::Refs.skipped(broken) && !Whole::Refs.skipped(unopened));
         assert!(Whole::Tree.skipped(unopened) && !Whole::Tree.skipped(broken));
+    }
+
+    /// A `--from` reaches these as a revision; one shaped like an option must
+    /// not be read as one, so nothing that could be an option follows it.
+    #[test]
+    fn a_typed_revision_follows_end_of_options() {
+        let from = "--output=OUT";
+        for op in [
+            Op::ChangedPaths { from },
+            Op::MergeBase { tip: from },
+            Op::Commits { from: Some(from) },
+            Op::RangeChanges { from },
+            Op::RangeCount { from },
+        ] {
+            let argv = op.shape().argv;
+            let at = argv
+                .iter()
+                .position(|arg| arg.starts_with(from))
+                .unwrap_or_else(|| panic!("{argv:?}"));
+            assert_eq!(argv[at - 1], "--end-of-options", "{argv:?}");
+            assert!(argv[at + 1..].iter().all(|arg| arg == "HEAD"), "{argv:?}");
+        }
     }
 
     /// A failure has to say which remote or ref it was about; the subcommand

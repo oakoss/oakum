@@ -918,6 +918,27 @@ fn version_says_so_when_it_changed_nothing() {
     assert!(!stdout.contains("wrote "), "{stdout}");
 }
 
+/// A `--from` shaped like one of git's options is refused, by `version` or by
+/// git, rather than acted on: no file is written.
+#[test]
+fn a_from_shaped_like_a_git_option_writes_no_file() {
+    let root = temp_repo("from-option");
+    write_config(&root, "change-files = false\nconventional-commits = true\n");
+    cargo_package(&root, "demo", "0.1.0");
+    support::fixture::commit(&root, "chore: demo");
+    fs::write(root.join("src/lib.rs"), "pub fn fix() {}\n").expect("edit");
+    support::fixture::commit(&root, "fix: demo");
+
+    let output = oakum(&root)
+        .arg("version")
+        .arg("--from=--output=OUT")
+        .output()
+        .expect("run");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!root.join("OUT..HEAD").exists(), "{stderr}");
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+}
+
 /// `version` refuses an `include` naming a package the workspace does not
 /// have, and refuses it *before* planning: nothing is written and the bump
 /// file survives. `version_refuses_unknown_include_name` already pins that
