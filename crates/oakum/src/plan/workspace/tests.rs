@@ -169,6 +169,37 @@ fn workspace_files_name_where_they_sit_or_where_their_links_lead() {
     assert_eq!(bare.workspace_files(Reading::InPlace), vec![]);
 }
 
+/// A Cargo member inherits from the root manifest only when it is another
+/// file; without a root nothing is guessed, so the member reads its own text.
+#[test]
+fn a_version_is_read_from_the_member_and_cargos_root() {
+    let core = package(cargo("core"), vec![]).with_manifest_dir("crates/core");
+    let app = package(npm("app"), vec![]).with_manifest_dir("app");
+    let root = package(cargo("root"), vec![]);
+    let bare = Workspace::new([core.clone(), app.clone(), root.clone()]).expect("workspace");
+    let paths = |workspace: &Workspace, package: &Package| {
+        let VersionPaths { manifest, root } = workspace.version_paths(package);
+        (manifest, root)
+    };
+    assert_eq!(
+        paths(&bare, &core),
+        (String::from("crates/core/Cargo.toml"), None)
+    );
+    let rooted = bare.with_cargo_root(CargoRoot::new(""));
+    assert_eq!(
+        paths(&rooted, &core),
+        (
+            String::from("crates/core/Cargo.toml"),
+            Some(String::from("Cargo.toml"))
+        )
+    );
+    assert_eq!(paths(&rooted, &root), (String::from("Cargo.toml"), None));
+    assert_eq!(
+        paths(&rooted, &app),
+        (String::from("app/package.json"), None)
+    );
+}
+
 #[test]
 fn a_duplicate_package_is_refused() {
     let error = Workspace::new([

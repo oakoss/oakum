@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use oakum::changeset::{is_bump_file_name, load_bump_files};
 use oakum::commits::path_crate_changes;
-use oakum::plan::{BumpFile, Ecosystem, Package, PackageId, Workspace};
+use oakum::plan::{BumpFile, Ecosystem, Package, PackageId, VersionPaths, Workspace};
 use oakum::state::{BumpName, ChangedPackage, CoverSource, Coverage, ReleasingCommit};
 use oakum::tags::Declared;
 
@@ -733,13 +733,7 @@ fn released_in(
         .packages()
         .filter(|package| package.manifest_dir() == dir)
     {
-        let manifest = package.manifest_path();
-        let root = match package.id().ecosystem {
-            Ecosystem::Cargo => workspace
-                .cargo_root_manifest()
-                .filter(|root| *root != manifest),
-            Ecosystem::Npm => None,
-        };
+        let VersionPaths { manifest, root } = workspace.version_paths(package);
         let declared = |at: &Commit| -> Result<Declared, CliError> {
             let text = match read(at, &manifest)? {
                 Ok(Some(text)) => text,

@@ -50,5 +50,5 @@ pub use workspace::{
     BuildResolution, CargoKind, CargoRoot, Declaration, DeclaredRange, Dependency, DependencyKind,
     Ecosystem, ExternalDependency, NpmKind, Package, PackageId, PackageManager, PathCrate,
     PnpmRoot, RangeProtocol, Reading, ResolvesDependenciesAt, Tracking, UnlinkedDependency,
-    Workspace, WorkspaceError, WorkspaceFile, WorkspaceFileKind,
+    VersionPaths, Workspace, WorkspaceError, WorkspaceFile, WorkspaceFileKind,
 };

@@ -27,16 +27,7 @@ pub(super) fn version_commit_for(
             item.id()
         )));
     };
-    let manifest = package.manifest_path();
-    let root = match package.id().ecosystem {
-        oakum::plan::Ecosystem::Cargo => Some(
-            workspace
-                .cargo_root_manifest()
-                .unwrap_or_else(|| String::from("Cargo.toml")),
-        ),
-        oakum::plan::Ecosystem::Npm => None,
-    };
-    let root = root.filter(|root| *root != manifest);
+    let oakum::plan::VersionPaths { manifest, root } = workspace.version_paths(package);
     let mut paths = vec![manifest.as_str()];
     paths.extend(root.as_deref());
     let writers = git.first_parent_writers(&paths)?;

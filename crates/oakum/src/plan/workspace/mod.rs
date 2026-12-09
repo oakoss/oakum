@@ -23,7 +23,8 @@ mod range;
 
 pub use error::WorkspaceError;
 pub use manager::{
-    CargoRoot, LockFile, PackageManager, PnpmRoot, Reading, WorkspaceFile, WorkspaceFileKind,
+    CargoRoot, LockFile, PackageManager, PnpmRoot, Reading, VersionPaths, WorkspaceFile,
+    WorkspaceFileKind,
 };
 pub use range::{DeclaredRange, RangeProtocol, Tracking};
 
@@ -793,6 +794,22 @@ impl Workspace {
             ));
         }
         files
+    }
+
+    /// Without a Cargo root, an inheriting member reads its own text as the
+    /// root, so its version reads as unset rather than from a guessed path.
+    #[must_use]
+    pub fn version_paths(&self, package: &Package) -> VersionPaths {
+        let manifest = package.manifest_path();
+        let root = match package.manager() {
+            PackageManager::Cargo => self
+                .cargo
+                .as_ref()
+                .map(|root| in_dir(&root.dir, PackageManager::Cargo.manifest_name()))
+                .filter(|root| *root != manifest),
+            PackageManager::Pnpm => None,
+        };
+        VersionPaths { manifest, root }
     }
 
     /// `manager`'s lockfile, when discovery found where it keeps one.

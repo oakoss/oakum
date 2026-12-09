@@ -126,6 +126,14 @@ pub struct WorkspaceFile {
     pub path: String,
 }
 
+/// The files a package's version is read from, repository-relative.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VersionPaths {
+    pub manifest: String,
+    /// Cargo's workspace root, when it is not `manifest` itself.
+    pub root: Option<String>,
+}
+
 /// A manager's lockfile, at the root [`super::Workspace::lock`] found.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LockFile<'a> {
