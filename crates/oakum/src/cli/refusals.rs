@@ -19,13 +19,14 @@ pub(super) enum PlanningFailure {
     Stopped(Stop),
 }
 
-/// What ended planning, and the refusals found before it.
+/// What ended planning, and the refusals found and lifted before it.
 #[derive(Debug)]
 pub(super) struct Stop {
     pub(super) err: Box<dyn std::error::Error>,
     /// The step's kind, when a step stopped rather than its setup.
     pub(super) reason: Option<BlockedReason>,
     pub(super) kept: Vec<Refusal>,
+    pub(super) lifted: Vec<String>,
 }
 
 impl From<Box<dyn std::error::Error>> for PlanningFailure {
@@ -34,6 +35,7 @@ impl From<Box<dyn std::error::Error>> for PlanningFailure {
             err,
             reason: None,
             kept: Vec::new(),
+            lifted: Vec::new(),
         })
     }
 }
@@ -81,10 +83,11 @@ impl Refusals {
         Ok(self.lifted)
     }
 
-    /// A stop, carrying the refusals found before it.
+    /// A stop, carrying the refusals found and lifted before it.
     pub(super) fn stopped(self, stop: Stop) -> PlanningFailure {
         PlanningFailure::Stopped(Stop {
             kept: self.kept,
+            lifted: self.lifted,
             ..stop
         })
     }
@@ -110,6 +113,7 @@ impl Refusals {
                         err,
                         reason: Some(about.0),
                         kept: Vec::new(),
+                        lifted: Vec::new(),
                     }));
                 }
                 let said = err.to_string();
@@ -188,7 +192,7 @@ mod tests {
     }
 
     #[test]
-    fn a_stop_carries_the_refusals_kept_before_it() {
+    fn a_stop_carries_the_refusals_kept_and_lifted_before_it() {
         let mut refusals = Refusals::default();
         refusals
             .keep(
@@ -196,10 +200,12 @@ mod tests {
                 Err::<(), _>("bad key".into()),
             )
             .expect("kept");
+        refusals.lift(String::from("lifted"));
         let stopped = refusals.stopped(Stop {
             err: "lost".into(),
             reason: Some(BlockedReason::Lockfile),
             kept: Vec::new(),
+            lifted: Vec::new(),
         });
         let PlanningFailure::Stopped(stop) = stopped else {
             panic!("not a stop: {stopped:?}");
@@ -207,6 +213,7 @@ mod tests {
         assert_eq!(stop.err.to_string(), "lost");
         let kept: Vec<String> = stop.kept.iter().map(|kept| kept.err.to_string()).collect();
         assert_eq!(kept, vec!["bad key"]);
+        assert_eq!(stop.lifted, vec!["lifted"]);
     }
 
     #[test]
