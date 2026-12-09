@@ -7,7 +7,7 @@ use oakum::state::BlockedReason;
 
 use super::CliError;
 
-/// Why planning produced no writes. Only [`Refusals::collect`] builds one.
+/// Why planning produced no writes, as [`Refusals::collect`] returns it.
 #[derive(Debug)]
 pub(super) enum PlanningFailure {
     /// Content `version` refuses, every one the steps found, in step order.
@@ -15,8 +15,7 @@ pub(super) enum PlanningFailure {
         refusals: Vec<Refusal>,
         lifted: Vec<String>,
     },
-    /// A read that failed or a look that could not happen, which ends
-    /// planning, with the refusals found and lifted before it.
+    /// What ended planning, with the refusals found and lifted before it.
     Stopped {
         stop: Stop,
         kept: Vec<Refusal>,
@@ -28,7 +27,7 @@ pub(super) enum PlanningFailure {
 #[derive(Debug)]
 pub(super) struct Stop {
     pub(super) err: Box<dyn std::error::Error>,
-    /// The step's kind, when a step stopped rather than its setup.
+    /// The step's kind, when the stop came through [`Refusals::keep`].
     pub(super) reason: Option<BlockedReason>,
 }
 
@@ -60,8 +59,8 @@ pub(super) struct Refusals {
 }
 
 impl Refusals {
-    /// Runs `plan`, collecting every refusal its steps find rather than
-    /// ending at the first. Returns its value and the lifted refusals.
+    /// Runs `plan`, returning its value and the lifted refusals unless a step
+    /// kept a refusal or planning stopped.
     pub(super) fn collect<T>(
         plan: impl FnOnce(&mut Self) -> Result<T, Stop>,
     ) -> Result<(T, Vec<String>), PlanningFailure> {
@@ -146,6 +145,7 @@ pub(super) fn in_context(
 mod tests {
     use std::io;
 
+    use oakum::plan::{Ecosystem, PackageId};
     use oakum::state::BlockedReason;
 
     use super::{in_context, PlanningFailure, Refusals, Stop};
@@ -234,5 +234,20 @@ mod tests {
         };
         assert_eq!(refusals.len(), 1);
         assert_eq!(lifted, vec!["lifted"]);
+    }
+
+    #[test]
+    fn a_refusal_said_twice_is_kept_once() {
+        let collected = Refusals::collect(|refusals| {
+            for package in [None, Some(&PackageId::new(Ecosystem::Cargo, "demo"))] {
+                refusals.keep((BlockedReason::Manifest, package), refused("bad key"))?;
+            }
+            Ok(())
+        });
+        let Err(PlanningFailure::Refused { refusals, .. }) = collected else {
+            panic!("not refused: {collected:?}");
+        };
+        assert_eq!(refusals.len(), 1);
+        assert_eq!(refusals[0].package, None);
     }
 }
