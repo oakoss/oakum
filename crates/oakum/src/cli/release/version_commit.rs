@@ -32,14 +32,8 @@ pub(super) fn version_commit_for(
     paths.extend(root.as_deref());
     let writers = git.first_parent_writers(&paths)?;
     let declared = writers.into_iter().map(|commit| {
-        declared_version_at(
-            git,
-            &commit,
-            package.id().ecosystem,
-            &manifest,
-            root.as_deref(),
-        )
-        .map(|version| (commit, version))
+        declared_version_at(git, &commit, package.manager(), &manifest, root.as_deref())
+            .map(|version| (commit, version))
     });
     let owner = changelog::Owner::of(workspace, config, package);
     match oakum::tags::version_commit(declared, item.version())? {
@@ -119,7 +113,7 @@ fn changelog_section_at(
 fn declared_version_at(
     git: &Git,
     commit: &Commit,
-    ecosystem: oakum::plan::Ecosystem,
+    manager: oakum::plan::PackageManager,
     manifest: &str,
     root: Option<&str>,
 ) -> Result<Declared, CliError> {
@@ -132,7 +126,7 @@ fn declared_version_at(
     let Some(text) = read(manifest)? else {
         return Ok(Declared::Absent);
     };
-    oakum::tags::declared(ecosystem, &text, || match root {
+    oakum::tags::declared(manager, &text, || match root {
         Some(root) => read(root),
         None => Ok(Some(text.clone())),
     })

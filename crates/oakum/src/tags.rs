@@ -18,7 +18,7 @@ use core::fmt;
 use semver::{BuildMetadata, Version};
 
 use crate::changeset::{resolve_package_name, UnknownReason};
-use crate::plan::{Ecosystem, Package, PackageId, Workspace};
+use crate::plan::{Package, PackageId, PackageManager, Workspace};
 
 /// Tags that look like versions but could not be attributed to exactly one
 /// package at exactly one version. Unverified: name them, do not pick a
@@ -387,7 +387,7 @@ pub enum Declared {
 ///
 /// What `root` returns.
 pub fn declared<E>(
-    ecosystem: Ecosystem,
+    manager: PackageManager,
     text: &str,
     root: impl FnOnce() -> Result<Option<String>, E>,
 ) -> Result<Declared, E> {
@@ -397,13 +397,13 @@ pub fn declared<E>(
     // An inheriting member whose workspace names no version is not a manifest
     // cargo accepts, so it is unreadable rather than absent.
     let inherited = |text: &str| cargo_workspace_version(text).ok().flatten();
-    let version = match ecosystem {
-        Ecosystem::Npm => match package_json_version(text) {
+    let version = match manager {
+        PackageManager::Pnpm => match package_json_version(text) {
             Ok(Some(version)) => Some(version),
             Ok(None) => return Ok(Declared::Absent),
             Err(_) => None,
         },
-        Ecosystem::Cargo => match cargo_declared_version(text) {
+        PackageManager::Cargo => match cargo_declared_version(text) {
             Ok(DeclaredVersion::Literal(version)) => Some(version),
             Ok(DeclaredVersion::Workspace) => root()?.as_deref().and_then(inherited),
             Ok(DeclaredVersion::Absent) => return Ok(Declared::Absent),
@@ -881,7 +881,7 @@ fn version_suffix(rest: &str) -> Option<Version> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::plan::{Ecosystem, Package, ResolvesDependenciesAt};
+    use crate::plan::{Ecosystem, Package, PackageManager, ResolvesDependenciesAt};
     use alloc::string::ToString;
 
     fn cargo_workspace(names: &[&str]) -> Workspace {
@@ -985,7 +985,7 @@ mod tests {
     }
 
     fn cargo(text: &str, root: Option<&str>) -> Declared {
-        declared(Ecosystem::Cargo, text, || {
+        declared(PackageManager::Cargo, text, || {
             Ok::<_, ()>(root.map(String::from))
         })
         .expect("root")
@@ -1023,7 +1023,7 @@ mod tests {
     #[test]
     fn a_package_json_without_a_version_is_absent_not_unreadable() {
         let npm = |text: &str| {
-            declared(Ecosystem::Npm, text, || -> Result<_, ()> {
+            declared(PackageManager::Pnpm, text, || -> Result<_, ()> {
                 panic!("npm has no root")
             })
             .expect("npm")
@@ -1037,14 +1037,18 @@ mod tests {
     #[test]
     fn the_root_is_read_only_for_an_inheriting_member() {
         let mut asked = false;
-        let _ = declared(Ecosystem::Cargo, "[package]\nversion = \"0.4.1\"\n", || {
-            asked = true;
-            Ok::<_, ()>(None)
-        });
+        let _ = declared(
+            PackageManager::Cargo,
+            "[package]\nversion = \"0.4.1\"\n",
+            || {
+                asked = true;
+                Ok::<_, ()>(None)
+            },
+        );
         assert!(!asked);
         assert_eq!(
             declared(
-                Ecosystem::Cargo,
+                PackageManager::Cargo,
                 "[package]\nversion.workspace = true\n",
                 || { Err::<Option<String>, _>("unread") }
             ),

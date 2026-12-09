@@ -14,6 +14,7 @@ mod pnpm_lock;
 mod pnpm_root;
 mod rewrite;
 mod toml;
+mod version_edit;
 mod workspace_root;
 mod yaml_scalar;
 
@@ -53,6 +54,7 @@ pub use rewrite::{
 };
 pub(crate) use toml::{cargo_declared_version, cargo_workspace_version, DeclaredVersion};
 pub use toml::{cargo_package_version_inherits_workspace, set_toml_string, TomlEditError};
+pub use version_edit::VersionEditError;
 pub use workspace_root::{
     cargo_locked_versions, root_changes, RootChanges, RootFile, RootFileError, RootFiles,
     RootReason,

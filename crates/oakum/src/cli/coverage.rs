@@ -742,7 +742,7 @@ fn released_in(
             };
             // A root that cannot be read leaves an inheriting member's
             // version unreadable.
-            oakum::tags::declared(package.id().ecosystem, &text, || match &root {
+            oakum::tags::declared(package.manager(), &text, || match &root {
                 Some(root) => read(at, root).map(|side| side.unwrap_or(Some(String::new()))),
                 None => Ok(Some(text.clone())),
             })
