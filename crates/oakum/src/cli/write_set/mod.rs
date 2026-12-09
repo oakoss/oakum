@@ -94,6 +94,10 @@ impl WriteSet {
         }
     }
 
+    pub(super) fn planned(&self, path: &Path) -> Option<&PlannedWrite> {
+        self.entries.get(path)
+    }
+
     pub(super) fn source_text(
         &self,
         dir: &Dir,

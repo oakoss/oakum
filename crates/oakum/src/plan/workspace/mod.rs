@@ -757,12 +757,11 @@ impl Workspace {
         };
         let mut files = Vec::new();
         if let Some(root) = &self.cargo {
-            let manager = PackageManager::Cargo;
-            let manifest = match (reading, &root.linked) {
-                (Reading::Followed, Some((manifest, _))) => manifest.clone(),
-                _ => in_dir(&root.dir, manager.manifest_name()),
-            };
-            files.push(file(manager, WorkspaceFileKind::Manifest, manifest));
+            files.push(file(
+                PackageManager::Cargo,
+                WorkspaceFileKind::Manifest,
+                root.manifest(reading),
+            ));
         }
         for manager in PackageManager::ALL {
             if let Some(lock) = self.lock(manager) {
@@ -792,7 +791,7 @@ impl Workspace {
             PackageManager::Cargo => self
                 .cargo
                 .as_ref()
-                .map(|root| in_dir(&root.dir, PackageManager::Cargo.manifest_name()))
+                .map(|root| root.manifest(Reading::InPlace))
                 .filter(|root| *root != manifest),
             PackageManager::Pnpm => None,
         };
@@ -864,7 +863,7 @@ impl Workspace {
     pub fn cargo_root_manifest(&self) -> Option<String> {
         self.cargo
             .as_ref()
-            .map(|root| in_dir(&root.dir, PackageManager::Cargo.manifest_name()))
+            .map(|root| root.manifest(Reading::InPlace))
     }
 
     #[must_use]
