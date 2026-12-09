@@ -864,7 +864,7 @@ mod pins {
 
     fn write_mixed(root: &std::path::Path) {
         fs::create_dir_all(root.join("rust/crates/app")).unwrap();
-        fs::create_dir_all(root.join("js/packages/app")).unwrap();
+        fs::create_dir_all(root.join("web/packages/app")).unwrap();
         fs::write(
             root.join("rust/Cargo.toml"),
             "[workspace]\nmembers = [\"crates/app\"]\n[workspace.dependencies]\ncore = \"^0.1.0\"\n",
@@ -876,12 +876,12 @@ mod pins {
         )
         .unwrap();
         fs::write(
-            root.join("js/pnpm-workspace.yaml"),
+            root.join("web/pnpm-workspace.yaml"),
             "catalog:\n  core: '^0.1.0'\n",
         )
         .unwrap();
         fs::write(
-            root.join("js/packages/app/package.json"),
+            root.join("web/packages/app/package.json"),
             "{\n  \"name\": \"app\",\n  \"dependencies\": {\n    \"core\": \"catalog:\"\n  }\n}\n",
         )
         .unwrap();
@@ -892,11 +892,11 @@ mod pins {
             [
                 pkg(cargo("core"), "rust/crates/core", vec![]),
                 pkg(cargo("app"), "rust/crates/app", vec![cargo_core_dep()]),
-                pkg(npm("core"), "js/packages/core", vec![]),
-                pkg(npm("app"), "js/packages/app", vec![npm_catalog_dep()]),
+                pkg(npm("core"), "web/packages/core", vec![]),
+                pkg(npm("app"), "web/packages/app", vec![npm_catalog_dep()]),
             ],
             Some("rust"),
-            Some("js/pnpm-workspace.yaml"),
+            Some("web/pnpm-workspace.yaml"),
         )
     }
 
@@ -918,7 +918,7 @@ mod pins {
             "[workspace]\nmembers = [\"crates/app\"]\n[workspace.dependencies]\ncore = \"^0.2.0\"\n"
         );
         assert_eq!(
-            fs::read_to_string(root.join("js/pnpm-workspace.yaml")).unwrap(),
+            fs::read_to_string(root.join("web/pnpm-workspace.yaml")).unwrap(),
             "catalog:\n  core: '^0.2.0'\n"
         );
     }
@@ -932,20 +932,20 @@ mod pins {
         write_mixed(&root);
         let workspace = mixed_graph();
         let dir = Dir::open_ambient_dir(&root, cap_std::ambient_authority()).unwrap();
-        let js = root.join("js");
-        let mut perms = fs::metadata(&js).unwrap().permissions();
+        let web = root.join("web");
+        let mut perms = fs::metadata(&web).unwrap().permissions();
         let original_mode = perms.mode();
         perms.set_mode(0o555);
-        fs::set_permissions(&js, perms).unwrap();
+        fs::set_permissions(&web, perms).unwrap();
 
         let err = apply_manager_writes(
             &dir,
             &workspace,
             &BTreeMap::from([(cargo("core"), v("0.2.0")), (npm("core"), v("0.2.0"))]),
         );
-        let mut restore = fs::metadata(&js).unwrap().permissions();
+        let mut restore = fs::metadata(&web).unwrap().permissions();
         restore.set_mode(original_mode);
-        fs::set_permissions(&js, restore).unwrap();
+        fs::set_permissions(&web, restore).unwrap();
         expect_refused(err, "catalog write");
 
         assert_eq!(
@@ -953,7 +953,7 @@ mod pins {
             "[workspace]\nmembers = [\"crates/app\"]\n[workspace.dependencies]\ncore = \"^0.1.0\"\n"
         );
         assert_eq!(
-            fs::read_to_string(root.join("js/pnpm-workspace.yaml")).unwrap(),
+            fs::read_to_string(root.join("web/pnpm-workspace.yaml")).unwrap(),
             "catalog:\n  core: '^0.1.0'\n"
         );
     }
