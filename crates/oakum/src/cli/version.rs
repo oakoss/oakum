@@ -26,7 +26,7 @@ use super::intent::DroppedIntent;
 use super::manager_writes::{ManagerNotes, ManagerWrites};
 use super::preconditions;
 use super::printable::Printable;
-use super::refusals::{in_context, PlanningFailure, Refusal, Refusals};
+use super::refusals::{in_context, PlanningFailure, Refusal, Refusals, Stop};
 use super::release_state::{Discovered, PendingPlan};
 use super::repository;
 use super::template::{load_contained_file, load_template_body};
@@ -320,10 +320,10 @@ pub(super) fn blocked_by_planning(
             look.blocked = blocked(refusals);
             look.lifted = lifted;
         }
-        Err(PlanningFailure::Stopped(stop)) => {
+        Err(PlanningFailure::Stopped { stop, kept, lifted }) => {
             let detail = CliError::from_boxed(stop.err).detail();
-            look.blocked = blocked(stop.kept);
-            look.lifted = stop.lifted;
+            look.blocked = blocked(kept);
+            look.lifted = lifted;
             look.stopped = Some((
                 stop.reason,
                 CliError::unverified(format!(
@@ -349,11 +349,10 @@ impl PlanningFailure {
     /// `version`'s error: a lone refusal reads as it always did.
     fn into_error(self) -> Box<dyn std::error::Error> {
         match self {
-            Self::Stopped(stop) if stop.kept.is_empty() => stop.err,
-            Self::Stopped(stop) => {
+            Self::Stopped { stop, kept, .. } if kept.is_empty() => stop.err,
+            Self::Stopped { stop, kept, .. } => {
                 let stopped = CliError::from_boxed(stop.err);
-                let before: Vec<String> =
-                    stop.kept.iter().map(|kept| kept.err.to_string()).collect();
+                let before: Vec<String> = kept.iter().map(|kept| kept.err.to_string()).collect();
                 Box::new(stopped.recast(format!(
                     "{stopped}; before it, `oakum version` would refuse:\n  {}",
                     before.join("\n  ")
@@ -380,22 +379,15 @@ pub(super) fn planned_writes(
     input: &PlanningInput<'_>,
     notes_file: Option<&Path>,
 ) -> Result<PlannedWrites, PlanningFailure> {
-    let mut refusals = Refusals::default();
-    match plan_steps(input, notes_file, &mut refusals) {
-        Ok(planned) => Ok(PlannedWrites {
-            lifted: refusals.settle()?,
-            ..planned
-        }),
-        Err(PlanningFailure::Stopped(stop)) => Err(refusals.stopped(stop)),
-        Err(refused) => Err(refused),
-    }
+    let (planned, lifted) = Refusals::collect(|refusals| plan_steps(input, notes_file, refusals))?;
+    Ok(PlannedWrites { lifted, ..planned })
 }
 
 fn plan_steps(
     input: &PlanningInput<'_>,
     notes_file: Option<&Path>,
     refusals: &mut Refusals,
-) -> Result<PlannedWrites, PlanningFailure> {
+) -> Result<PlannedWrites, Stop> {
     let PlanningInput {
         repo,
         config,
@@ -682,15 +674,13 @@ fn plan_extra_file_writes(
     config: &LoadedConfig,
     write_set: &mut WriteSet,
     refusals: &mut Refusals,
-) -> Result<(), PlanningFailure> {
+) -> Result<(), Stop> {
     for change in plan.changes().values() {
         let Some(package) = workspace.get(change.id()) else {
-            return Err(PlanningFailure::from(Box::<dyn std::error::Error>::from(
-                format!(
-                    "plan contains `{}` but the workspace has no such package",
-                    change.id().name
-                ),
-            )));
+            return Err(Stop::from(Box::<dyn std::error::Error>::from(format!(
+                "plan contains `{}` but the workspace has no such package",
+                change.id().name
+            ))));
         };
         let extras = config.extra_files_for(&change.id().name);
         if extras.is_empty() {

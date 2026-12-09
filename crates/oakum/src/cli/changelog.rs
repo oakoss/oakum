@@ -23,7 +23,7 @@ use super::config::LoadedConfig;
 use super::fs::{read_resolved_text, repo_path_display};
 use super::git::Git;
 use super::markdown::{indent_columns, Hidden};
-use super::refusals::{PlanningFailure, Refusals};
+use super::refusals::{Refusals, Stop};
 use super::write_set::{read_planned, read_text, PlannedWrite};
 use super::CliError;
 
@@ -202,7 +202,7 @@ pub(super) fn plan_changelog_writes(
     input: &ChangelogPlan<'_>,
     settled: Option<&ChangelogPlan<'_>>,
     refusals: &mut Refusals,
-) -> Result<(Vec<PlannedWrite>, Vec<ReleaseNote>), PlanningFailure> {
+) -> Result<(Vec<PlannedWrite>, Vec<ReleaseNote>), Stop> {
     let mut sections_by_path: BTreeMap<PathBuf, Vec<(String, &Package, Owner, &Version)>> =
         BTreeMap::new();
     for change in plan.changes().values() {
