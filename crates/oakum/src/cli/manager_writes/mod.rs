@@ -17,7 +17,7 @@ use oakum::state::BlockedReason;
 use semver::Version;
 
 use super::fs::repo_path_display;
-use super::refusals::{PlanningFailure, Refusals};
+use super::refusals::{Refusals, Stop};
 use super::write_set::{read_planned, read_text, PlannedWrite, WriteSet};
 use super::CliError;
 
@@ -84,8 +84,8 @@ impl<'a> ManagerWrites<'a> {
         self,
         write_set: &mut WriteSet,
         refusals: &mut Refusals,
-        extras: impl FnOnce(&mut WriteSet, &mut Refusals) -> Result<(), PlanningFailure>,
-    ) -> Result<ManagerNotes, PlanningFailure> {
+        extras: impl FnOnce(&mut WriteSet, &mut Refusals) -> Result<(), Stop>,
+    ) -> Result<ManagerNotes, Stop> {
         let anchor_notes = self.pins(write_set, refusals)?;
         self.members(write_set, refusals)?;
         extras(write_set, refusals)?;
@@ -99,11 +99,7 @@ impl<'a> ManagerWrites<'a> {
     /// The pins a Cargo `[workspace.dependencies]` table or a pnpm catalog
     /// holds for a bumped package. Returns a line for each thing a catalog
     /// rewrite does past a pin through a YAML anchor.
-    fn pins(
-        &self,
-        write_set: &mut WriteSet,
-        refusals: &mut Refusals,
-    ) -> Result<Vec<String>, PlanningFailure> {
+    fn pins(&self, write_set: &mut WriteSet, refusals: &mut Refusals) -> Result<Vec<String>, Stop> {
         Ok(refusals
             .keep((BlockedReason::Manifest, None), self.plan_pins(write_set))?
             .unwrap_or_default())
@@ -111,11 +107,7 @@ impl<'a> ManagerWrites<'a> {
 
     /// Each member a bump moves or a retarget reaches, one refusal per
     /// member, with every inheritor of a shared version refused once.
-    fn members(
-        &self,
-        write_set: &mut WriteSet,
-        refusals: &mut Refusals,
-    ) -> Result<(), PlanningFailure> {
+    fn members(&self, write_set: &mut WriteSet, refusals: &mut Refusals) -> Result<(), Stop> {
         if self.new_versions.is_empty() {
             return Ok(());
         }
@@ -144,7 +136,7 @@ impl<'a> ManagerWrites<'a> {
         &self,
         write_set: &mut WriteSet,
         refusals: &mut Refusals,
-    ) -> Result<Vec<String>, PlanningFailure> {
+    ) -> Result<Vec<String>, Stop> {
         let mut left = Vec::new();
         for manager in PackageManager::ALL {
             let planned = match manager {

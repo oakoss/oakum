@@ -8,7 +8,7 @@ use cap_std::fs::Dir;
 use oakum::plan::{PackageId, PackageManager, Workspace};
 use semver::Version;
 
-use super::super::refusals::{PlanningFailure, Refusals};
+use super::super::refusals::{PlanningFailure, Refusals, Stop};
 use super::super::write_set::{commit_writes, WriteSet};
 use super::{Bump, ManagerWrites};
 
@@ -42,7 +42,7 @@ fn plan_manager_writes_with(
     dir: &Dir,
     workspace: &Workspace,
     new_versions: &BTreeMap<PackageId, Version>,
-    extras: impl FnOnce(&mut WriteSet, &mut Refusals) -> Result<(), PlanningFailure>,
+    extras: impl FnOnce(&mut WriteSet, &mut Refusals) -> Result<(), Stop>,
 ) -> Result<(WriteSet, Vec<BoxError>), BoxError> {
     for package in workspace.packages() {
         let path = package.manifest_path();
@@ -77,19 +77,17 @@ fn plan_manager_writes_with(
         })
         .collect();
     let mut write_set = WriteSet::new();
-    let mut refusals = Refusals::default();
-    let planned = ManagerWrites::with_bumps(dir, workspace, bumps).plan(
-        &mut write_set,
-        &mut refusals,
-        extras,
-    );
-    if let Err(failure) = planned {
-        return Err(match failure {
-            PlanningFailure::Stopped(stop) => stop.err,
-            PlanningFailure::Refused { .. } => "refused".into(),
-        });
+    let collected = Refusals::collect(|refusals| {
+        ManagerWrites::with_bumps(dir, workspace, bumps).plan(&mut write_set, refusals, extras)
+    });
+    match collected {
+        Ok(_) => Ok((write_set, Vec::new())),
+        Err(PlanningFailure::Refused { refusals, .. }) => Ok((
+            write_set,
+            refusals.into_iter().map(|refusal| refusal.err).collect(),
+        )),
+        Err(PlanningFailure::Stopped { stop, .. }) => Err(stop.err),
     }
-    Ok((write_set, refusals.into_kept()))
 }
 
 mod pins {
