@@ -808,6 +808,33 @@ fn a_pull_request_the_merge_has_not_made_passes_with_a_stand_in() {
     assert!(log.contains("- fix demo (#12)"), "{log}");
 }
 
+/// The stand-in is lifted while the entries render; the changelog read that
+/// stops planning comes after.
+#[test]
+fn a_stop_after_a_stand_in_still_names_the_stand_in() {
+    let root = templated("entry-pr-unsettled-stop", Some(PR_NUMBER_TEMPLATE), None);
+    git(
+        &root,
+        &["remote", "add", "origin", "git@github.com:acme/demo.git"],
+    );
+    fs::create_dir_all(root.join("CHANGELOG.md/kept")).expect("changelog dir");
+    fs::write(root.join("CHANGELOG.md/kept/.keep"), "").expect("keep");
+    commit(&root, "config");
+    fs::write(
+        root.join(".changeset/fix.md"),
+        "---\ndemo: patch\n---\n\nfix demo\n",
+    )
+    .expect("bump file");
+    commit(&root, "fix: demo");
+
+    let (code, stderr) = without_github_repository(&root, &["check", "--from", "HEAD~1"]);
+    assert_eq!(code, Some(2), "{stderr}");
+    assert!(stderr.contains(STOOD_IN), "{stderr}");
+    let (code, json) = without_github_repository(&root, &["check", "--from", "HEAD~1", "--json"]);
+    assert_eq!(code, Some(2), "{json}");
+    assert!(json.contains("rendered with stand-ins"), "{json}");
+}
+
 #[test]
 fn an_uncommitted_bump_file_has_no_commit_yet() {
     let root = templated(

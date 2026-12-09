@@ -323,6 +323,7 @@ pub(super) fn blocked_by_planning(
         Err(PlanningFailure::Stopped(stop)) => {
             let detail = CliError::from_boxed(stop.err).detail();
             look.blocked = blocked(stop.kept);
+            look.lifted = stop.lifted;
             look.stopped = Some((
                 stop.reason,
                 CliError::unverified(format!(
