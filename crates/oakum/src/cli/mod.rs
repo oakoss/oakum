@@ -13,11 +13,13 @@ mod generate;
 mod git;
 mod github;
 mod handoff;
+#[cfg(test)]
 mod inherited;
 mod init;
 mod install_pin;
 mod intent;
 mod lockfiles;
+mod manager_writes;
 mod markdown;
 mod migrate;
 mod migrate_compare;

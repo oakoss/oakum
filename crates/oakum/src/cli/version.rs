@@ -10,16 +10,9 @@ use std::time::SystemTime;
 use cap_std::fs::Dir;
 use clap::Args;
 use oakum::config::ExtraFileFormat;
-use oakum::manifest::{
-    replace_json_at_key, retarget_cargo_lock, retarget_pnpm_lock, rewrite_dependencies,
-    CargoLockBump, PnpmCatalogChange, PnpmCatalogRef, PnpmImporterChange,
-};
-use oakum::plan::{
-    AggregatedBump, BumpFile, ChangeSource, DeclaredRange, Ecosystem, Package, PackageId,
-    PackageManager, Plan, Workspace,
-};
+use oakum::manifest::replace_json_at_key;
+use oakum::plan::{AggregatedBump, BumpFile, ChangeSource, Package, PackageId, Plan, Workspace};
 use oakum::state::{Blocked, BlockedReason, CoverageOutcome, ReleaseState, RenderTarget};
-use semver::Version;
 
 use super::changelog::{
     plan_changelog_writes, supplied_note, utc_date, ChangelogPlan, Links, Provenance, ReleaseNote,
@@ -28,16 +21,16 @@ use super::config::{load_config, require_config, LoadedConfig, PlanIntentSource}
 use super::consume;
 use super::fs::repo_path_display;
 use super::git::{Git, Op};
-use super::inherited::plan_inherited_writes;
 use super::install_pin::{self, PinPolicy};
 use super::intent::DroppedIntent;
+use super::manager_writes::ManagerWrites;
 use super::preconditions;
 use super::printable::Printable;
 use super::release_state::{Discovered, PendingPlan};
 use super::repository;
 use super::template::{load_contained_file, load_template_body};
 use super::write_set::{
-    commit_write_set, read_planned, read_text, Consume, PlannedWrite, WriteSet, WriteSetFailure,
+    commit_write_set, read_text, Consume, PlannedWrite, WriteSet, WriteSetFailure,
 };
 use super::CliError;
 
@@ -436,6 +429,11 @@ impl Refusals {
         self.lifted.push(refused);
     }
 
+    #[cfg(test)]
+    pub(super) fn into_first(self) -> Option<Box<dyn std::error::Error>> {
+        self.kept.into_iter().next().map(|kept| kept.err)
+    }
+
     /// The planned writes, unless anything was refused.
     fn settle(self, planned: PlannedWrites) -> Result<PlannedWrites, PlanningFailure> {
         if !self.kept.is_empty() {
@@ -560,32 +558,12 @@ fn plan_steps(
         _ => None,
     };
     let settled = settled_links(git, links.as_ref(), merge_into, consume_ids)?;
-    let new_versions = versions_from_plan(plan);
     let mut write_set = WriteSet::new();
-    let (inherited, anchor_notes) = refusals
-        .keep(
-            (BlockedReason::Manifest, None),
-            plan_inherited_writes(dir, workspace, &new_versions),
-        )?
-        .unwrap_or_default();
-    write_set.extend(inherited);
-    plan_member_writes(dir, workspace, plan, &mut write_set, refusals)?;
+    let manager_writes = ManagerWrites::new(dir, workspace, plan);
+    let anchor_notes = manager_writes.pins(&mut write_set, refusals)?;
+    manager_writes.members(&mut write_set, refusals)?;
     plan_extra_file_writes(dir, workspace, plan, config, &mut write_set, refusals)?;
-    write_set.extend(
-        refusals
-            .keep(
-                (BlockedReason::Lockfile, None),
-                plan_lock_writes(dir, workspace, plan),
-            )?
-            .unwrap_or_default(),
-    );
-    let (pnpm_lock, lockfile_left) = refusals
-        .keep(
-            (BlockedReason::Lockfile, None),
-            plan_pnpm_lock_write(dir, workspace, plan, &write_set),
-        )?
-        .unwrap_or_default();
-    write_set.extend(pnpm_lock);
+    let lockfile_left = manager_writes.locks(&mut write_set, refusals)?;
     // A template that does not parse renders no entry, so there is no
     // changelog to plan.
     let (changelogs, release_notes) = if template_reads.is_some() {
@@ -777,117 +755,6 @@ fn plan_consume(dir: &Dir, ids: &[String]) -> Result<Consume, Box<dyn std::error
     Ok(consume)
 }
 
-fn versions_from_plan(plan: &Plan) -> BTreeMap<PackageId, Version> {
-    plan.changes()
-        .values()
-        .map(|change| (change.id().clone(), change.to().clone()))
-        .collect()
-}
-
-fn plan_member_writes(
-    dir: &Dir,
-    workspace: &Workspace,
-    plan: &Plan,
-    write_set: &mut WriteSet,
-    refusals: &mut Refusals,
-) -> Result<(), PlanningFailure> {
-    let new_versions = versions_from_plan(plan);
-    if new_versions.is_empty() {
-        return Ok(());
-    }
-    let mut inheritors_refused = false;
-    for package in workspace.packages() {
-        let bump = plan.get(package.id());
-        let retargets = package
-            .dependencies()
-            .iter()
-            .any(|dep| new_versions.contains_key(&dep.on_id()));
-        if bump.is_none() && !retargets {
-            continue;
-        }
-        let about = (BlockedReason::Manifest, Some(package.id()));
-        refusals.keep(
-            about,
-            plan_member_write(
-                dir,
-                workspace,
-                plan,
-                write_set,
-                package,
-                bump,
-                retargets,
-                &new_versions,
-                &mut inheritors_refused,
-            ),
-        )?;
-    }
-    Ok(())
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "one member of plan_member_writes"
-)]
-fn plan_member_write(
-    dir: &Dir,
-    workspace: &Workspace,
-    plan: &Plan,
-    write_set: &mut WriteSet,
-    package: &Package,
-    bump: Option<&oakum::plan::PlannedChange>,
-    retargets: bool,
-    new_versions: &BTreeMap<PackageId, Version>,
-    inheritors_refused: &mut bool,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let path = PathBuf::from(package.manifest_path());
-    let (original, mut next) = write_set.source_text(dir, &path)?;
-    if let Some(change) = bump {
-        if package
-            .manager()
-            .inherits_version(&next)
-            .map_err(|err| format!("{}: {err}", repo_path_display(&path)))?
-        {
-            // Every inheritor checks the same set, so one refusal covers them all.
-            if *inheritors_refused {
-                return Ok(());
-            }
-            if let Err(err) =
-                ensure_inheritors_are_planned(dir, workspace, write_set, plan, change.to())
-            {
-                *inheritors_refused = true;
-                return Err(err);
-            }
-            next = plan_workspace_package_version(
-                dir,
-                workspace,
-                write_set,
-                &path,
-                next,
-                change.from(),
-                change.to(),
-            )?;
-        } else {
-            next = package
-                .manager()
-                .bump_version(&next, change.to())
-                .map_err(|err| format!("{}: {err}", repo_path_display(&path)))?;
-        }
-    }
-    if retargets {
-        next = rewrite_dependencies(
-            package.id().ecosystem,
-            &next,
-            package.dependencies(),
-            new_versions,
-        )
-        .map_err(|err| -> Box<dyn std::error::Error> {
-            format!("{}: {err}", repo_path_display(&path)).into()
-        })?;
-    }
-    write_set.put_write(path, original, next);
-    Ok(())
-}
-
 /// Parses the changelog template on its own, so a syntax error is a refusal
 /// and the git reads [`changelog_links`] makes stay stops.
 fn template_reads_links(template: Option<&str>) -> Result<(), Box<dyn std::error::Error>> {
@@ -1025,217 +892,6 @@ fn lexical_normalize_repo_relative(path: &Path) -> Result<PathBuf, Box<dyn std::
         return Err("path resolves to empty".into());
     }
     Ok(out)
-}
-
-fn plan_lock_writes(
-    dir: &Dir,
-    workspace: &Workspace,
-    plan: &Plan,
-) -> Result<Vec<PlannedWrite>, Box<dyn std::error::Error>> {
-    let bumps: Vec<CargoLockBump<'_>> = plan
-        .changes()
-        .values()
-        .filter(|change| change.id().ecosystem == Ecosystem::Cargo)
-        .map(|change| CargoLockBump {
-            name: change.id().name.as_str(),
-            from: change.from(),
-            to: change.to(),
-        })
-        .collect();
-    if bumps.is_empty() {
-        return Ok(Vec::new());
-    }
-    let path = cargo_lock_path(workspace).ok_or_else(|| {
-        CliError::new(
-            "cargo packages were bumped but no cargo workspace root is set, so Cargo.lock cannot be retargeted",
-        )
-    })?;
-    let Some(original) = read_planned(dir, &path)? else {
-        return Ok(Vec::new());
-    };
-    let next =
-        retarget_cargo_lock(&original, &bumps).map_err(|err| -> Box<dyn std::error::Error> {
-            format!("{}: {err}", repo_path_display(&path)).into()
-        })?;
-    Ok(vec![PlannedWrite::new(path, original, next)])
-}
-
-/// Reads the manifests and catalog after every other write is planned, so the
-/// lockfile follows what those writes changed rather than restating the rules
-/// that changed them. An entry it cannot rewrite is named, not refused: the
-/// files it did write are still right, and `pnpm install` finishes the job.
-/// The second value is one line per entry left.
-fn plan_pnpm_lock_write(
-    dir: &Dir,
-    workspace: &Workspace,
-    plan: &Plan,
-    write_set: &WriteSet,
-) -> Result<(Option<PlannedWrite>, Vec<String>), Box<dyn std::error::Error>> {
-    let Some(lock) = workspace.lock(PackageManager::Pnpm) else {
-        return Ok((None, Vec::new()));
-    };
-    let new_versions = versions_from_plan(plan);
-    if !new_versions.keys().any(|id| id.ecosystem == Ecosystem::Npm) {
-        return Ok((None, Vec::new()));
-    }
-    let path = PathBuf::from(lock.path());
-    let Some(original) = read_planned(dir, &path)? else {
-        return Ok((None, Vec::new()));
-    };
-
-    let mut manifests = Vec::new();
-    let mut catalog_refs = Vec::new();
-    for package in workspace.packages() {
-        if package.id().ecosystem != Ecosystem::Npm {
-            continue;
-        }
-        let importer = lock.importer(package.manifest_dir());
-        let mut edges = Vec::new();
-        for dep in package.dependencies() {
-            if !new_versions.contains_key(&dep.on_id()) {
-                continue;
-            }
-            if let DeclaredRange::Catalog { name, .. } = &dep.range {
-                catalog_refs.push((name.clone(), dep.declared_as.clone(), importer.clone()));
-            }
-            edges.push((dep.kind.section(), dep.declared_as.clone()));
-        }
-        if edges.is_empty() {
-            continue;
-        }
-        let (before, after) =
-            write_set.source_text(dir, &PathBuf::from(package.manifest_path()))?;
-        manifests.push((importer, before, after, edges));
-    }
-    let edge_refs: Vec<Vec<(&str, &str)>> = manifests
-        .iter()
-        .map(|(_, _, _, edges)| {
-            edges
-                .iter()
-                .map(|(section, key)| (*section, key.as_str()))
-                .collect()
-        })
-        .collect();
-    let importers: Vec<PnpmImporterChange<'_>> = manifests
-        .iter()
-        .zip(&edge_refs)
-        .map(|((importer, before, after, _), edges)| PnpmImporterChange {
-            importer,
-            original: before,
-            next: after,
-            edges,
-        })
-        .collect();
-
-    let catalog_texts = match workspace.catalog_file() {
-        Some(file) if !catalog_refs.is_empty() => {
-            Some(write_set.source_text(dir, Path::new(file))?)
-        }
-        _ => None,
-    };
-    let refs: Vec<PnpmCatalogRef<'_>> = catalog_refs
-        .iter()
-        .map(|(name, key, importer)| PnpmCatalogRef {
-            catalog: name.as_deref(),
-            key,
-            importer,
-        })
-        .collect();
-    let catalog = (!refs.is_empty()).then(|| PnpmCatalogChange {
-        files: catalog_texts
-            .as_ref()
-            .map(|(before, after)| (before.as_str(), after.as_str())),
-        refs: &refs,
-    });
-
-    let retarget = retarget_pnpm_lock(&original, &importers, catalog);
-    let left = retarget
-        .left
-        .iter()
-        .map(|left| format!("{}: left {left}", repo_path_display(&path)))
-        .collect();
-    Ok((Some(PlannedWrite::new(path, original, retarget.text)), left))
-}
-
-fn plan_workspace_package_version(
-    dir: &Dir,
-    workspace: &Workspace,
-    write_set: &mut WriteSet,
-    member_path: &Path,
-    member_next: String,
-    from: &Version,
-    to: &Version,
-) -> Result<String, Box<dyn std::error::Error>> {
-    let path = cargo_workspace_toml_path(workspace)?;
-    let set = |text: &str| {
-        PackageManager::Cargo
-            .set_root_version(text, from, to)
-            .map_err(|err| format!("{}: {err}", repo_path_display(&path)))
-    };
-    if member_path == path {
-        return Ok(set(&member_next)?);
-    }
-    let (original, next) = write_set.source_text(dir, &path)?;
-    let next = set(&next)?;
-    write_set.put_write(path, original, next);
-    Ok(member_next)
-}
-
-fn ensure_inheritors_are_planned(
-    dir: &Dir,
-    workspace: &Workspace,
-    write_set: &WriteSet,
-    plan: &Plan,
-    to: &Version,
-) -> Result<(), Box<dyn std::error::Error>> {
-    for package in workspace.packages() {
-        if !package.manager().inherits_versions() {
-            continue;
-        }
-        let path = PathBuf::from(package.manifest_path());
-        let (_, text) = write_set.source_text(dir, &path)?;
-        if !package
-            .manager()
-            .inherits_version(&text)
-            .map_err(|err| format!("{}: {err}", repo_path_display(&path)))?
-        {
-            continue;
-        }
-        match plan.get(package.id()) {
-            Some(change) if change.to() == to => {}
-            Some(change) => {
-                return Err(format!(
-                    "{} inherits [workspace.package].version but the plan needs {}; another inheritor needs {to}",
-                    package.id().name,
-                    change.to()
-                )
-                .into());
-            }
-            None => {
-                return Err(format!(
-                    "{} inherits [workspace.package].version and is not in the plan; writing {to} would change it without a changeset",
-                    package.id().name
-                )
-                .into());
-            }
-        }
-    }
-    Ok(())
-}
-
-fn cargo_workspace_toml_path(workspace: &Workspace) -> Result<PathBuf, Box<dyn std::error::Error>> {
-    let manifest = workspace.cargo_root_manifest().ok_or_else(|| {
-        CliError::new(
-            "a cargo package inherits [package].version from the workspace but no cargo workspace root is set",
-        )
-    })?;
-    Ok(PathBuf::from(manifest))
-}
-
-fn cargo_lock_path(workspace: &Workspace) -> Option<PathBuf> {
-    workspace
-        .lock(PackageManager::Cargo)
-        .map(|lock| PathBuf::from(lock.path()))
 }
 
 #[cfg(test)]

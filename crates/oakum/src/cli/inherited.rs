@@ -1,198 +1,49 @@
-//! Collect inherited pins before opening workspace or catalog files.
-//!
-//! Member `workspace = true` / `catalog:` lines are not rewritten.
+//! Tests of the inherited pins `version` writes: `[workspace.dependencies]`
+//! and catalog entries for a bumped package. Member `workspace = true` and
+//! `catalog:` lines are not rewritten.
 
 use std::collections::BTreeMap;
-use std::io;
-use std::path::PathBuf;
 
 use cap_std::fs::Dir;
-use oakum::manifest::{
-    collect_inherited_pins, needs_cargo_members, rewrite_collected_pins, InheritedSources,
-};
-use oakum::plan::{Ecosystem, PackageId, Workspace};
+use oakum::plan::{PackageId, Workspace};
 use semver::Version;
 
-use super::fs::repo_path_display;
-#[cfg(test)]
-use super::write_set::commit_writes;
-use super::write_set::{read_text, PlannedWrite};
-
-/// A file as read: its repository-relative path and its text.
-type Opened = (PathBuf, String);
+use super::manager_writes::{Bump, ManagerWrites};
+use super::version::{PlanningFailure, Refusals};
+use super::write_set::{commit_writes, WriteSet};
 
 /// # Errors
 ///
 /// Returns when a required file cannot be read, a rewrite fails, or a writer fails.
-#[cfg(test)]
 pub(super) fn apply_inherited_pins(
     dir: &Dir,
     workspace: &Workspace,
     new_versions: &BTreeMap<PackageId, Version>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    Ok(commit_writes(
-        dir,
-        &plan_inherited_writes(dir, workspace, new_versions)?.0,
-    )?)
-}
-
-/// The writes, and a line for each thing they do past a catalog pin through
-/// a YAML anchor.
-///
-/// # Errors
-///
-/// Returns when a required file cannot be read or a rewrite fails.
-pub(super) fn plan_inherited_writes(
-    dir: &Dir,
-    workspace: &Workspace,
-    new_versions: &BTreeMap<PackageId, Version>,
-) -> Result<(Vec<PlannedWrite>, Vec<String>), Box<dyn std::error::Error>> {
-    if new_versions.is_empty() {
-        return Ok((Vec::new(), Vec::new()));
-    }
-
-    let mut member_texts = BTreeMap::new();
-    if needs_cargo_members(workspace, new_versions) {
-        for id in new_versions.keys() {
-            for (dependent, _) in workspace.dependents(id) {
-                if dependent.id().ecosystem != Ecosystem::Cargo {
-                    continue;
-                }
-                if member_texts.contains_key(dependent.id()) {
-                    continue;
-                }
-                let path = PathBuf::from(dependent.manifest_path());
-                let text = read_text(dir, &path)?.ok_or_else(|| {
-                    io::Error::new(
-                        io::ErrorKind::NotFound,
-                        format!("{} is missing", repo_path_display(&path)),
-                    )
-                })?;
-                member_texts.insert(dependent.id().clone(), text);
-            }
-        }
-    }
-    let members: BTreeMap<_, _> = member_texts
+    let bumps = new_versions
         .iter()
-        .map(|(id, text)| (id.clone(), text.as_str()))
+        .map(|(id, to)| {
+            let bump = Bump {
+                from: to.clone(),
+                to: to.clone(),
+            };
+            (id.clone(), bump)
+        })
         .collect();
-
-    let pins = collect_inherited_pins(workspace, new_versions, &members)
-        .map_err(|err| rewrite_err(err, workspace, None, None))?;
-    let workspace_file = if pins.needs_workspace() {
-        open_cargo_workspace_toml(dir, workspace)?
-    } else {
-        None
-    };
-    let catalog = if pins.needs_catalog() {
-        open_catalog_file(dir, workspace)?
-    } else {
-        None
-    };
-    let rewritten = rewrite_collected_pins(
-        &pins,
-        InheritedSources {
-            workspace_toml: text_of(workspace_file.as_ref()),
-            catalog: text_of(catalog.as_ref()),
-        },
-    )
-    .map_err(|err| rewrite_err(err, workspace, workspace_file.as_ref(), catalog.as_ref()))?;
-
-    let writes = [
-        planned_write(workspace_file.as_ref(), rewritten.workspace_toml()),
-        planned_write(catalog.as_ref(), rewritten.catalog()),
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
-    let notes = match &catalog {
-        Some((path, _)) => rewritten
-            .anchor_notes()
-            .iter()
-            .map(|note| format!("{}: {note}", repo_path_display(path)))
-            .collect(),
-        None => Vec::new(),
-    };
-    Ok((writes, notes))
-}
-
-fn text_of(opened: Option<&Opened>) -> Option<&str> {
-    opened.map(|(_, text)| text.as_str())
-}
-
-/// `rewrite_collected_pins` rewrites only a file it was handed, so a rewrite
-/// always has its opened file beside it.
-fn planned_write(opened: Option<&Opened>, rewritten: Option<&str>) -> Option<PlannedWrite> {
-    let (path, original) = opened?;
-    Some(PlannedWrite::new(
-        path.clone(),
-        original.clone(),
-        rewritten?,
-    ))
-}
-
-fn rewrite_err(
-    err: oakum::manifest::InheritedError,
-    workspace: &Workspace,
-    workspace_file: Option<&Opened>,
-    catalog: Option<&Opened>,
-) -> Box<dyn std::error::Error> {
-    use oakum::manifest::InheritedError;
-    let member_path = match &err {
-        InheritedError::Member { package, .. } | InheritedError::MissingMember(package) => {
-            workspace
-                .get(package)
-                .map(|member| PathBuf::from(member.manifest_path()))
-        }
-        _ => None,
-    };
-    let path = match &err {
-        InheritedError::Rewrite(_) | InheritedError::MissingWorkspaceToml => {
-            workspace_file.map(|(path, _)| path.as_path())
-        }
-        InheritedError::CatalogYaml(_) | InheritedError::MissingCatalogFile => {
-            catalog.map(|(path, _)| path.as_path())
-        }
-        InheritedError::Member { .. } | InheritedError::MissingMember(_) => member_path.as_deref(),
-        InheritedError::ConflictingPin { .. } | InheritedError::NotRetargetable { .. } => None,
-    };
-    match path {
-        Some(path) => format!("{}: {err}", repo_path_display(path)).into(),
-        None => err.into(),
+    let mut write_set = WriteSet::new();
+    let mut refusals = Refusals::default();
+    if let Err(failure) =
+        ManagerWrites::with_bumps(dir, workspace, bumps).pins(&mut write_set, &mut refusals)
+    {
+        return Err(match failure {
+            PlanningFailure::Stopped(stop) => stop.err,
+            PlanningFailure::Refused { .. } => "refused".into(),
+        });
     }
-}
-
-fn open_cargo_workspace_toml(
-    dir: &Dir,
-    workspace: &Workspace,
-) -> Result<Option<Opened>, Box<dyn std::error::Error>> {
-    let Some(path) = workspace.cargo_root_manifest().map(PathBuf::from) else {
-        return Ok(None);
-    };
-    let text = read_text(dir, &path)?.ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::NotFound,
-            format!("{} is missing", repo_path_display(&path)),
-        )
-    })?;
-    Ok(Some((path, text)))
-}
-
-fn open_catalog_file(
-    dir: &Dir,
-    workspace: &Workspace,
-) -> Result<Option<Opened>, Box<dyn std::error::Error>> {
-    let Some(rel) = workspace.catalog_file() else {
-        return Ok(None);
-    };
-    let path = PathBuf::from(rel);
-    let text = read_text(dir, &path)?.ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::NotFound,
-            format!("{} is missing", repo_path_display(&path)),
-        )
-    })?;
-    Ok(Some((path, text)))
+    if let Some(refusal) = refusals.into_first() {
+        return Err(refusal);
+    }
+    Ok(commit_writes(dir, &write_set.writes())?)
 }
 
 #[cfg(test)]
