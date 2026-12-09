@@ -13,7 +13,7 @@ use super::add::{bump_file_body, knope_presence, write_bump_file_in};
 use super::config::{load_config, require_config, unresolved_scope_line};
 use super::deliver_block;
 use super::dependency_updates::{self, CommitReach};
-use super::git::{Git, Op};
+use super::git::{Git, LogCommit, Op};
 use super::install_pin::{self, PinPolicy};
 use super::repository;
 use super::workspace::discover_validated;
@@ -187,7 +187,7 @@ impl CommitRanges {
 
 /// An in-range commit with what its message asks for.
 struct ReadCommit<'a> {
-    commit: &'a GitCommit,
+    commit: &'a LogCommit,
     reading: &'a Reading,
     in_range: BTreeSet<PackageId>,
     message: String,
@@ -197,7 +197,7 @@ struct ReadCommit<'a> {
 /// The in-range commits' intents in order, up to the first message that
 /// refuses, and that refusal.
 fn read_messages<'a>(
-    commits: &'a [(GitCommit, Reading)],
+    commits: &'a [(LogCommit, Reading)],
     cancelled: &BTreeMap<&str, BTreeSet<PackageId>>,
     workspace: &Workspace,
 ) -> (Vec<ReadCommit<'a>>, Option<CliError>) {
@@ -366,7 +366,7 @@ fn nothing_attributed(found: &CommitIntents) -> Result<(), CliError> {
 fn read_paths(
     git: &Git,
     workspace: &Workspace,
-    commit: &GitCommit,
+    commit: &LogCommit,
     files: Result<Vec<String>, CliError>,
     intent: &MessageIntent,
     keep: impl Fn(&Package) -> bool,
@@ -433,7 +433,7 @@ fn attributed(
 /// re-apply cancels the revert it undoes rather than leaving it to cancel the
 /// original.
 fn reverted_pairs(
-    commits: &[(GitCommit, Reading)],
+    commits: &[(LogCommit, Reading)],
     undoes: impl Fn(&str, &str) -> Result<bool, CliError>,
 ) -> Result<BTreeMap<&str, BTreeSet<PackageId>>, CliError> {
     let mut cancelled: BTreeMap<&str, BTreeSet<PackageId>> = BTreeMap::new();
@@ -496,25 +496,6 @@ fn undoes(git: &Git, revert: &str, target: &str) -> Result<bool, CliError> {
     })
 }
 
-#[derive(Debug)]
-struct GitCommit {
-    hash: String,
-    /// More than one parent: a merge, which carries no paths of its own.
-    merge: bool,
-    subject: String,
-    body: String,
-}
-
-impl GitCommit {
-    fn message(&self) -> String {
-        if self.body.is_empty() {
-            self.subject.clone()
-        } else {
-            format!("{}\n\n{}", self.subject, self.body)
-        }
-    }
-}
-
 pub(super) fn resolve_from_ref(
     git: &Git,
     explicit: Option<&str>,
@@ -560,7 +541,7 @@ struct Reading {
 fn commits_in(
     git: &Git,
     ranges: &CommitRanges,
-) -> Result<Vec<(GitCommit, Reading)>, Box<dyn std::error::Error>> {
+) -> Result<Vec<(LogCommit, Reading)>, Box<dyn std::error::Error>> {
     let mut by_base: BTreeMap<Option<&str>, BTreeSet<PackageId>> = BTreeMap::new();
     for (id, base) in &ranges.0 {
         by_base
@@ -569,7 +550,8 @@ fn commits_in(
             .insert(id.clone());
     }
     if let [(base, packages)] = by_base.iter().collect::<Vec<_>>().as_slice() {
-        return Ok(list_commits(git, **base)?
+        return Ok(git
+            .commits(**base)?
             .into_iter()
             .map(|commit| {
                 let reading = Reading {
@@ -582,7 +564,7 @@ fn commits_in(
     }
     let mut held: BTreeMap<String, (BTreeSet<PackageId>, usize)> = BTreeMap::new();
     for (base, packages) in &by_base {
-        for commit in list_commits(git, *base)? {
+        for commit in git.commits(*base)? {
             let entry = held.entry(commit.hash).or_default();
             entry.0.extend(packages.iter().cloned());
             entry.1 += 1;
@@ -591,7 +573,8 @@ fn commits_in(
     if held.is_empty() {
         return Ok(Vec::new());
     }
-    Ok(list_commits(git, None)?
+    Ok(git
+        .commits(None)?
         .into_iter()
         .filter_map(|commit| {
             let (packages, count) = held.remove(&commit.hash)?;
@@ -604,30 +587,6 @@ fn commits_in(
         .collect())
 }
 
-fn list_commits(
-    git: &Git,
-    from: Option<&str>,
-) -> Result<Vec<GitCommit>, Box<dyn std::error::Error>> {
-    let raw = git.commits(from)?;
-    let mut commits = Vec::new();
-    for chunk in raw.split('\0').collect::<Vec<_>>().chunks(4) {
-        if chunk.len() < 4 {
-            continue;
-        }
-        let hash = chunk[0].trim();
-        if hash.is_empty() {
-            continue;
-        }
-        commits.push(GitCommit {
-            hash: String::from(hash),
-            merge: chunk[1].split_whitespace().count() > 1,
-            subject: String::from(chunk[2].trim()),
-            body: String::from(chunk[3].trim()),
-        });
-    }
-    Ok(commits)
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
@@ -636,7 +595,7 @@ mod tests {
     use semver::Version;
 
     use super::{commit_intents, merge_base, resolve_from_ref, CommitRanges, Git};
-    use crate::cli::git::Reply;
+    use crate::cli::git::{encode_commits, hash_of, LogCommit, Reply};
 
     fn workspace(names: &[&str]) -> Workspace {
         Workspace::new(names.iter().map(|name| {
@@ -656,14 +615,37 @@ mod tests {
         PackageId::new(Ecosystem::Cargo, name)
     }
 
-    /// `git log` output for `(hash, subject)` pairs, oldest first.
+    /// `git log` output for `(label, subject)` pairs, oldest first; each label
+    /// stands for the commit [`hash_of`] spells.
     fn log(commits: &[(&str, &str)]) -> Reply {
+        Reply::said(encode_commits(
+            &commits
+                .iter()
+                .map(|(label, subject)| LogCommit {
+                    hash: hash_of(label),
+                    merge: false,
+                    subject: (*subject).to_owned(),
+                    body: String::new(),
+                })
+                .collect::<Vec<_>>(),
+        ))
+    }
+
+    /// `diff-tree --stdin` output: each labelled commit's paths.
+    fn tree(commits: &[(&str, &[&str])]) -> Reply {
         Reply::said(
             commits
                 .iter()
-                .flat_map(|(hash, subject)| [hash, "\0p\0", subject, "\0\0\n"])
+                .flat_map(|(label, paths)| {
+                    std::iter::once(format!("\u{1}{}\0", hash_of(label)))
+                        .chain(paths.iter().map(|path| format!("\n{path}\0")))
+                })
                 .collect::<String>(),
         )
+    }
+
+    fn hashes(labels: &[&str]) -> Vec<String> {
+        labels.iter().map(|label| hash_of(label)).collect()
     }
 
     fn ranges(bases: &[(&str, Option<&str>)]) -> CommitRanges {
@@ -710,7 +692,13 @@ mod tests {
             ),
             (
                 "diff-tree --stdin",
-                Reply::said("\u{1}a1\0\u{1}b1\0\u{1}A\0\u{1}B\0\u{1}h1\0"),
+                tree(&[
+                    ("a1", &[]),
+                    ("b1", &[]),
+                    ("A", &[]),
+                    ("B", &[]),
+                    ("h1", &[]),
+                ]),
             ),
         ]);
         let ws = workspace(&["alpha", "beta"]);
@@ -721,12 +709,8 @@ mod tests {
             |_| true,
         )
         .expect("intents");
-        let order: Vec<&str> = found
-            .intents
-            .iter()
-            .map(|(hash, _)| hash.as_str())
-            .collect();
-        assert_eq!(order, ["a1", "b1", "A", "B", "h1"]);
+        let order: Vec<String> = found.intents.iter().map(|(hash, _)| hash.clone()).collect();
+        assert_eq!(order, hashes(&["a1", "b1", "A", "B", "h1"]));
     }
 
     /// A package reads only its own range: `b1` is before beta's base.
@@ -742,7 +726,7 @@ mod tests {
                 "log",
                 log(&[("b1", "fix(beta): b1"), ("h1", "fix(alpha): h1")]),
             ),
-            ("diff-tree --stdin", Reply::said("\u{1}b1\0\u{1}h1\0")),
+            ("diff-tree --stdin", tree(&[("b1", &[]), ("h1", &[])])),
         ]);
         let ws = workspace(&["alpha", "beta"]);
         // Ranges list in base order, so `a-old` answers first.
@@ -758,7 +742,7 @@ mod tests {
             .iter()
             .map(|(hash, intent)| (hash.as_str(), intent.packages().iter().collect()))
             .collect();
-        assert_eq!(named, [("h1", vec![&cargo("alpha")])]);
+        assert_eq!(named, [(hash_of("h1").as_str(), vec![&cargo("alpha")])]);
     }
 
     /// A scope naming nothing is reported only while every range holds the
@@ -777,7 +761,7 @@ mod tests {
             ),
             (
                 "diff-tree --stdin",
-                Reply::said("\u{1}x1\0\nREADME.md\0\u{1}x2\0\nREADME.md\0"),
+                tree(&[("x1", &["README.md"]), ("x2", &["README.md"])]),
             ),
         ]);
         let ws = workspace(&["alpha", "beta"]);
@@ -788,8 +772,8 @@ mod tests {
             |_| true,
         )
         .expect("intents");
-        let reported: Vec<&str> = found.unresolved.iter().map(|u| u.commit.as_str()).collect();
-        assert_eq!(reported, ["x2"]);
+        let reported: Vec<String> = found.unresolved.iter().map(|u| u.commit.clone()).collect();
+        assert_eq!(reported, hashes(&["x2"]));
     }
 
     /// The paths named a package, just not one this read covers, so the scope
@@ -800,7 +784,7 @@ mod tests {
             ("log", log(&[("x1", "fix(typo): p")])),
             (
                 "diff-tree --stdin",
-                Reply::said("\u{1}x1\0\npending/src/lib.rs\0"),
+                tree(&[("x1", &["pending/src/lib.rs"])]),
             ),
         ]);
         let ws = workspace(&["alpha", "pending"]);
@@ -834,7 +818,7 @@ mod tests {
             ),
             (
                 "diff-tree --stdin",
-                Reply::said(b"\x01x1\0\nbad\xff\0".to_vec()),
+                Reply::said([b"\x01", hash_of("x1").as_bytes(), b"\0\nbad\xff\0"].concat()),
             ),
             ("diff-tree", Reply::said(b"bad\xff\0".to_vec())),
         ]);

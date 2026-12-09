@@ -581,21 +581,19 @@ impl Advertised {
 }
 
 pub(crate) fn first_remote(git: &Git) -> Result<Option<String>, CliError> {
-    let stdout = git.text(Op::RemoteNames)?;
-    Ok(preferred_remote(&stdout))
+    Ok(preferred_remote(&git.remote_names()?))
 }
 
-fn preferred_remote(stdout: &str) -> Option<String> {
-    let remotes: Vec<String> = stdout
-        .lines()
-        .map(str::trim)
+fn preferred_remote(remotes: &[String]) -> Option<String> {
+    let remotes: Vec<&str> = remotes
+        .iter()
+        .map(|name| name.trim())
         .filter(|name| !name.is_empty())
-        .map(String::from)
         .collect();
-    if remotes.iter().any(|name| name == "origin") {
+    if remotes.contains(&"origin") {
         return Some(String::from("origin"));
     }
-    remotes.into_iter().next()
+    remotes.first().map(|name| (*name).to_owned())
 }
 
 /// Peeled `^{}` suffixes are stripped so a peeled-only listing still yields
@@ -1450,11 +1448,13 @@ mod tests {
 
     #[test]
     fn preferred_remote_picks_origin_even_when_it_is_not_first() {
-        assert_eq!(
-            preferred_remote("extra\norigin\n").as_deref(),
-            Some("origin")
-        );
-        assert_eq!(preferred_remote("upstream\n").as_deref(), Some("upstream"));
-        assert_eq!(preferred_remote(""), None);
+        let pick = |names: &[&str]| {
+            let names: Vec<String> = names.iter().map(|name| (*name).to_owned()).collect();
+            preferred_remote(&names)
+        };
+        assert_eq!(pick(&["extra", "origin"]).as_deref(), Some("origin"));
+        assert_eq!(pick(&["upstream"]).as_deref(), Some("upstream"));
+        assert_eq!(pick(&[]), None);
+        assert_eq!(pick(&["upstream\u{a0}"]).as_deref(), Some("upstream"));
     }
 }

@@ -14,6 +14,7 @@
 mod env;
 #[cfg(test)]
 mod fake;
+mod log;
 mod op;
 mod reach;
 mod reply;
@@ -26,8 +27,12 @@ use std::sync::{Mutex, OnceLock};
 use cap_std::fs::Dir;
 
 use super::CliError;
+use log::SKIP_CHECKS_ATOM;
+#[cfg(test)]
+pub(super) use log::{encode_commits, encode_file_added, hash_of};
+pub(super) use log::{FileAdded, LogCommit, RangeCommit};
 pub(super) use op::Op;
-use op::{Answer, Contact, Direction, OpShape, SKIP_CHECKS_ATOM};
+use op::{Answer, Contact, Direction, OpShape};
 use reply::split_nul_paths;
 pub(super) use reply::Reply;
 
@@ -451,6 +456,8 @@ pub(super) struct CommitText {
     pub(super) skip_checks: String,
 }
 
+type CommitListing = Result<Vec<LogCommit>, CliError>;
+
 /// Runs git in one repository.
 pub(super) struct Git {
     repo: PathBuf,
@@ -478,7 +485,7 @@ pub(super) struct Git {
     /// Read once: oakum never fetches, so a clone's depth holds for the run.
     shallow: OnceLock<Result<bool, CliError>>,
     /// [`Op::Commits`] by range, read once: no operation here moves `HEAD`.
-    commit_listings: Mutex<BTreeMap<Option<String>, Result<String, CliError>>>,
+    commit_listings: Mutex<BTreeMap<Option<String>, CommitListing>>,
     /// The base a command falls back to without `--from`, found once: no
     /// operation here moves a branch ref.
     default_base: OnceLock<Result<String, CliError>>,
@@ -581,13 +588,9 @@ impl Git {
         self.default_base.get_or_init(find).clone()
     }
 
-    /// [`Op::Commits`] for `from..HEAD`, or all of `HEAD`'s history when
-    /// `from` is `None`.
-    ///
-    /// # Errors
-    ///
-    /// The operation's own outcome class.
-    pub(super) fn commits(&self, from: Option<&str>) -> Result<String, CliError> {
+    /// The commits of `from..HEAD` (all of `HEAD` for `None`), oldest first;
+    /// a listing cut short is `unverified`.
+    pub(super) fn commits(&self, from: Option<&str>) -> Result<Vec<LogCommit>, CliError> {
         let key = from.map(str::to_owned);
         let mut listings = self
             .commit_listings
@@ -595,8 +598,30 @@ impl Git {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         listings
             .entry(key)
-            .or_insert_with(|| self.text(Op::Commits { from }))
+            .or_insert_with(|| log::parse_commits(&self.text(Op::Commits { from })?))
             .clone()
+    }
+
+    /// Each commit of `from..HEAD` with the paths it changed against its first
+    /// parent; a listing shorter than the range's count is `unverified`.
+    pub(super) fn range_changes(&self, from: &str) -> Result<Vec<RangeCommit>, CliError> {
+        let commits = log::parse_range_changes(&self.text(Op::RangeChanges { from })?)?;
+        let counted = self.text(Op::RangeCount { from })?;
+        if counted.trim().parse::<usize>().ok() != Some(commits.len()) {
+            return Err(log::cut_short("log --name-status"));
+        }
+        Ok(commits)
+    }
+
+    /// The commit that added `path` to `HEAD`'s history, `None` when none did.
+    pub(super) fn file_added_by(&self, path: &str) -> Result<Option<FileAdded>, CliError> {
+        self.optional_text(Op::FileAddedBy { path })?
+            .map(|line| log::parse_file_added(&line, path))
+            .transpose()
+    }
+
+    pub(super) fn remote_names(&self) -> Result<Vec<String>, CliError> {
+        Ok(log::parse_remote_names(&self.text(Op::RemoteNames)?))
     }
 
     pub(super) fn shallow(
@@ -1473,8 +1498,8 @@ impl Git {
         // error, no output — if the listing operation is ever itself classed
         // as contacting a remote. Two callers racing here duplicate one cheap
         // read rather than hanging.
-        let parsed = self.text(Op::RemoteNames).and_then(|names| {
-            let names: Vec<&str> = names.lines().collect();
+        let parsed = self.remote_names().and_then(|names| {
+            let names: Vec<&str> = names.iter().map(String::as_str).collect();
             let listing = self.text(Op::RemoteUrls)?;
             reach::parse_remote_urls(&listing, &names)
         });
@@ -3013,7 +3038,7 @@ mod base_tree_reads {
     use super::{Commit, Git};
     use crate::cli::Outcome;
 
-    fn git(dir: &Path, args: &[&str]) -> String {
+    pub(super) fn git(dir: &Path, args: &[&str]) -> String {
         let global = dir.join("..").join("gitconfig");
         std::fs::write(&global, "").expect("global config");
         let out = Command::new("git")

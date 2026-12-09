@@ -21,7 +21,7 @@ use serde::Serialize;
 
 use super::config::LoadedConfig;
 use super::fs::{read_resolved_text, repo_path_display};
-use super::git::{Git, Op};
+use super::git::Git;
 use super::markdown::{indent_columns, Hidden};
 use super::version::{PlanningFailure, Refusals};
 use super::write_set::{read_planned, read_text, PlannedWrite};
@@ -155,22 +155,11 @@ impl Provenance {
     ///
     /// The git read's own outcome class.
     pub(super) fn of(git: &Git, path: &str) -> Result<Option<Self>, CliError> {
-        let Some(line) = git.optional_text(Op::FileAddedBy { path })? else {
-            return Ok(None);
-        };
-        let mut fields = line.splitn(4, '\0');
-        let (Some(commit), Some(author), Some(email), Some(subject)) =
-            (fields.next(), fields.next(), fields.next(), fields.next())
-        else {
-            return Err(CliError::unverified(format!(
-                "unverified: git log for `{path}` did not print four fields"
-            )));
-        };
-        Ok(Some(Self {
-            commit: commit.to_owned(),
-            author: author.to_owned(),
-            email: email.to_owned(),
-            subject: subject.to_owned(),
+        Ok(git.file_added_by(path)?.map(|added| Self {
+            commit: added.commit,
+            author: added.author,
+            email: added.email,
+            subject: added.subject,
         }))
     }
 
@@ -1253,7 +1242,7 @@ fn civil_from_days(days: u64) -> (i32, u8, u8) {
 
 #[cfg(test)]
 mod tests {
-    use super::super::git::{Git, Reply};
+    use super::super::git::{encode_file_added, hash_of, FileAdded, Git, Reply};
     use super::{
         builtin_section, change_contexts, civil_from_days, join_blocks, left_open_by,
         pull_request_number, release_notes, repo_path_display, sort_like_the_plan_table,
@@ -2145,7 +2134,12 @@ mod tests {
         );
         let git = Git::answering([(
             "log --diff-filter=A",
-            Reply::said("sha\0Ada\0ada@example.com\0feat: x (#3)"),
+            Reply::said(encode_file_added(&FileAdded {
+                commit: hash_of("x"),
+                author: String::from("Ada"),
+                email: String::from("ada@example.com"),
+                subject: String::from("feat: x (#3)"),
+            })),
         )]);
         let found = Provenance::of(&git, ".changeset/one.md")
             .expect("four fields")

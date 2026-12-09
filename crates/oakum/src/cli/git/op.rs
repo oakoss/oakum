@@ -214,14 +214,6 @@ impl Spec {
     };
 }
 
-/// The trailer half of [`Op::CommitMessage`]'s format. A git too old to know
-/// it echoes the specifier verbatim at exit 0 (measured on 2.55 with an
-/// unknown option), which is what `commit_text`'s guard catches: the whole
-/// trailers half equals the atom while the message itself does not carry it.
-/// A genuine trailer value quoting the specifier appears in both halves, so
-/// it stays a value.
-pub(super) const SKIP_CHECKS_ATOM: &str = "%(trailers:key=skip-checks,valueonly,unfold)";
-
 /// Every git operation oakum performs.
 #[derive(Clone, Copy, Debug)]
 pub(in crate::cli) enum Op<'a> {
@@ -799,7 +791,7 @@ impl<'a> Op<'a> {
                         String::from("--no-show-signature"),
                         range.clone(),
                         String::from("--reverse"),
-                        String::from("--format=%H%x00%P%x00%s%x00%b%x00"),
+                        String::from(super::log::COMMITS_FORMAT),
                     ],
                     spec: Spec::LOSSY_ACT,
                     name: "log",
@@ -867,7 +859,7 @@ impl<'a> Op<'a> {
                 argv: vec![
                     String::from("log"),
                     String::from("--no-show-signature"),
-                    String::from("--format=%x01%H %P"),
+                    String::from(super::log::RANGE_CHANGES_FORMAT),
                     String::from("--name-status"),
                     String::from("--no-renames"),
                     String::from("--diff-merges=first-parent"),
@@ -938,7 +930,7 @@ impl<'a> Op<'a> {
                     String::from("log"),
                     String::from("--no-show-signature"),
                     String::from("-1"),
-                    format!("--format=%B%x00{SKIP_CHECKS_ATOM}"),
+                    String::from(super::log::COMMIT_MESSAGE_FORMAT),
                     String::from(commit),
                 ],
                 spec: Spec::LOSSY_ACT,
@@ -1122,7 +1114,7 @@ impl<'a> Op<'a> {
                     String::from("--diff-filter=A"),
                     String::from("-n"),
                     String::from("1"),
-                    String::from("--format=%H%x00%an%x00%ae%x00%s"),
+                    String::from(super::log::FILE_ADDED_FORMAT),
                     String::from("HEAD"),
                     String::from("--"),
                     format!(":(literal){path}"),
