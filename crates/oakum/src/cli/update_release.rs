@@ -6,16 +6,16 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use oakum::manifest::{cargo_locked_versions, pnpm_importer_key, pnpm_locked_version};
+use oakum::manifest::{cargo_locked_versions, pnpm_locked_version};
 use oakum::plan::{
-    reach, render_update_note, update_level, DependencyUpdate, Ecosystem, NoteChange, NoteLine,
-    Package, PackageId, UpdateReach, Workspace,
+    reach, render_update_note, update_level, DependencyUpdate, NoteChange, NoteLine, Package,
+    PackageId, UpdateReach, Workspace,
 };
 use semver::Version;
 
 use super::dependency_updates::{followed, verdicts_for, HeadPackages, Scope};
 use super::git::{Commit, Git, Op};
-use super::root_files::{self, RootReach};
+use super::root_files::{self, HitLock, LockHit, RootReach};
 use super::CliError;
 
 /// Whether a line names a declaration that moved or a version a lockfile
@@ -164,14 +164,24 @@ fn reached_from(
         return Ok(out);
     }
     let locks = Locks::read(git, workspace, &base, head, &hits)?;
-    for (origin, name) in &hits {
-        let owner = known(workspace, origin)?;
-        // A dependency locked on one side only came or went with its
-        // declaration, whose own change it belongs to.
-        let Some(change) = locks.change(workspace, owner, name)? else {
-            continue;
+    for hit in &hits {
+        let origin = known(workspace, &hit.origin)?;
+        let (name, change) = match (locks.change(origin, hit)?, &hit.lock) {
+            (Some(change), _) => (&hit.name, change),
+            // Nothing releases an unversioned project's declarations, so a
+            // dependency it added or dropped is named as its update.
+            (
+                None,
+                HitLock::Pnpm {
+                    through: Some(project),
+                    ..
+                },
+            ) => (project, NoteChange::DependenciesUpdated),
+            // A member's own dependency locked on one side only came or went
+            // with its declaration, whose own change it belongs to.
+            (None, _) => continue,
         };
-        for (target, via) in root_files::lock_targets(workspace, origin, managed) {
+        for (target, via) in root_files::lock_targets(workspace, &hit.origin, managed) {
             // Past a managed library, the note names the library: what moved
             // below it is its own release's to name.
             let line = match &via {
@@ -188,7 +198,7 @@ fn reached_from(
             };
             out.entry(target)
                 .or_default()
-                .add(&origin.name, Said::Locked, line);
+                .add(&hit.owner, Said::Locked, line);
         }
     }
     Ok(out)
@@ -208,9 +218,12 @@ impl Locks {
         workspace: &Workspace,
         base: &Commit,
         head: &Commit,
-        hits: &[(PackageId, String)],
+        hits: &[LockHit],
     ) -> Result<Self, CliError> {
-        let wants = |ecosystem| hits.iter().any(|(id, _)| id.ecosystem == ecosystem);
+        let wants_cargo = hits.iter().any(|hit| matches!(hit.lock, HitLock::Cargo));
+        let wants_pnpm = hits
+            .iter()
+            .any(|hit| matches!(hit.lock, HitLock::Pnpm { .. }));
         let both = |path: Option<String>| -> Result<[Option<String>; 2], CliError> {
             let Some(path) = path else {
                 return Ok([None, None]);
@@ -225,13 +238,13 @@ impl Locks {
                 .map(|(id, package)| (id, package.version().to_string()))
                 .collect())
         };
-        let (cargo, cargo_versions) = if wants(Ecosystem::Cargo) {
+        let (cargo, cargo_versions) = if wants_cargo {
             let lock = workspace.cargo_root_files().map(|(_, lock)| lock);
             (both(lock)?, [versions(base)?, versions(head)?])
         } else {
             ([None, None], [BTreeMap::new(), BTreeMap::new()])
         };
-        let pnpm = if wants(Ecosystem::Npm) {
+        let pnpm = if wants_pnpm {
             both(root_files::pnpm_lock_path(workspace))?
         } else {
             [None, None]
@@ -243,22 +256,18 @@ impl Locks {
         })
     }
 
-    /// How `owner` locked `name` from one side to the other: its versions
-    /// when they differ, an update below it when they do not, and `None` when
-    /// one side does not lock it for `owner`.
-    fn change(
-        &self,
-        workspace: &Workspace,
-        owner: &Package,
-        name: &str,
-    ) -> Result<Option<NoteChange>, CliError> {
+    /// How `hit`'s owner locked its name from one side to the other: its
+    /// versions when they differ, an update below it when they do not, and
+    /// `None` when one side does not lock it there.
+    fn change(&self, owner: &Package, hit: &LockHit) -> Result<Option<NoteChange>, CliError> {
+        let name = &hit.name;
         let unparsed = |why: String| {
             CliError::unverified(format!(
                 "unverified: the lockfile does not parse on one side of the range, so what {name} moved from cannot be named: {why}"
             ))
         };
-        let versions = match owner.id().ecosystem {
-            Ecosystem::Cargo => {
+        let versions = match &hit.lock {
+            HitLock::Cargo => {
                 let at = |side: usize| -> Result<Vec<String>, CliError> {
                     let Some(version) = self.cargo_versions[side].get(owner.id()) else {
                         return Ok(Vec::new());
@@ -279,17 +288,10 @@ impl Locks {
                 }
                 [from, to]
             }
-            Ecosystem::Npm => {
-                let Some(lock_dir) = workspace.pnpm_lock_dir() else {
-                    return Err(CliError::unverified(format!(
-                        "unverified: {} reached {name} through pnpm-lock.yaml, but the workspace oakum discovered has no pnpm lock directory to read it from, so what it moved from cannot be named; this is an oakum defect, please report it",
-                        owner.id()
-                    )));
-                };
-                let importer = pnpm_importer_key(lock_dir, owner.manifest_dir());
+            HitLock::Pnpm { importer, .. } => {
                 // pnpm writes a version's peers after it, `1.2.3(react@18)`.
                 let at = |side: usize| {
-                    pnpm_locked_version(self.pnpm[side].as_deref(), &importer, name)
+                    pnpm_locked_version(self.pnpm[side].as_deref(), importer, name)
                         .map(|version| {
                             version.map(|text| {
                                 text.split('(')
@@ -345,33 +347,7 @@ fn paired_majors(before: &[String], after: &[String]) -> ([Option<String>; 2], b
 
 #[cfg(test)]
 mod tests {
-    use oakum::plan::{Ecosystem, Package, PackageId, ResolvesDependenciesAt, Workspace};
-    use semver::Version;
-
-    use super::{paired_majors, Locks};
-
-    #[test]
-    fn an_npm_hit_without_a_pnpm_lock_directory_is_unverified() {
-        let web = Package::new(
-            PackageId::new(Ecosystem::Npm, "web"),
-            Version::new(1, 0, 0),
-            ResolvesDependenciesAt::Install,
-            true,
-            Vec::new(),
-        )
-        .with_manifest_dir("web");
-        let workspace = Workspace::new([web.clone()]).expect("workspace");
-        let locks = Locks {
-            cargo: [None, None],
-            pnpm: [None, None],
-            cargo_versions: Default::default(),
-        };
-        let err = locks
-            .change(&workspace, &web, "is-odd")
-            .expect_err("no lock directory to read");
-        assert!(err.is_unverified(), "{err:?}");
-        assert!(err.detail().contains("is-odd"), "{err:?}");
-    }
+    use super::paired_majors;
 
     fn read(before: &[&str], after: &[&str]) -> ([Option<String>; 2], bool) {
         let owned = |side: &[&str]| side.iter().map(|v| (*v).to_owned()).collect::<Vec<_>>();

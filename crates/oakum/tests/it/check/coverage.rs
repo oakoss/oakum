@@ -2794,6 +2794,244 @@ fn a_lock_entry_releases_a_member_outside_the_lockfiles_directory() {
     assert!(changelog.contains("is-odd 3.0.1 → 3.0.2"), "{changelog}");
 }
 
+/// `cli` (a `bin`, version 1.0.0) takes `lib` under `section` through
+/// `hops`, unversioned workspace projects that link each to the next, the
+/// last to `lib`; `lib` is unversioned too and takes `is-odd` 3.0.1. `sides`
+/// makes, from that lockfile, the tagged side and the side a later commit
+/// writes.
+fn unversioned_locked_workspace(
+    label: &str,
+    section: &str,
+    hops: &[&str],
+    sides: impl Fn(&str) -> Sides,
+) -> Fixture {
+    let root = temp_git_repo(label);
+    write_pinned_config(&root, BINARY_VERSION, "dependency-updates = \"release\"\n");
+    fs::write(
+        root.join("package.json"),
+        "{\"name\":\"root\",\"private\":true}\n",
+    )
+    .expect("root");
+    fs::write(
+        root.join("pnpm-workspace.yaml"),
+        "packages:\n  - 'packages/*'\n",
+    )
+    .expect("workspace");
+    let chain: Vec<&str> = std::iter::once("cli")
+        .chain(hops.iter().copied())
+        .chain(["lib"])
+        .collect();
+    let importers: Vec<String> = chain
+        .windows(2)
+        .map(|pair| {
+            let (name, next) = (pair[0], pair[1]);
+            let (version, key) = if name == "cli" {
+                (r#""version":"1.0.0","bin":{"cli":"index.js"},"#, section)
+            } else {
+                (r#""private":true,"#, "dependencies")
+            };
+            fs::create_dir_all(root.join("packages").join(name)).expect("member");
+            fs::write(
+                root.join("packages").join(name).join("package.json"),
+                format!("{{\"name\":\"{name}\",{version}\"{key}\":{{\"{next}\":\"workspace:*\"}}}}\n"),
+            )
+            .expect("manifest");
+            format!(
+                "\n  packages/{name}:\n    {key}:\n      {next}:\n        specifier: workspace:*\n        version: link:../{next}\n"
+            )
+        })
+        .collect();
+    fs::create_dir_all(root.join("packages/lib")).expect("lib");
+    let importers = importers.concat();
+    let [base, head] = sides(&format!(
+        "lockfileVersion: '9.0'\n\nsettings:\n  autoInstallPeers: true\n  excludeLinksFromLockfile: false\n\nimporters:\n\n  .: {{}}\n{importers}\n  packages/lib:\n    dependencies:\n      is-odd:\n        specifier: ^3.0.0\n        version: 3.0.1\n\npackages:\n\n  is-odd@3.0.1:\n    resolution: {{integrity: sha512-odd}}\n\nsnapshots:\n\n  is-odd@3.0.1: {{}}\n"
+    ));
+    let write = |(lock, dependencies): &(String, String)| {
+        fs::write(root.join("pnpm-lock.yaml"), lock).expect("lock");
+        fs::write(
+            root.join("packages/lib/package.json"),
+            format!("{{\"name\":\"lib\",\"private\":true,\"dependencies\":{{{dependencies}}}}}\n"),
+        )
+        .expect("lib manifest");
+    };
+    write(&base);
+    commit(&root, "init");
+    git(&root, &["tag", "cli/v1.0.0"]);
+    write(&head);
+    commit(&root, "fix(deps): refresh the lock");
+    root
+}
+
+const LIB_DEPENDENCIES: &str = r#""is-odd":"^3.0.0""#;
+
+/// Each side's lockfile beside `lib`'s `dependencies`.
+type Sides = [(String, String); 2];
+
+fn is_odd_moves(lock: &str) -> Sides {
+    [
+        (lock.to_owned(), LIB_DEPENDENCIES.to_owned()),
+        (lock.replace("3.0.1", "3.0.2"), LIB_DEPENDENCIES.to_owned()),
+    ]
+}
+
+#[test]
+fn a_lock_entry_reaches_through_unversioned_projects() {
+    for (label, hops, through) in [
+        ("lock-unversioned", &[][..], "lib > is-odd"),
+        (
+            "lock-unversioned-hops",
+            &["glue"][..],
+            "glue > lib > is-odd",
+        ),
+    ] {
+        let root = unversioned_locked_workspace(label, "dependencies", hops, is_odd_moves);
+        covered_by_update(
+            &root,
+            "HEAD~1",
+            &format!("cli (npm) (via pnpm-lock.yaml: {through})"),
+        );
+        let (code, stdout, stderr) = oakum_exit(&root, &["version"]);
+        assert_eq!(code, Some(0), "{stdout}{stderr}");
+        let changelog =
+            fs::read_to_string(root.join("packages/cli/CHANGELOG.md")).expect("changelog");
+        assert!(changelog.contains("is-odd 3.0.1 → 3.0.2"), "{changelog}");
+    }
+}
+
+/// Nothing releases an unversioned project's declarations, so a dependency it
+/// adds or drops is named as an update of the project the member links to;
+/// a member's own added dependency belongs to its declaration.
+#[test]
+fn a_one_sided_lock_entry_is_an_update_only_under_an_unversioned_project() {
+    let with = |lock: &str| {
+        (
+            lock.replace(
+                "        version: 3.0.1\n\npackages:",
+                "        version: 3.0.1\n      left-pad:\n        specifier: ^1.3.0\n        version: 1.3.0\n\npackages:",
+            )
+            .replace(
+                "\nsnapshots:\n",
+                "  left-pad@1.3.0:\n    resolution: {integrity: sha512-pad}\n\nsnapshots:\n",
+            ) + "\n  left-pad@1.3.0: {}\n",
+            format!(r#"{LIB_DEPENDENCIES},"left-pad":"^1.3.0""#),
+        )
+    };
+    let without = |lock: &str| (lock.to_owned(), LIB_DEPENDENCIES.to_owned());
+    let added = |lock: &str| [without(lock), with(lock)];
+    let dropped = |lock: &str| [with(lock), without(lock)];
+    let sides: [&dyn Fn(&str) -> Sides; 2] = [&added, &dropped];
+    for (label, hops, sides, through, named, unnamed) in [
+        (
+            "lock-unversioned-added",
+            &[][..],
+            sides[0],
+            "lib > left-pad",
+            "lib",
+            None,
+        ),
+        (
+            "lock-unversioned-dropped",
+            &[][..],
+            sides[1],
+            "lib > left-pad",
+            "lib",
+            None,
+        ),
+        (
+            "lock-unversioned-added-hops",
+            &["glue"][..],
+            sides[0],
+            "glue > lib > left-pad",
+            "glue",
+            Some("lib"),
+        ),
+    ] {
+        let root = unversioned_locked_workspace(label, "dependencies", hops, sides);
+        covered_by_update(
+            &root,
+            "HEAD~1",
+            &format!("cli (npm) (via pnpm-lock.yaml: {through})"),
+        );
+        let (code, stdout, stderr) = oakum_exit(&root, &["version"]);
+        assert_eq!(code, Some(0), "{stdout}{stderr}");
+        let changelog =
+            fs::read_to_string(root.join("packages/cli/CHANGELOG.md")).expect("changelog");
+        assert!(
+            changelog.contains(&format!("- {named} (its dependencies updated)")),
+            "{changelog}"
+        );
+        if let Some(unnamed) = unnamed {
+            assert!(
+                !changelog.contains(&format!("- {unnamed} (")),
+                "{changelog}"
+            );
+        }
+    }
+
+    let root = locked_workspace(
+        "lock-own-added",
+        "dependency-updates = \"release\"\n",
+        LOCKED,
+        LOCKED,
+    );
+    fs::write(
+        root.join("packages/cli/package.json"),
+        r#"{"name":"cli","version":"1.0.0","bin":{"cli":"index.js"},"dependencies":{"lib":"workspace:^","left-pad":"^1.3.0"}}"#,
+    )
+    .expect("cli manifest");
+    fs::write(
+        root.join("pnpm-lock.yaml"),
+        LOCKED
+            .replace(
+                "        version: link:../lib\n",
+                "        version: link:../lib\n      left-pad:\n        specifier: ^1.3.0\n        version: 1.3.0\n",
+            )
+            .replace(
+                "\nsnapshots:\n",
+                "  left-pad@1.3.0:\n    resolution: {integrity: sha512-pad}\n\nsnapshots:\n",
+            )
+            + "\n  left-pad@1.3.0: {}\n",
+    )
+    .expect("lock");
+    commit(&root, "feat: left-pad");
+    let (code, stdout, stderr) = oakum_exit(&root, &["version"]);
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    assert!(stdout.contains("versioned nothing"), "{stdout}");
+    assert!(!root.join("packages/cli/CHANGELOG.md").exists(), "{stdout}");
+}
+
+#[test]
+fn a_link_cycle_among_unversioned_projects_ends() {
+    let cycle = |lock: &str| {
+        let lock = lock.replace(
+            "  packages/lib:\n    dependencies:\n",
+            "  packages/lib:\n    dependencies:\n      glue:\n        specifier: workspace:*\n        version: link:../glue\n",
+        );
+        is_odd_moves(&lock)
+            .map(|(lock, dependencies)| (lock, format!(r#""glue":"workspace:*",{dependencies}"#)))
+    };
+    let root =
+        unversioned_locked_workspace("lock-unversioned-cycle", "dependencies", &["glue"], cycle);
+    covered_by_update(
+        &root,
+        "HEAD~1",
+        "cli (npm) (via pnpm-lock.yaml: glue > lib > is-odd)",
+    );
+}
+
+/// A development link builds nothing in.
+#[test]
+fn a_dev_link_to_an_unversioned_project_reaches_nothing() {
+    let root =
+        unversioned_locked_workspace("lock-unversioned-dev", "devDependencies", &[], is_odd_moves);
+    let (code, stdout, stderr) = oakum_exit(&root, &["check", "--strict", "--from", "HEAD~1"]);
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    assert!(
+        stdout.contains("coverage: no version-managed package changed"),
+        "{stdout}"
+    );
+}
+
 #[test]
 fn generate_writes_nothing_for_a_lock_fix() {
     let root = locked_workspace(

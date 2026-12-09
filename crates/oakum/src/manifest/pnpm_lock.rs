@@ -31,7 +31,7 @@ mod reach;
 
 pub use drift::{pnpm_lock_drift, PnpmLockDrift, PnpmLockDrifted, PnpmManifest};
 pub use installed::{pnpm_installed, pnpm_recorded, PnpmInstalled};
-pub use reach::{pnpm_lock_reach, pnpm_locked_version};
+pub use reach::{pnpm_importer_links, pnpm_lock_reach, pnpm_locked_version};
 
 /// The importer key pnpm uses for a member: its directory relative to the
 /// lockfile's, `.` for the same directory, and `../` steps for a member
