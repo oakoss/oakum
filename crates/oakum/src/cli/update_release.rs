@@ -220,10 +220,10 @@ impl Locks {
         head: &Commit,
         hits: &[LockHit],
     ) -> Result<Self, CliError> {
-        let wants = |pnpm: bool| {
-            hits.iter()
-                .any(|hit| matches!(hit.lock, HitLock::Pnpm { .. }) == pnpm)
-        };
+        let wants_cargo = hits.iter().any(|hit| matches!(hit.lock, HitLock::Cargo));
+        let wants_pnpm = hits
+            .iter()
+            .any(|hit| matches!(hit.lock, HitLock::Pnpm { .. }));
         let both = |path: Option<String>| -> Result<[Option<String>; 2], CliError> {
             let Some(path) = path else {
                 return Ok([None, None]);
@@ -238,13 +238,13 @@ impl Locks {
                 .map(|(id, package)| (id, package.version().to_string()))
                 .collect())
         };
-        let (cargo, cargo_versions) = if wants(false) {
+        let (cargo, cargo_versions) = if wants_cargo {
             let lock = workspace.cargo_root_files().map(|(_, lock)| lock);
             (both(lock)?, [versions(base)?, versions(head)?])
         } else {
             ([None, None], [BTreeMap::new(), BTreeMap::new()])
         };
-        let pnpm = if wants(true) {
+        let pnpm = if wants_pnpm {
             both(root_files::pnpm_lock_path(workspace))?
         } else {
             [None, None]

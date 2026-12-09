@@ -533,52 +533,78 @@ fn lock_reach(
         .filter(|package| package.id().ecosystem == Ecosystem::Npm)
         .map(|package| (pnpm_importer_key(dir, package.manifest_dir()), package.id()))
         .collect();
-    let mut linked_by: BTreeMap<String, BTreeSet<(String, String)>> = BTreeMap::new();
-    for (side, text) in [("base", &base_text), ("head", &head_text)] {
-        for (linker, links) in
-            pnpm_importer_links(text.as_deref(), dir).map_err(|err| unparsed(side, err))?
-        {
-            for (name, target) in links {
-                linked_by
-                    .entry(target)
-                    .or_default()
-                    .insert((linker.clone(), name));
-            }
-        }
-    }
+    let linked_by = linked_by(
+        dir,
+        [
+            ("base", base_text.as_deref()),
+            ("head", head_text.as_deref()),
+        ],
+    )
+    .map_err(|(side, err)| unparsed(side, err))?;
     let mut out: BTreeMap<PackageId, BTreeSet<LockedEntry>> = BTreeMap::new();
     for (importer, names) in reached {
-        let mut add = |member: &PackageId, via: &[String]| {
+        for (member, via) in reaching_members(&importer, &members, &linked_by) {
             out.entry(member.clone())
                 .or_default()
                 .extend(names.iter().map(|name| LockedEntry {
                     file: path.clone(),
                     importer: importer.clone(),
-                    via: via.to_vec(),
+                    via: via.clone(),
                     name: name.clone(),
                 }));
-        };
-        if let Some(member) = members.get(&importer) {
-            add(member, &[]);
-            continue;
         }
-        // An importer no member owns is an unversioned project: what it locks
-        // reaches the members that link to it, past other unversioned ones.
-        let mut seen = BTreeSet::from([importer.clone()]);
-        let mut queue = std::collections::VecDeque::from([(importer.clone(), Vec::new())]);
-        while let Some((at, via)) = queue.pop_front() {
-            for (linker, name) in linked_by.get(&at).into_iter().flatten() {
-                let mut via = via.clone();
-                via.insert(0, name.clone());
-                if let Some(member) = members.get(linker) {
-                    add(member, &via);
-                } else if seen.insert(linker.clone()) {
-                    queue.push_back((linker.clone(), via));
-                }
+    }
+    Ok(out)
+}
+
+/// Each linked importer key, with every importer key that links to it and the
+/// name it links by.
+type LinkedBy = BTreeMap<String, BTreeSet<(String, String)>>;
+
+/// The links either side of a comparison holds.
+fn linked_by(
+    dir: &str,
+    sides: [(&'static str, Option<&str>); 2],
+) -> Result<LinkedBy, (&'static str, String)> {
+    let mut out = LinkedBy::new();
+    for (side, text) in sides {
+        for (linker, links) in pnpm_importer_links(text, dir).map_err(|err| (side, err))? {
+            for (name, target) in links {
+                out.entry(target)
+                    .or_default()
+                    .insert((linker.clone(), name));
             }
         }
     }
     Ok(out)
+}
+
+/// The members a change under `importer` reaches, each with the link names on
+/// the way, its own first: the member that owns `importer`, or else, as for an
+/// unversioned project, the members that link to it past others no member owns.
+fn reaching_members<'a>(
+    importer: &str,
+    members: &BTreeMap<String, &'a PackageId>,
+    linked_by: &LinkedBy,
+) -> Vec<(&'a PackageId, Vec<String>)> {
+    if let Some(member) = members.get(importer) {
+        return vec![(*member, Vec::new())];
+    }
+    let mut out = Vec::new();
+    let mut seen = BTreeSet::from([importer.to_owned()]);
+    let mut queue = std::collections::VecDeque::from([(importer.to_owned(), Vec::new())]);
+    while let Some((at, via)) = queue.pop_front() {
+        for (linker, name) in linked_by.get(&at).into_iter().flatten() {
+            let mut via = via.clone();
+            via.insert(0, name.clone());
+            if let Some(member) = members.get(linker) {
+                out.push((*member, via));
+            } else if seen.insert(linker.clone()) {
+                queue.push_back((linker.clone(), via));
+            }
+        }
+    }
+    out
 }
 
 /// The npm members whose runtime dependencies take a catalog entry that moved.
@@ -839,5 +865,89 @@ mod tests {
         assert_eq!(joined("js", "."), "js");
         assert_eq!(joined("", "packages/a"), "packages/a");
         assert_eq!(joined("js", "packages/a"), "js/packages/a");
+    }
+
+    fn lock_linking(importer: &str, name: &str) -> String {
+        format!(
+            "lockfileVersion: '9.0'\n\nimporters:\n\n  packages/{importer}:\n    dependencies:\n      {name}:\n        specifier: workspace:*\n        version: link:../{name}\n"
+        )
+    }
+
+    fn npm(name: &str) -> PackageId {
+        PackageId::new(Ecosystem::Npm, name)
+    }
+
+    /// `(target, linker, name)` under `packages/`.
+    fn links(pairs: &[(&str, &str, &str)]) -> LinkedBy {
+        let mut out = LinkedBy::new();
+        for (target, linker, name) in pairs {
+            out.entry(format!("packages/{target}"))
+                .or_default()
+                .insert((format!("packages/{linker}"), (*name).to_owned()));
+        }
+        out
+    }
+
+    /// A link on either side counts: one added or removed in the range still
+    /// leads to what the other side bundled.
+    #[test]
+    fn links_from_either_side_are_followed() {
+        let base = lock_linking("cli", "lib");
+        let head = lock_linking("app", "lib");
+        assert_eq!(
+            linked_by("", [("base", Some(&base)), ("head", Some(&head))]).expect("parses"),
+            links(&[("lib", "cli", "lib"), ("lib", "app", "lib")])
+        );
+    }
+
+    #[test]
+    fn an_unowned_importer_reaches_the_members_linking_to_it() {
+        let (cli, app) = (npm("cli"), npm("app"));
+        let members = BTreeMap::from([
+            (String::from("packages/cli"), &cli),
+            (String::from("packages/app"), &app),
+        ]);
+        let via = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect();
+        assert_eq!(
+            reaching_members("packages/cli", &members, &BTreeMap::new()),
+            vec![(&cli, Vec::new())]
+        );
+        // glue and lib link to each other; cli links to glue, app to lib.
+        let linked = links(&[
+            ("glue", "cli", "glue"),
+            ("glue", "lib", "glue"),
+            ("lib", "glue", "lib"),
+            ("lib", "app", "lib"),
+        ]);
+        assert_eq!(
+            reaching_members("packages/lib", &members, &linked),
+            vec![(&app, via(&["lib"])), (&cli, via(&["glue", "lib"]))]
+        );
+    }
+
+    #[test]
+    fn a_hit_through_unversioned_projects_is_owned_by_the_last() {
+        let reach = RootReach {
+            locked: BTreeMap::from([(
+                npm("cli"),
+                BTreeSet::from([LockedEntry {
+                    file: String::from("pnpm-lock.yaml"),
+                    importer: String::from("packages/lib"),
+                    via: vec![String::from("glue"), String::from("lib")],
+                    name: String::from("is-odd"),
+                }]),
+            )]),
+            ..RootReach::default()
+        };
+        let hits = reach.lock_hits();
+        let [hit] = hits.as_slice() else {
+            panic!("one hit");
+        };
+        assert_eq!(hit.owner, "lib");
+        let HitLock::Pnpm { importer, through } = &hit.lock else {
+            panic!("a pnpm hit");
+        };
+        assert_eq!(importer, "packages/lib");
+        assert_eq!(through.as_deref(), Some("glue"));
     }
 }
