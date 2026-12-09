@@ -535,7 +535,7 @@ fn lock_reach(
         .map_err(|(side, err)| unparsed(side, err))?;
     let members: BTreeMap<String, &PackageId> = workspace
         .packages()
-        .filter(|package| package.id().ecosystem == Ecosystem::Npm)
+        .filter(|package| package.manager() == lock.manager())
         .map(|package| (lock.importer(package.manifest_dir()), package.id()))
         .collect();
     let linked_by = linked_by(

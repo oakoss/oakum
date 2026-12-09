@@ -29,6 +29,15 @@ impl CargoRoot {
         self.linked = Some((manifest, lock));
         self
     }
+
+    /// The root `Cargo.toml`, repository-relative.
+    #[must_use]
+    pub fn manifest(&self, reading: Reading) -> String {
+        match (reading, &self.linked) {
+            (Reading::Followed, Some((manifest, _))) => manifest.clone(),
+            _ => super::in_dir(&self.dir, PackageManager::Cargo.manifest_name()),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
