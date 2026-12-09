@@ -11,10 +11,10 @@ use oakum::plan::{
 };
 use oakum::state::{Blocked, Coverage, CoverageOutcome, ReleaseState, RenderTarget, Unlinked};
 
+use super::base_ref::BaseRef;
 use super::config::{intent_names_unmanaged, LoadedConfig, PlanIntentSource};
 use super::coverage::{self, CoverageReading};
-use super::generate::resolve_from_ref;
-use super::git::{Git, Op};
+use super::git::Git;
 use super::intent::{load_plan_intent, DroppedIntent, PlanIntent};
 use super::lockfiles;
 use super::preconditions;
@@ -23,7 +23,6 @@ use super::repository;
 use super::say_err;
 use super::tags::TagHistory;
 use super::verdict::verdict_line;
-use super::version::MergeInto;
 use super::workspace::discover_validated;
 use super::CliError;
 
@@ -159,9 +158,7 @@ pub(super) fn release_state(
     target: RenderTarget,
     mode: CoverageMode,
 ) -> Result<(ReleaseState, NextStep), CliError> {
-    if let Some(from) = from {
-        require_ref(&Git::at_repository(repo)?, from)?;
-    }
+    BaseRef::new(&Git::at_repository(repo)?, from).require()?;
     let Discovered {
         workspace,
         git,
@@ -170,10 +167,11 @@ pub(super) fn release_state(
         updates,
         dropped,
     } = Discovered::read(repo, config, from)?;
+    let base_ref = BaseRef::new(&git, from);
     let mut generate_from = None;
     let coverage = resolve_coverage(
-        resolve_from_ref(&git, from)
-            .map_err(CliError::from)
+        base_ref
+            .resolve()
             .and_then(|base| CoverageReading::read(&git, repo, &workspace, config, &base))
             .and_then(|reading| {
                 generate_from = reading.generate_from(config);
@@ -209,8 +207,8 @@ pub(super) fn release_state(
         target,
         RenderTarget::Status | RenderTarget::Comment | RenderTarget::Summary
     ) {
-        let base = resolve_from_ref(&git, from).map_err(|err| err.to_string());
-        let merge_into = merge_into(&git, from, base.as_deref().map_err(String::as_str))?;
+        let base = base_ref.resolve().map_err(|err| err.to_string());
+        let merge_into = base_ref.merge_into(base.as_deref().map_err(String::as_str))?;
         blocked.extend(
             super::version::blocked_by_planning(
                 &super::version::PlanningInput {
@@ -249,65 +247,6 @@ pub(super) fn release_state(
         state
     };
     Ok((state, next))
-}
-
-/// There `version` runs on this tree, with no merge to supply provenance; CI's
-/// detached pull-request checkout is not on it.
-/// Where `status` and `check` read provenance from; the branch is asked only
-/// once a base resolved, so a directory git cannot open reports as before.
-pub(super) fn merge_into<'a>(
-    git: &Git,
-    from: Option<&str>,
-    base: Result<&'a str, &'a str>,
-) -> Result<MergeInto<'a>, CliError> {
-    Ok(match base {
-        Ok(_) if on_base_branch(git, from)? => MergeInto::BaseBranch,
-        base => MergeInto::Base(base),
-    })
-}
-
-fn on_base_branch(git: &Git, from: Option<&str>) -> Result<bool, CliError> {
-    let Some(branch) = git.optional_text(Op::CurrentBranch)? else {
-        return Ok(false);
-    };
-    Ok(match from {
-        Some(base) => {
-            if base.strip_prefix("refs/heads/") == Some(branch.as_str()) {
-                return Ok(true);
-            }
-            let base = base.strip_prefix("refs/remotes/").unwrap_or(base);
-            base == branch || base.split_once('/').is_some_and(|(_, rest)| rest == branch)
-        }
-        None => matches!(branch.as_str(), "main" | "master"),
-    })
-}
-
-/// A `--from` git does not have is refused in `check`'s words before any
-/// look reads it, whatever the config reads intent from.
-pub(super) fn require_ref(git: &Git, from: &str) -> Result<(), CliError> {
-    if names_a_ref(git, from)? {
-        return Ok(());
-    }
-    Err(CliError::new(format!(
-        "no base ref to diff from (git has no `{from}`)"
-    )))
-}
-
-/// Whether git has the `--from` a user typed; `check` asks the same.
-pub(super) fn names_a_ref(git: &Git, from: &str) -> Result<bool, CliError> {
-    // `rev-parse --verify` echoes a full object id without looking it up;
-    // `^{object}` does. Only for an id: after `:/` it would join the pattern.
-    let lookup = if is_object_id(from) {
-        format!("{from}^{{object}}")
-    } else {
-        from.to_owned()
-    };
-    git.predicate(Op::RefExists { reference: &lookup })
-}
-
-/// A full SHA-1 or SHA-256 object id.
-fn is_object_id(from: &str) -> bool {
-    matches!(from.len(), 40 | 64) && from.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 /// For `status` alone: on a pull request's comment or job summary a deliberate

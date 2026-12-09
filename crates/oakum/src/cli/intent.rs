@@ -12,6 +12,7 @@ use oakum::state::{ReleaseState, ReleasingCommit, UnresolvedScope};
 use oakum::tags::{intent_base, IntentBase};
 use serde::Serialize;
 
+use super::base_ref::BaseRef;
 use super::changelog::{has_version_section, Owner};
 use super::config::{
     load_config, named_by_a_commit, tag_managed_ids, unresolved_scope_line, LoadedConfig,
@@ -20,7 +21,7 @@ use super::config::{
 use super::coverage::Standing;
 use super::deliver_out;
 use super::fs::{repo_path_display, resolve_capability_path};
-use super::generate::{commit_intents, resolve_from_ref, CommitIntents, CommitRanges, CommitTypes};
+use super::generate::{commit_intents, CommitIntents, CommitRanges, CommitTypes};
 use super::git::Git;
 use super::repository::{self, Repository};
 use super::tags::TagHistory;
@@ -221,7 +222,7 @@ pub(super) fn releaseless_commits(
         return Ok(BranchCommits::default());
     }
     super::coverage::refuse_shallow(git)?;
-    let ranges = CommitRanges::from_base(&resolve_from_ref(git, Some(base))?, workspace);
+    let ranges = CommitRanges::from_base(base, workspace);
     let managed = |package: &oakum::plan::Package| config.version_managed(package);
     let CommitIntents {
         intents,
@@ -312,7 +313,7 @@ fn load_intent(
         PlanIntentSource::CommitsOnly => {
             let (ranges, awaiting_tag) = match from {
                 Some(from) => (
-                    CommitRanges::from_base(&resolve_from_ref(git, Some(from))?, workspace),
+                    CommitRanges::from_base(&BaseRef::new(git, Some(from)).resolve()?, workspace),
                     Vec::new(),
                 ),
                 None => ranges_since_tags(git, history, repo, workspace, config)?,
@@ -376,7 +377,7 @@ fn release_updates(
     }
     let managed = |package: &Package| config.version_managed(package);
     let (bases, unread): (BTreeMap<PackageId, String>, Vec<PackageId>) = if let Some(from) = from {
-        let base = resolve_from_ref(git, Some(from))?;
+        let base = BaseRef::new(git, Some(from)).resolve()?;
         let bases = workspace
             .packages()
             .filter(|package| managed(package))
@@ -450,7 +451,7 @@ fn ranges_since(
     let mut merge_base: Option<String> = None;
     let mut since_merge_base = || -> Result<Option<String>, Box<dyn std::error::Error>> {
         if merge_base.is_none() {
-            merge_base = Some(resolve_from_ref(git, None)?);
+            merge_base = Some(BaseRef::new(git, None).resolve()?);
         }
         Ok(merge_base.clone())
     };

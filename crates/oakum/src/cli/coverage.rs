@@ -8,10 +8,11 @@ use oakum::plan::{
 use oakum::state::{BumpName, ChangedPackage, CoverSource, Coverage, ReleasingCommit};
 use oakum::tags::Declared;
 
+use super::base_ref::BaseRef;
 use super::changelog;
 use super::config::{LoadedConfig, PlanIntentSource};
 use super::dependency_updates::{self, Ask, HeadPackages, Verdicts};
-use super::generate::{resolve_from_ref, CommitTypes};
+use super::generate::CommitTypes;
 use super::git::{Commit, Followed, Git, Op, RangeCommit};
 use super::intent::{load_coverage_intent, BranchCommits, DroppedIntent, PlanIntent};
 use super::reasons;
@@ -612,7 +613,7 @@ fn changed_paths(
     // clones that way by default, which makes this the common CI shape rather
     // than an edge one.
     refuse_shallow(git)?;
-    let base = resolve_from_ref(git, from)?;
+    let base = BaseRef::new(git, from).resolve()?;
     let dirs: BTreeSet<&str> = workspace.packages().map(Package::manifest_dir).collect();
     let released = written_only_by_version_commits(git, &base, &dirs, |commit, dir| {
         released_in(git, workspace, commit, dir)
