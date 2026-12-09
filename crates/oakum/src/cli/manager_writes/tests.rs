@@ -28,12 +28,21 @@ fn apply_manager_writes(
     Ok(commit_writes(dir, &write_set.writes())?)
 }
 
-/// A stop is the error. A dependency-free package with no manifest gets one
-/// naming its version, so a fixture writes only the files its test is about.
 fn plan_manager_writes(
     dir: &Dir,
     workspace: &Workspace,
     new_versions: &BTreeMap<PackageId, Version>,
+) -> Result<(WriteSet, Vec<BoxError>), BoxError> {
+    plan_manager_writes_with(dir, workspace, new_versions, |_, _| Ok(()))
+}
+
+/// A stop is the error. A dependency-free package with no manifest gets one
+/// naming its version, so a fixture writes only the files its test is about.
+fn plan_manager_writes_with(
+    dir: &Dir,
+    workspace: &Workspace,
+    new_versions: &BTreeMap<PackageId, Version>,
+    extras: impl FnOnce(&mut WriteSet, &mut Refusals) -> Result<(), PlanningFailure>,
 ) -> Result<(WriteSet, Vec<BoxError>), BoxError> {
     for package in workspace.packages() {
         let path = package.manifest_path();
@@ -72,7 +81,7 @@ fn plan_manager_writes(
     let planned = ManagerWrites::with_bumps(dir, workspace, bumps).plan(
         &mut write_set,
         &mut refusals,
-        |_, _| Ok(()),
+        extras,
     );
     if let Err(failure) = planned {
         return Err(match failure {
@@ -1641,8 +1650,10 @@ mod steps {
 
     use cap_std::fs::Dir;
 
+    use std::path::Path;
+
     use super::pins::{cargo, pkg, scratch, v, workspace_with};
-    use super::{apply_manager_writes, plan_manager_writes};
+    use super::{apply_manager_writes, plan_manager_writes, plan_manager_writes_with};
 
     fn inheritor(name: &str) -> String {
         format!("[package]\nname = \"{name}\"\nversion.workspace = true\n")
@@ -1780,6 +1791,65 @@ mod steps {
         assert_eq!(
             fs::read_to_string(root.join("Cargo.lock")).unwrap(),
             lock.replace("0.1.0", "0.2.0")
+        );
+    }
+
+    #[test]
+    fn extras_see_the_members_and_not_yet_the_lockfiles() {
+        let root = scratch("extras-order");
+        fs::write(
+            root.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"crates/core\"]\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("Cargo.lock"),
+            "version = 4\n\n[[package]]\nname = \"core\"\nversion = \"0.1.0\"\n",
+        )
+        .unwrap();
+        let workspace = workspace_with([pkg(cargo("core"), "crates/core", vec![])], Some(""), None);
+
+        let dir = Dir::open_ambient_dir(&root, cap_std::ambient_authority()).unwrap();
+        let mut seen = None;
+        let (write_set, _) = plan_manager_writes_with(
+            &dir,
+            &workspace,
+            &BTreeMap::from([(cargo("core"), v("0.2.0"))]),
+            |write_set, _| {
+                seen = Some((
+                    write_set
+                        .planned(Path::new("crates/core/Cargo.toml"))
+                        .is_some(),
+                    write_set.planned(Path::new("Cargo.lock")).is_some(),
+                ));
+                Ok(())
+            },
+        )
+        .expect("plan");
+
+        assert_eq!(seen, Some((true, false)));
+        assert!(write_set.planned(Path::new("Cargo.lock")).is_some());
+    }
+
+    #[test]
+    fn a_cargo_bump_without_a_cargo_root_is_refused() {
+        let root = scratch("no-cargo-root");
+        let workspace = workspace_with([pkg(cargo("core"), "crates/core", vec![])], None, None);
+
+        let dir = Dir::open_ambient_dir(&root, cap_std::ambient_authority()).unwrap();
+        let (_, refusals) = plan_manager_writes(
+            &dir,
+            &workspace,
+            &BTreeMap::from([(cargo("core"), v("0.2.0"))]),
+        )
+        .expect("plan");
+
+        let said: Vec<String> = refusals.iter().map(ToString::to_string).collect();
+        assert_eq!(
+            said,
+            vec![
+                "cargo packages were bumped but no cargo workspace root is set, so Cargo.lock cannot be retargeted"
+            ]
         );
     }
 }

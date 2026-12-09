@@ -81,7 +81,7 @@ impl<'a> ManagerWrites<'a> {
     /// Pins, then members, then `extras`, then lockfiles: each step reads
     /// what the ones before it planned.
     pub(super) fn plan(
-        &self,
+        self,
         write_set: &mut WriteSet,
         refusals: &mut Refusals,
         extras: impl FnOnce(&mut WriteSet, &mut Refusals) -> Result<(), PlanningFailure>,

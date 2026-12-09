@@ -148,7 +148,7 @@ mod tests {
 
     use oakum::state::BlockedReason;
 
-    use super::{in_context, PlanningFailure, Refusals};
+    use super::{in_context, PlanningFailure, Refusals, Stop};
     use crate::cli::CliError;
 
     /// A file found absent was looked for; a read that failed, or a look that
@@ -185,5 +185,48 @@ mod tests {
             ));
         }
         assert_eq!(refusals.kept.len(), 3);
+    }
+
+    #[test]
+    fn a_stop_carries_the_refusals_kept_before_it() {
+        let mut refusals = Refusals::default();
+        refusals
+            .keep(
+                (BlockedReason::Manifest, None),
+                Err::<(), _>("bad key".into()),
+            )
+            .expect("kept");
+        let stopped = refusals.stopped(Stop {
+            err: "lost".into(),
+            reason: Some(BlockedReason::Lockfile),
+            kept: Vec::new(),
+        });
+        let PlanningFailure::Stopped(stop) = stopped else {
+            panic!("not a stop: {stopped:?}");
+        };
+        assert_eq!(stop.err.to_string(), "lost");
+        let kept: Vec<String> = stop.kept.iter().map(|kept| kept.err.to_string()).collect();
+        assert_eq!(kept, vec!["bad key"]);
+    }
+
+    #[test]
+    fn settling_keeps_what_was_lifted_either_way() {
+        let mut clean = Refusals::default();
+        clean.lift(String::from("lifted"));
+        assert_eq!(clean.settle().expect("settled"), vec!["lifted"]);
+
+        let mut refused = Refusals::default();
+        refused.lift(String::from("lifted"));
+        refused
+            .keep(
+                (BlockedReason::Manifest, None),
+                Err::<(), _>("bad key".into()),
+            )
+            .expect("kept");
+        let Err(PlanningFailure::Refused { refusals, lifted }) = refused.settle() else {
+            panic!("not refused");
+        };
+        assert_eq!(refusals.len(), 1);
+        assert_eq!(lifted, vec!["lifted"]);
     }
 }
