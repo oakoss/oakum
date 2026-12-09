@@ -84,6 +84,52 @@ pub fn pnpm_lock_reach(
     Ok(out)
 }
 
+/// Each importer's runtime dependencies on other workspace projects, from
+/// their `link:` entries: the dependency's name beside the importer key it
+/// links to. `lock_dir` is the lockfile's repository-relative directory.
+///
+/// # Errors
+///
+/// The lockfile does not parse.
+pub fn pnpm_importer_links(
+    lock: Option<&str>,
+    lock_dir: &str,
+) -> Result<BTreeMap<String, BTreeSet<(String, String)>>, String> {
+    let lock = parse(lock)?;
+    let mut out: BTreeMap<String, BTreeSet<(String, String)>> = BTreeMap::new();
+    for (path, importer) in &lock.importers {
+        for (name, resolved) in importer.runtime() {
+            if let Some(target) = resolved.version.strip_prefix("link:") {
+                out.entry(path.clone())
+                    .or_default()
+                    .insert((name.clone(), linked_key(lock_dir, path, target)));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The importer key of `link`, which is relative to `importer`. Joined from
+/// the repository root, since a `..` out of an importer outside `lock_dir`
+/// can come back into it.
+fn linked_key(lock_dir: &str, importer: &str, link: &str) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    for part in lock_dir
+        .split('/')
+        .chain(importer.split('/'))
+        .chain(link.split('/'))
+    {
+        match part {
+            "" | "." => {}
+            ".." if parts.last().is_some_and(|last| *last != "..") => {
+                parts.pop();
+            }
+            part => parts.push(part),
+        }
+    }
+    super::pnpm_importer_key(lock_dir, &parts.join("/"))
+}
+
 /// The version the lockfile resolves `name` to for `importer` at runtime,
 /// as its `optionalDependencies` or `dependencies` record it, pnpm's peer
 /// suffix kept and an `npm:` alias's `<target>@` dropped. `None` when the
@@ -411,6 +457,30 @@ snapshots:
             Some(String::from("@scope/real@1.0.0"))
         );
         assert_eq!(entry_key("lib", "link:../lib"), None);
+    }
+
+    #[test]
+    fn links_name_the_importer_they_reach() {
+        let lock = "lockfileVersion: '9.0'\n\nimporters:\n\n  .:\n    dependencies:\n      app:\n        specifier: workspace:*\n        version: link:packages/app\n\n  ../outside:\n    optionalDependencies:\n      lib:\n        specifier: workspace:*\n        version: link:../js/packages/lib\n      other:\n        specifier: workspace:*\n        version: link:../other\n\n  packages/app:\n    dependencies:\n      lib:\n        specifier: workspace:*\n        version: link:../lib\n      is-odd:\n        specifier: ^3.0.0\n        version: 3.0.1\n    devDependencies:\n      tools:\n        specifier: workspace:*\n        version: link:../tools\n";
+        let pair = |name: &str, key: &str| (name.to_owned(), key.to_owned());
+        assert_eq!(
+            pnpm_importer_links(Some(lock), "js").expect("parses"),
+            BTreeMap::from([
+                (
+                    String::from("."),
+                    BTreeSet::from([pair("app", "packages/app")])
+                ),
+                (
+                    String::from("../outside"),
+                    BTreeSet::from([pair("lib", "packages/lib"), pair("other", "../other")])
+                ),
+                (
+                    String::from("packages/app"),
+                    BTreeSet::from([pair("lib", "packages/lib")])
+                ),
+            ])
+        );
+        assert_eq!(linked_key("", "packages/app", "../.."), ".");
     }
 
     #[test]

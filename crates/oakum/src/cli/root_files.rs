@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use oakum::manifest::{
-    changed_catalog_entries, pnpm_importer_key, pnpm_lock_reach, root_changes,
+    changed_catalog_entries, pnpm_importer_key, pnpm_importer_links, pnpm_lock_reach, root_changes,
     runtime_catalog_uses, RootChanges, RootFile, RootFiles, RootReason,
 };
 use oakum::plan::{Bounds, Ecosystem, Package, PackageId, Workspace};
@@ -66,7 +66,51 @@ pub(super) struct RootReach {
     /// Each npm member a pnpm root file reached, with what reached it.
     pnpm: BTreeMap<PackageId, BTreeSet<Through>>,
     /// Counts only toward the packages that build it in ([`built_into`]).
-    locked: BTreeMap<PackageId, BTreeSet<Through>>,
+    locked: BTreeMap<PackageId, BTreeSet<LockedEntry>>,
+}
+
+/// A `pnpm-lock.yaml` entry that moved under `importer`, which is the member
+/// it reached or, through the projects `via` names, an unversioned project
+/// that member links to.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct LockedEntry {
+    file: String,
+    importer: String,
+    via: Vec<String>,
+    name: String,
+}
+
+impl LockedEntry {
+    fn through(&self) -> Through {
+        let mut name = self.via.join(" > ");
+        if !name.is_empty() {
+            name.push_str(" > ");
+        }
+        name.push_str(&self.name);
+        Through {
+            file: self.file.clone(),
+            name,
+        }
+    }
+}
+
+/// A lockfile row or entry a change reached `origin` through. `owner` names
+/// the package that locks `name`.
+pub(super) struct LockHit {
+    pub(super) origin: PackageId,
+    pub(super) owner: String,
+    pub(super) lock: HitLock,
+    pub(super) name: String,
+}
+
+pub(super) enum HitLock {
+    Cargo,
+    /// `importer` locks the entry; `through` is the unversioned project
+    /// `origin` links to on the way there, if any.
+    Pnpm {
+        importer: String,
+        through: Option<String>,
+    },
 }
 
 /// What a root change reached a member through, for ADR-0040's classification.
@@ -136,20 +180,30 @@ impl RootReach {
         out
     }
 
-    /// Each lockfile row or entry a change reached a package through, with
-    /// the package it reached: `Cargo.lock` by member, `pnpm-lock.yaml` by
-    /// importer.
-    pub(super) fn lock_hits(&self) -> Vec<(PackageId, String)> {
+    /// Each lockfile row or entry a change reached a package through:
+    /// `Cargo.lock` by member, `pnpm-lock.yaml` by importer.
+    pub(super) fn lock_hits(&self) -> Vec<LockHit> {
         let cargo = self.changes.members.iter().flat_map(|(id, reasons)| {
             reasons
                 .iter()
                 .filter(|reason| reason.file == RootFile::Lock)
-                .map(move |reason| (id.clone(), reason.name.clone()))
+                .map(move |reason| LockHit {
+                    origin: id.clone(),
+                    owner: id.name.clone(),
+                    lock: HitLock::Cargo,
+                    name: reason.name.clone(),
+                })
         });
-        let pnpm = self.locked.iter().flat_map(|(id, reasons)| {
-            reasons
-                .iter()
-                .map(move |through| (id.clone(), through.name.clone()))
+        let pnpm = self.locked.iter().flat_map(|(id, entries)| {
+            entries.iter().map(move |entry| LockHit {
+                origin: id.clone(),
+                owner: entry.via.last().unwrap_or(&id.name).clone(),
+                lock: HitLock::Pnpm {
+                    importer: entry.importer.clone(),
+                    through: entry.via.first().cloned(),
+                },
+                name: entry.name.clone(),
+            })
         });
         cargo.chain(pnpm).collect()
     }
@@ -181,9 +235,11 @@ impl RootReach {
                 out.entry(hit).or_default().extend(reasons.iter().cloned());
             }
         }
-        for (origin, reasons) in &self.locked {
+        for (origin, entries) in &self.locked {
             for hit in built_into(workspace, origin, &managed) {
-                out.entry(hit).or_default().extend(reasons.iter().cloned());
+                out.entry(hit)
+                    .or_default()
+                    .extend(entries.iter().map(LockedEntry::through));
             }
         }
         let Some(paths) = &self.paths else {
@@ -456,7 +512,7 @@ fn lock_reach(
     base: &Commit,
     changed: &[String],
     head: impl Fn(&[&str]) -> Result<Vec<Option<String>>, CliError>,
-) -> Result<BTreeMap<PackageId, BTreeSet<Through>>, CliError> {
+) -> Result<BTreeMap<PackageId, BTreeSet<LockedEntry>>, CliError> {
     let (Some(dir), Some(path)) = (workspace.pnpm_lock_dir(), pnpm_lock_path(workspace)) else {
         return Ok(BTreeMap::new());
     };
@@ -465,31 +521,62 @@ fn lock_reach(
     }
     let base_text = git.blobs_or_absent(base, &[&path])?.pop().flatten();
     let head_text = head(&[&path])?.pop().flatten();
-    let mut reached = pnpm_lock_reach(base_text.as_deref(), head_text.as_deref()).map_err(
-        |(side, err)| {
-            CliError::unverified(format!(
-                "unverified: `{path}` does not parse at the {side} of the comparison, so which entries it changed is unknown: {err}"
-            ))
-        },
-    )?;
-    let mut out = BTreeMap::new();
-    for package in workspace
+    let unparsed = |side: &str, err: String| {
+        CliError::unverified(format!(
+            "unverified: `{path}` does not parse at the {side} of the comparison, so which entries it changed is unknown: {err}"
+        ))
+    };
+    let reached = pnpm_lock_reach(base_text.as_deref(), head_text.as_deref())
+        .map_err(|(side, err)| unparsed(side, err))?;
+    let members: BTreeMap<String, &PackageId> = workspace
         .packages()
         .filter(|package| package.id().ecosystem == Ecosystem::Npm)
-    {
-        let Some(names) = reached.remove(&pnpm_importer_key(dir, package.manifest_dir())) else {
-            continue;
-        };
-        out.insert(
-            package.id().clone(),
-            names
-                .into_iter()
-                .map(|name| Through {
+        .map(|package| (pnpm_importer_key(dir, package.manifest_dir()), package.id()))
+        .collect();
+    let mut linked_by: BTreeMap<String, BTreeSet<(String, String)>> = BTreeMap::new();
+    for (side, text) in [("base", &base_text), ("head", &head_text)] {
+        for (linker, links) in
+            pnpm_importer_links(text.as_deref(), dir).map_err(|err| unparsed(side, err))?
+        {
+            for (name, target) in links {
+                linked_by
+                    .entry(target)
+                    .or_default()
+                    .insert((linker.clone(), name));
+            }
+        }
+    }
+    let mut out: BTreeMap<PackageId, BTreeSet<LockedEntry>> = BTreeMap::new();
+    for (importer, names) in reached {
+        let mut add = |member: &PackageId, via: &[String]| {
+            out.entry(member.clone())
+                .or_default()
+                .extend(names.iter().map(|name| LockedEntry {
                     file: path.clone(),
-                    name,
-                })
-                .collect(),
-        );
+                    importer: importer.clone(),
+                    via: via.to_vec(),
+                    name: name.clone(),
+                }));
+        };
+        if let Some(member) = members.get(&importer) {
+            add(member, &[]);
+            continue;
+        }
+        // An importer no member owns is an unversioned project: what it locks
+        // reaches the members that link to it, past other unversioned ones.
+        let mut seen = BTreeSet::from([importer.clone()]);
+        let mut queue = std::collections::VecDeque::from([(importer.clone(), Vec::new())]);
+        while let Some((at, via)) = queue.pop_front() {
+            for (linker, name) in linked_by.get(&at).into_iter().flatten() {
+                let mut via = via.clone();
+                via.insert(0, name.clone());
+                if let Some(member) = members.get(linker) {
+                    add(member, &via);
+                } else if seen.insert(linker.clone()) {
+                    queue.push_back((linker.clone(), via));
+                }
+            }
+        }
     }
     Ok(out)
 }
