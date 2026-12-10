@@ -5,7 +5,7 @@ use std::io;
 use oakum::plan::PackageId;
 use oakum::state::{Blocked, BlockedReason};
 
-use super::version::PlanningLook;
+use super::planning::PlanningLook;
 use super::CliError;
 
 /// Why planning produced no writes. Only [`Refusals::collect`] builds one, so

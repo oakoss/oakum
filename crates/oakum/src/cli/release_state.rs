@@ -19,6 +19,7 @@ use super::git::Git;
 use super::intent::{DroppedIntent, PlanIntent};
 use super::invocation::Invocation;
 use super::lockfiles;
+use super::planning::Planning;
 use super::preconditions;
 use super::render::NextStep;
 use super::repository;
@@ -146,12 +147,7 @@ pub(super) fn release_state(
         },
         PlanIntentSource::CommitsOnly => NextStep::Commits,
     };
-    let consume_ids = super::version::consumed_ids(config, files)?;
-    let PendingPlan {
-        intent,
-        plan,
-        dropped,
-    } = invocation.pending()?;
+    let PendingPlan { plan, dropped, .. } = invocation.pending()?;
     let hand_set =
         preconditions::hand_set_versions(git, history, repo, config, workspace, plan.changes())?
             .reported()?;
@@ -163,21 +159,10 @@ pub(super) fn release_state(
         let base = base_ref.resolve().map_err(|err| err.to_string());
         let merge_into = base_ref.merge_into(base.as_deref().map_err(String::as_str))?;
         blocked.extend(
-            super::version::blocked_by_planning(
-                &super::version::PlanningInput {
-                    repo,
-                    config,
-                    workspace,
-                    git,
-                    intent,
-                    plan,
-                    consume_ids: &consume_ids,
-                    merge_into,
-                },
-                None,
-            )
-            .or_unverified()?
-            .blocked,
+            Planning::of(invocation, merge_into, None)?
+                .look()
+                .or_unverified()?
+                .blocked,
         );
     }
     let state = dropped

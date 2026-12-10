@@ -17,7 +17,8 @@ See [ADR-0002](../decisions/0002-single-crate-until-io.md).
 ## CLI modules
 
 - **Invocation** (`Invocation`, `src/cli/invocation.rs`): one run's reads over the repository, config and git handle its command opened. It holds the workspace, checked against the selection, and the tag history, and reads the intent and pending plan on first ask.
-- **Pending plan** (`PendingPlan`, `src/cli/release_state.rs`): the pending intent aggregated and composed. `status`, `version`, and `check`'s version look and `--explain` all compose through it. `status`, `ci pr-status` and `check` read theirs from the run's `Invocation`; `version` composes its own, since its plan moves into what it writes.
+- **Pending plan** (`PendingPlan`, `src/cli/release_state.rs`): the pending intent aggregated and composed. `status`, `version`, and `check`'s version look and `--explain` all compose through it, and read it from the run's `Invocation`.
+- **Planning** (`Planning`, `src/cli/planning.rs`): `version`'s planning over the run's pending plan, built from its `Invocation`. `version` takes its writes or its refusal, `status` reports what it would refuse, and `check`'s version look reads the same report.
 - **Tag history** (`TagHistory`, `src/cli/tags.rs`): the reachable tags and the retirement pass over them, each read on first use. A run's `Invocation` holds one, and every tag reader shares it, so a run lists tags once.
 - **Coverage reading** (`CoverageReading`, `src/cli/coverage.rs`): the branch's own intent, its bump files and releaseless commits, and the `generate` hint, read against one base. `check`'s coverage look and `status` both build theirs here and differ only in the answer they ask of it.
 - **Run context** (`RunContext`, `src/cli/run_context.rs`): the GitHub Actions run `ci` is inside, its variables read once and its event payload parsed once with a failed read kept. Built from the environment in `ci`, or from values in tests.

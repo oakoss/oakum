@@ -12,7 +12,7 @@ use clap::Args;
 use oakum::config::ExtraFileFormat;
 use oakum::manifest::replace_json_at_key;
 use oakum::plan::{AggregatedBump, BumpFile, ChangeSource, Package, PackageId, Plan, Workspace};
-use oakum::state::{Blocked, BlockedReason, CoverageOutcome, ReleaseState, RenderTarget};
+use oakum::state::{BlockedReason, CoverageOutcome, ReleaseState, RenderTarget};
 
 use super::changelog::{
     plan_changelog_writes, supplied_note, utc_date, ChangelogPlan, Links, Provenance, ReleaseNote,
@@ -22,9 +22,10 @@ use super::consume;
 use super::fs::repo_path_display;
 use super::git::{Git, Op};
 use super::install_pin::{self, PinPolicy};
-use super::intent::{DroppedIntent, PlanIntent};
+use super::intent::DroppedIntent;
 use super::invocation::Invocation;
 use super::manager_writes::{ManagerNotes, ManagerWrites};
+use super::planning::Planning;
 use super::preconditions;
 use super::printable::Printable;
 use super::refusals::{in_context, PlanningFailure, Refusals, Stop};
@@ -202,54 +203,25 @@ pub(super) fn plan_writes(
     consume::refuse_interrupted_consume(repo.dir())?;
     let git = Git::at_repository(&repo)?;
     let invocation = Invocation::open(&repo, &config, &git, args.from.as_deref())?;
-    let Invocation {
-        workspace, history, ..
-    } = &invocation;
-    let PlanIntent {
-        files,
-        updates,
-        dropped,
-        ..
-    } = planning_intent(&invocation)?;
-    let consume_ids = consumed_ids(&config, files)?;
-    // Composed here rather than read through `Invocation::pending`: the plan
-    // and the dropped intent move into what this returns.
-    let PendingPlan {
-        intent,
-        plan,
-        dropped,
-    } = PendingPlan::compose(
+    planning_intent(&invocation)?;
+    let PendingPlan { plan, dropped, .. } = invocation.pending()?;
+    preconditions::hand_set_versions(
+        &git,
+        &invocation.history,
+        &repo,
         &config,
-        workspace,
-        files.clone(),
-        updates.clone(),
-        dropped.clone(),
-    )?;
-    preconditions::hand_set_versions(&git, history, &repo, &config, workspace, plan.changes())?
-        .refuse()?;
-    let (
-        PlannedWrites {
-            writes,
-            consume,
-            lockfile_left,
-            anchor_notes,
-            release_notes,
-        },
-        _,
-    ) = planned_writes(
-        &PlanningInput {
-            repo: &repo,
-            config: &config,
-            workspace,
-            git: &git,
-            intent: &intent,
-            plan: &plan,
-            consume_ids: &consume_ids,
-            merge_into: MergeInto::Tree,
-        },
-        args.notes_file.as_deref(),
-    )
-    .map_err(PlanningFailure::into_error)?;
+        &invocation.workspace,
+        plan.changes(),
+    )?
+    .refuse()?;
+    let PlannedWrites {
+        writes,
+        consume,
+        lockfile_left,
+        anchor_notes,
+        release_notes,
+    } = Planning::of(&invocation, MergeInto::Tree, args.notes_file.as_deref())?.writes()?;
+    let (plan, dropped) = (plan.clone(), dropped.clone());
     Ok(VersionWritePlan {
         writes,
         consume,
@@ -287,51 +259,6 @@ pub(super) enum MergeInto<'a> {
     BaseBranch,
     /// The merge supplies every file the base lacks; every file when `Err`.
     Base(Result<&'a str, &'a str>),
-}
-
-/// What `status` and `check` report of [`planned_writes`].
-pub(super) struct PlanningLook {
-    /// Every refusal `version` would make.
-    pub(super) blocked: Vec<Blocked>,
-    /// Changelog entries refused as the tree stands that the merge's
-    /// provenance renders.
-    pub(super) lifted: Vec<String>,
-    /// What ended planning, leaving the plan unverified past it, and the
-    /// kind of step it ended in.
-    pub(super) stopped: Option<(Option<BlockedReason>, CliError)>,
-}
-
-impl PlanningLook {
-    /// A stop as the caller's error, naming the refusals found before it.
-    pub(super) fn or_unverified(self) -> Result<Self, CliError> {
-        let Some((_, stop)) = self.stopped else {
-            return Ok(self);
-        };
-        if self.blocked.is_empty() {
-            return Err(stop);
-        }
-        let before: Vec<&str> = self.blocked.iter().map(Blocked::detail).collect();
-        Err(CliError::unverified(format!(
-            "unverified: {}; before it, `oakum version` would refuse:\n  {}",
-            stop.detail(),
-            before.join("\n  ")
-        )))
-    }
-}
-
-/// What `version`'s planning refuses, lifts, and where it stopped.
-pub(super) fn blocked_by_planning(
-    input: &PlanningInput<'_>,
-    notes_file: Option<&Path>,
-) -> PlanningLook {
-    match planned_writes(input, notes_file) {
-        Ok((_, lifted)) => PlanningLook {
-            blocked: Vec::new(),
-            lifted,
-            stopped: None,
-        },
-        Err(failure) => failure.into_look(),
-    }
 }
 
 /// Every file `version` would write for a plan, held in memory.
