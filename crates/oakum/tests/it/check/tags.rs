@@ -917,6 +917,50 @@ fn a_dangling_changelog_symlink_on_a_placeholder_is_unverified() {
     assert!(tags.to_string().contains("symlink"), "{tags}");
 }
 
+/// The tags look confirms the root it reads tags under before its first git
+/// child, so a root replaced after discovery is the refusal named, rather than
+/// the first git command that then fails.
+#[cfg(unix)]
+#[test]
+fn a_root_replaced_before_the_tags_look_is_named_as_such() {
+    use crate::support::fixture::sibling;
+    use crate::support::tools::{ambient_tool, path_prefixed_by, path_shim};
+
+    let root = temp_git_repo("root-replaced");
+    write_pinned_config(&root, BINARY_VERSION, "");
+    cargo_package(&root, "demo", "0.1.1");
+    commit(&root, "init");
+    let marker = sibling(&root, "replaced");
+    let moved = sibling(&root, "moved");
+    // The default base's `merge-base` runs before the tags look reads a tag.
+    let shim_dir = path_shim(
+        &root,
+        "git",
+        format!(
+            "#!/bin/sh\nif [ \"$1\" = merge-base ] && [ ! -e {marker} ]; then\n  : > {marker}\n  mv {root} {moved} && mkdir -p {root}/.git\nfi\nexec {real} \"$@\"\n",
+            marker = marker.display(),
+            root = root.display(),
+            moved = moved.display(),
+            real = ambient_tool("git").display()
+        ),
+    );
+    let output = oakum(&root)
+        .arg("check")
+        .env("PATH", path_prefixed_by(&shim_dir))
+        .output()
+        .expect("check");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        marker.exists(),
+        "the shim never replaced the root: {stderr}"
+    );
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.starts_with("error: repository root is no longer the directory originally opened"),
+        "{stderr}"
+    );
+}
+
 /// A directory where `<prefix>CHANGELOG.md` belongs: present, and never a
 /// readable file.
 fn unreadable_changelog(root: &Path, prefix: &str) {
