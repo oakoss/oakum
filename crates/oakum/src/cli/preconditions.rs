@@ -26,7 +26,8 @@ use super::coverage::{self, CoverageReading};
 use super::fs::{link_staging_dir, repo_path_display, stray_staging_files, stray_staging_message};
 use super::git::{Git, Op};
 use super::install_pin;
-use super::intent::{load_plan_bump_files, load_plan_intent, PlanIntent};
+use super::intent::{load_plan_bump_files, PlanIntent};
+use super::invocation::Invocation;
 use super::lockfiles;
 use super::owned_files;
 use super::release_state::PendingPlan;
@@ -35,7 +36,6 @@ use super::tags::{self, CommitTags};
 use super::verdict::{carry, first_line, named, LookReport, Refusal, Verdict};
 use super::version::extra_file_repo_path;
 use super::workflow::npm_workspace;
-use super::workspace::discover_validated;
 use super::CliError;
 
 /// `pending` is drift ∪ untagged-pending; `current` matches a reachable tag.
@@ -153,30 +153,25 @@ pub(super) fn run(args: &CheckArgs) -> Result<(), CliError> {
     refuse_treeless(&git)?;
     let config = load_config(&repo)?;
     require_config(&config)?;
-    let loaded = Loaded::discover(&repo, config)?;
+    let invocation = Invocation::open(repo, config, git, args.from.as_deref())?;
     // Before any look, so the runs that refuse describe themselves too.
     let plan = LookPlan::check(
         Gate::of(args.strict),
         args.remote.then_some(args.remote_lookback),
     );
-    let scope = Scope::of(&git, &loaded, args, &plan);
+    let scope = Scope::of(&invocation, &plan);
     if !args.json {
         super::say_out(&scope.to_string());
     }
     let context = LookContext {
-        git: &git,
-        repo: &repo,
-        loaded: &loaded,
+        invocation: &invocation,
         // The base the report named, resolved once. The failure travels too,
         // rather than being re-derived: a second resolution that succeeded
         // where the first did not would run a coverage look the report has
         // already said is not happening.
         base: scope.base.as_deref().map_err(String::as_str),
-        from: args.from.as_deref(),
         notes_file: args.notes_file.as_deref(),
         pins: OnceCell::new(),
-        intent: OnceCell::new(),
-        pending: OnceCell::new(),
     };
     let (verdict, evaluation) = plan.look(&context);
     for (_, line) in verdict.said() {
@@ -366,8 +361,8 @@ impl Look {
             Run::Plain(run) => run(context),
             Run::Gated(run, gate) => run(context, gate == Gate::Blocks),
             Run::Remote { lookback } => LookReport::from_result(evaluate_remote(
-                context.git,
-                &context.loaded.history,
+                &context.invocation.git,
+                &context.invocation.history,
                 lookback,
             )),
         }
@@ -378,67 +373,35 @@ impl Look {
     }
 }
 
-/// What every look reads, read once per run.
+/// What every look reads.
 struct LookContext<'a> {
-    git: &'a Git,
-    repo: &'a Repository,
-    loaded: &'a Loaded,
+    invocation: &'a Invocation,
     /// `Err` carries why the base could not be named.
     base: Result<&'a str, &'a str>,
-    /// The `--from` the user typed, apart from `base`: commits-only intent
-    /// reads each package's own range unless one was given.
-    from: Option<&'a str>,
     notes_file: Option<&'a Path>,
     /// Read by the first look that asks, so the install-pin and schema looks
     /// judge one reading of the pins.
     pins: OnceCell<Result<Option<install_pin::Pins>, CliError>>,
-    /// Likewise for the changelogs look and `--explain`.
-    intent: OnceCell<Result<PlanIntent, CliError>>,
-    pending: OnceCell<Result<PendingPlan, CliError>>,
 }
 
 impl LookContext<'_> {
     fn pins(&self) -> &Result<Option<install_pin::Pins>, CliError> {
-        self.pins.get_or_init(|| install_pin::read_pin(self.repo))
+        self.pins
+            .get_or_init(|| install_pin::read_pin(&self.invocation.repo))
     }
 
     fn intent(&self) -> Result<&PlanIntent, CliError> {
-        self.intent
-            .get_or_init(|| {
-                load_plan_intent(
-                    self.git,
-                    &self.loaded.history,
-                    self.repo,
-                    &self.loaded.workspace,
-                    &self.loaded.config,
-                    self.from,
-                )
-                .map_err(CliError::from)
-            })
-            .as_ref()
-            .map_err(Clone::clone)
+        self.invocation.intent()
     }
 
     fn pending(&self) -> Result<&PendingPlan, CliError> {
-        self.pending
-            .get_or_init(|| {
-                let intent = self.intent()?;
-                PendingPlan::compose(
-                    &self.loaded.config,
-                    &self.loaded.workspace,
-                    intent.files.clone(),
-                    intent.updates.clone(),
-                    intent.dropped.clone(),
-                )
-            })
-            .as_ref()
-            .map_err(Clone::clone)
+        self.invocation.pending()
     }
 
     fn explain(&self) -> Result<oakum::plan::Explain, CliError> {
         let pending = self.pending()?;
         Ok(super::release_state::explain(
-            &self.loaded.workspace,
+            &self.invocation.workspace,
             &pending.plan,
         ))
     }
@@ -546,7 +509,7 @@ impl LookPlan {
 
 const MANAGEMENT: Look = Look {
     name: "management",
-    run: Run::Plain(|context| evaluate_management(context.loaded)),
+    run: Run::Plain(|context| evaluate_management(context.invocation)),
 };
 
 const TAGS: TagLook = TagLook {
@@ -559,7 +522,11 @@ const TAGS: TagLook = TagLook {
 const RELEASE_TAGS: TagLook = TagLook {
     name: "tags",
     run: |context| {
-        let (tags, unread) = evaluate_tags(context.git, context.repo, context.loaded)?;
+        let (tags, unread) = evaluate_tags(
+            &context.invocation.git,
+            &context.invocation.repo,
+            context.invocation,
+        )?;
         Ok((tags, LookReport::refusing(unread)))
     },
 };
@@ -578,12 +545,15 @@ const SCHEMA: Look = Look {
         let standing = install_pin::standing(context.pins());
         LookReport {
             lines: owned_files::schema_note(
-                context.repo,
-                context.loaded.config.names_committed_schema(),
+                &context.invocation.repo,
+                context.invocation.config.names_committed_schema(),
                 &standing,
             )
             .into_iter()
-            .chain(owned_files::readme_note(context.repo, &standing))
+            .chain(owned_files::readme_note(
+                &context.invocation.repo,
+                &standing,
+            ))
             .collect(),
             ..LookReport::default()
         }
@@ -597,7 +567,7 @@ const CHANGELOGS: Look = Look {
 
 const STAGING: Look = Look {
     name: "staging",
-    run: Run::Plain(|context| evaluate_staging(context.repo, context.loaded)),
+    run: Run::Plain(|context| evaluate_staging(&context.invocation.repo, context.invocation)),
 };
 
 /// Only `check` asks: `version` rewrites the entries a bump invalidates and
@@ -605,7 +575,7 @@ const STAGING: Look = Look {
 const LOCKFILES: Look = Look {
     name: "lockfiles",
     run: Run::Plain(|context| {
-        lockfiles::evaluate_pnpm_lock(context.repo, &context.loaded.workspace)
+        lockfiles::evaluate_pnpm_lock(&context.invocation.repo, &context.invocation.workspace)
     }),
 };
 
@@ -627,9 +597,9 @@ fn coverage_look(gate: Gate) -> Look {
         run: Run::Gated(
             |context, strict| {
                 evaluate_coverage(
-                    context.git,
-                    context.repo,
-                    context.loaded,
+                    &context.invocation.git,
+                    &context.invocation.repo,
+                    context.invocation,
                     context.base,
                     strict,
                 )
@@ -651,7 +621,11 @@ fn remote_look(lookback: u32) -> Look {
 fn look_tags_and_pending(
     context: &LookContext<'_>,
 ) -> Result<(TagEvaluation, LookReport), CliError> {
-    let (tags, unread) = evaluate_tags(context.git, context.repo, context.loaded)?;
+    let (tags, unread) = evaluate_tags(
+        &context.invocation.git,
+        &context.invocation.repo,
+        context.invocation,
+    )?;
     let refusals = refuse_if_pending(&tags)
         .err()
         .map(|error| Refusal {
@@ -659,11 +633,17 @@ fn look_tags_and_pending(
             lines: pending_lines(
                 &tags,
                 super::tag_name::tag_namer(
-                    context.repo,
-                    &context.loaded.config,
-                    &context.loaded.workspace,
+                    &context.invocation.repo,
+                    &context.invocation.config,
+                    &context.invocation.workspace,
                 ),
-                |id| shares_changelog(&context.loaded.workspace, &context.loaded.config, id),
+                |id| {
+                    shares_changelog(
+                        &context.invocation.workspace,
+                        &context.invocation.config,
+                        id,
+                    )
+                },
             ),
         })
         .into_iter()
@@ -809,10 +789,10 @@ impl Scope {
         )
     }
 
-    fn of(git: &Git, loaded: &Loaded, args: &CheckArgs, plan: &LookPlan) -> Self {
-        let Loaded {
+    fn of(invocation: &Invocation, plan: &LookPlan) -> Self {
+        let Invocation {
             config, workspace, ..
-        } = loaded;
+        } = invocation;
         let packages = workspace.packages().count();
         let selected = workspace
             .packages()
@@ -825,7 +805,7 @@ impl Scope {
         Self {
             selected,
             packages,
-            base: BaseRef::new(git, args.from.as_deref()).confirmed(),
+            base: invocation.base().confirmed(),
             gating: GatedLooks::of(plan),
             // Both read off the plan, not the flag: the sentence describes
             // what runs, and the two are the same answer only by convention.
@@ -899,7 +879,7 @@ impl std::fmt::Display for Scope {
 /// may be stale; that is unverified, not clean. The directories are the ones
 /// `version` stages into: `.changeset/`, the root, and beside each file
 /// [`staging_refusal`] lists as written or the file a link there names.
-fn evaluate_staging(repo: &Repository, loaded: &Loaded) -> LookReport {
+fn evaluate_staging(repo: &Repository, loaded: &Invocation) -> LookReport {
     match staging_refusal(repo, loaded) {
         Ok(report) => report,
         Err(refusal) => LookReport::from_result(Err(refusal)),
@@ -914,7 +894,7 @@ fn workspace_writes(workspace: &Workspace) -> Vec<PathBuf> {
         .collect()
 }
 
-fn staging_refusal(repo: &Repository, loaded: &Loaded) -> Result<LookReport, CliError> {
+fn staging_refusal(repo: &Repository, loaded: &Invocation) -> Result<LookReport, CliError> {
     let mut dirs: BTreeSet<String> = [String::from(".changeset"), String::from(".")].into();
     // A file written through a link stages beside the file it names.
     let mut written = workspace_writes(&loaded.workspace);
@@ -966,37 +946,13 @@ fn staging_refusal(repo: &Repository, loaded: &Loaded) -> Result<LookReport, Cli
     }]))
 }
 
-/// Config, workspace and tag history, read once per run: each shells out,
-/// and every look here needs the same ones.
-pub(super) struct Loaded {
-    pub(super) config: LoadedConfig,
-    pub(super) workspace: Workspace,
-    pub(super) history: tags::TagHistory,
-}
-
-impl Loaded {
-    fn load(repo: &Repository) -> Result<Self, CliError> {
-        let config = load_config(repo)?;
-        Self::discover(repo, config)
-    }
-
-    pub(super) fn discover(repo: &Repository, config: LoadedConfig) -> Result<Self, CliError> {
-        let workspace = discover_validated(repo, &config)?;
-        Ok(Self {
-            config,
-            workspace,
-            history: tags::TagHistory::default(),
-        })
-    }
-}
-
 /// A changelog `version` would refuse to splice is drift `check` can see
 /// before the version job fails in CI. Only `check` asks: `release` never
 /// reads the title line; it takes the `## <version>` section and falls back
 /// to the release title only when that section is missing or empty.
 fn evaluate_changelogs(context: &LookContext<'_>) -> LookReport {
     LookReport::refusing(
-        foreign_changelogs(context.repo, context.loaded)
+        foreign_changelogs(&context.invocation.repo, context.invocation)
             .into_iter()
             .collect(),
     )
@@ -1041,9 +997,9 @@ fn evaluate_version(context: &LookContext<'_>) -> LookReport {
         // names only that one.
         Some((Some(BlockedReason::Changelog), _))
             if changelog::foreign_changelogs(
-                context.repo.dir(),
-                &context.loaded.workspace,
-                |package| context.loaded.config.version_managed(package),
+                context.invocation.repo.dir(),
+                &context.invocation.workspace,
+                |package| context.invocation.config.version_managed(package),
             )
             .is_ok_and(|reports| !reports.is_empty()) => {}
         Some((_, stop)) => report.refusals.push(Refusal::bare(stop)),
@@ -1063,14 +1019,15 @@ fn evaluate_version(context: &LookContext<'_>) -> LookReport {
 fn planning_look(context: &LookContext<'_>) -> Result<super::version::PlanningLook, CliError> {
     let intent = context.intent()?;
     let pending = context.pending()?;
-    let consume_ids = super::version::consumed_ids(&context.loaded.config, &intent.files)?;
-    let merge_into = BaseRef::new(context.git, context.from).merge_into(context.base)?;
+    let consume_ids = super::version::consumed_ids(&context.invocation.config, &intent.files)?;
+    let merge_into = BaseRef::new(&context.invocation.git, context.invocation.from())
+        .merge_into(context.base)?;
     Ok(super::version::blocked_by_planning(
         &super::version::PlanningInput {
-            repo: context.repo,
-            config: &context.loaded.config,
-            workspace: &context.loaded.workspace,
-            git: context.git,
+            repo: &context.invocation.repo,
+            config: &context.invocation.config,
+            workspace: &context.invocation.workspace,
+            git: &context.invocation.git,
             intent: &pending.intent,
             plan: &pending.plan,
             consume_ids: &consume_ids,
@@ -1080,7 +1037,7 @@ fn planning_look(context: &LookContext<'_>) -> Result<super::version::PlanningLo
     ))
 }
 
-fn foreign_changelogs(repo: &Repository, loaded: &Loaded) -> Option<Refusal> {
+fn foreign_changelogs(repo: &Repository, loaded: &Invocation) -> Option<Refusal> {
     let reports = match changelog::foreign_changelogs(repo.dir(), &loaded.workspace, |package| {
         loaded.config.version_managed(package)
     }) {
@@ -1151,12 +1108,12 @@ fn dropped_note_lines(context: &LookContext<'_>) -> Result<Vec<String>, CliError
         .base
         .map_err(|why| CliError::unverified(format!("unverified: {why}")))?;
     let files = load_plan_bump_files(
-        context.git,
-        &context.loaded.history,
-        context.repo,
-        &context.loaded.workspace,
-        &context.loaded.config,
-        context.from,
+        &context.invocation.git,
+        &context.invocation.history,
+        &context.invocation.repo,
+        &context.invocation.workspace,
+        &context.invocation.config,
+        context.invocation.from(),
     )?;
     Ok(files
         .iter()
@@ -1176,17 +1133,13 @@ fn dropped_note_lines(context: &LookContext<'_>) -> Result<Vec<String>, CliError
 pub(super) fn run_tags_only() -> Result<(), CliError> {
     let repo = repository::discover()?;
     let git = Git::at_repository(&repo)?;
-    let loaded = Loaded::load(&repo)?;
+    let config = load_config(&repo)?;
+    let invocation = Invocation::open(repo, config, git, None)?;
     let context = LookContext {
-        git: &git,
-        repo: &repo,
-        loaded: &loaded,
+        invocation: &invocation,
         base: Err("tag-drift does not diff"),
-        from: None,
         notes_file: None,
         pins: OnceCell::new(),
-        intent: OnceCell::new(),
-        pending: OnceCell::new(),
     };
     LookPlan::tag_drift().decide(&context).map(|_| ())
 }
@@ -1194,23 +1147,15 @@ pub(super) fn run_tags_only() -> Result<(), CliError> {
 /// The tag state, for `release`: Ok even when tags are pending, which `check`
 /// refuses. The gate's other looks are `check`'s alone.
 pub(super) fn evaluate(
-    git: &Git,
-    repo: &Repository,
-    loaded: &Loaded,
+    invocation: &Invocation,
     pins: Result<Option<install_pin::Pins>, CliError>,
-    from: Option<&str>,
 ) -> Result<TagEvaluation, CliError> {
-    let base = BaseRef::new(git, from).confirmed();
+    let base = invocation.base().confirmed();
     let context = LookContext {
-        git,
-        repo,
-        loaded,
+        invocation,
         base: base.as_deref().map_err(String::as_str),
-        from,
         notes_file: None,
         pins: OnceCell::from(pins),
-        intent: OnceCell::new(),
-        pending: OnceCell::new(),
     };
     LookPlan::release().decide(&context)
 }
@@ -1257,8 +1202,8 @@ pub(super) fn manages_nothing(config: &LoadedConfig, workspace: &Workspace) -> b
 /// so in its own words.
 ///
 /// [ADR-0027]: ../../../docs/decisions/0027-private-packages-version-opt-in.md
-fn evaluate_management(loaded: &Loaded) -> LookReport {
-    let Loaded {
+fn evaluate_management(loaded: &Invocation) -> LookReport {
+    let Invocation {
         config, workspace, ..
     } = loaded;
     if !manages_nothing(config, workspace) {
@@ -1603,10 +1548,13 @@ pub(super) fn retired_packages(
 /// A repository with no `_config.toml` has not adopted oakum, so it owes no
 /// pin; only `tag-drift` reaches this look without one.
 fn evaluate_install_pin(context: &LookContext<'_>) -> Result<(), CliError> {
-    if context.loaded.config.is_default() {
+    if context.invocation.config.is_default() {
         return Ok(());
     }
-    install_pin::agreement(context.pins(), npm_workspace(context.repo.path()))
+    install_pin::agreement(
+        context.pins(),
+        npm_workspace(context.invocation.repo.path()),
+    )
 }
 
 /// The tag state, and apart from it the placeholders whose changelog would
@@ -1615,13 +1563,14 @@ fn evaluate_install_pin(context: &LookContext<'_>) -> Result<(), CliError> {
 fn evaluate_tags(
     git: &Git,
     repo: &Repository,
-    loaded: &Loaded,
+    loaded: &Invocation,
 ) -> Result<(TagEvaluation, Vec<Refusal>), CliError> {
     let _ = repo.ambient_path()?;
-    let Loaded {
+    let Invocation {
         config,
         workspace,
         history,
+        ..
     } = loaded;
     let _ = config.plan_intent_source()?;
     let tagged = history.tagged_versions(git, workspace, config)?;
@@ -1688,7 +1637,7 @@ fn intent_named_unmanaged(
 fn evaluate_coverage(
     git: &Git,
     repo: &Repository,
-    loaded: &Loaded,
+    loaded: &Invocation,
     base: Result<&str, &str>,
     strict: bool,
 ) -> LookReport {
@@ -1703,7 +1652,7 @@ fn evaluate_coverage(
 fn coverage_refusals(
     git: &Git,
     repo: &Repository,
-    loaded: &Loaded,
+    loaded: &Invocation,
     base: Result<&str, &str>,
     strict: bool,
 ) -> Result<LookReport, CliError> {
@@ -1713,7 +1662,7 @@ fn coverage_refusals(
     // a shallow-checkout `--from` off exit 2 and onto exit 1.
     let base = base.map_err(|why| CliError::unverified(format!("unverified: {why}")))?;
     let from = Some(base);
-    let Loaded {
+    let Invocation {
         config, workspace, ..
     } = loaded;
     // Read before anything is built from it: a `?` between constructing the
