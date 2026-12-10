@@ -95,6 +95,7 @@ fn run_pr_status(args: &PrStatusArgs) -> Result<(), CliError> {
     if config.is_default() {
         say_err(super::config::DEFAULTS_NOTE);
     }
+    let git = Git::at_repository(&repo).map_err(CliError::from);
     let channels = config.pr_status();
     let emit = args.emit_comment.as_deref();
     // Emit mode never touches GitHub on this run — including stale-comment
@@ -108,7 +109,7 @@ fn run_pr_status(args: &PrStatusArgs) -> Result<(), CliError> {
         if let Some(dir) = emit {
             return emit_no_comment(dir);
         }
-        clear_stale_comment(&repo, &run);
+        clear_stale_comment(&git, &run);
         return Ok(());
     }
     // The version PR already carries the release plan in its body; bump files
@@ -121,18 +122,18 @@ fn run_pr_status(args: &PrStatusArgs) -> Result<(), CliError> {
         if let Some(dir) = emit {
             emit_no_comment(dir)?;
         } else if matches!(channels, PrStatus::Comment | PrStatus::Both) {
-            clear_stale_comment(&repo, &run);
+            clear_stale_comment(&git, &run);
         }
         return Ok(());
     }
     let want_comment = matches!(channels, PrStatus::Comment | PrStatus::Both);
-    let (state, next) = match pr_status_state(&repo, &config, args.from.as_deref()) {
+    let (state, next) = match pr_status_state(&repo, &config, &git, args.from.as_deref()) {
         Ok(found) => found,
         // The run still fails; the comment says so rather than standing as
         // the plan for a commit nobody checked.
         Err(err) => {
             if want_comment {
-                mark_stale(&repo, &run, emit, &err.detail());
+                mark_stale(&git, &run, emit, &err.detail());
             } else if let Some(dir) = emit {
                 // The comment channel is off, as on a run that succeeds.
                 if let Err(also) = emit_no_comment(dir) {
@@ -155,11 +156,11 @@ fn run_pr_status(args: &PrStatusArgs) -> Result<(), CliError> {
             // not upload yesterday's plan when this run has nothing to say.
             emit_no_comment(dir)?;
         } else if want_comment {
-            clear_stale_comment(&repo, &run);
+            clear_stale_comment(&git, &run);
         }
         return Ok(());
     };
-    let comment = with_provenance(&comment, &Provenance::of_this_run(&repo, &run));
+    let comment = with_provenance(&comment, &Provenance::of_this_run(&git, &run));
     let summary = render::render_summary(&state, Some(&next));
     if want_summary {
         write_step_summary(&run, &summary)?;
@@ -176,20 +177,20 @@ fn run_pr_status(args: &PrStatusArgs) -> Result<(), CliError> {
     if !want_comment {
         return Ok(());
     }
-    post_or_degrade(&repo, &run, &comment, want_summary, &summary)
+    post_or_degrade(&git, &run, &comment, want_summary, &summary)
 }
 
 /// Posts the plan, or writes it to the job summary when the comment cannot
 /// go up, saying why.
 fn post_or_degrade(
-    repo: &repository::Repository,
+    git: &OpenedGit,
     run: &RunContext,
     comment: &str,
     want_summary: bool,
     summary: &str,
 ) -> Result<(), CliError> {
     let degrade = |message: &str| degrade_to_summary(run, message, want_summary, summary);
-    match post_pr_comment(repo, run, comment) {
+    match post_pr_comment(git, run, comment) {
         Ok(None) => Ok(()),
         // The plan is up; only an older copy stayed, so nothing falls back.
         Ok(Some(left)) => {
@@ -220,9 +221,9 @@ struct Provenance {
 }
 
 impl Provenance {
-    fn of_this_run(repo: &repository::Repository, run: &RunContext) -> Self {
+    fn of_this_run(git: &OpenedGit, run: &RunContext) -> Self {
         let commit = run.event_head_sha().or_else(|| {
-            Git::at_repository(repo)
+            git.as_ref()
                 .ok()
                 .and_then(|git| git.head().ok())
                 .map(|head| head.as_str().to_owned())
@@ -267,14 +268,14 @@ impl Provenance {
 /// A failed run marks oakum's comment stale: emitted for the trusted job to
 /// compose, or composed and posted here. Said on stderr, never instead of the
 /// run's own failure.
-fn mark_stale(repo: &repository::Repository, run: &RunContext, emit: Option<&Path>, reason: &str) {
+fn mark_stale(git: &OpenedGit, run: &RunContext, emit: Option<&Path>, reason: &str) {
     if let Some(dir) = emit {
         if let Err(err) = emit_failed(dir, reason) {
             say_err(&format!("could not emit the stale-plan banner: {err}"));
         }
         return;
     }
-    match post_stale(repo, run, reason) {
+    match post_stale(git, run, reason) {
         Ok(marked) => {
             say_err(&marked.said);
             if let Some(left) = marked.left {
@@ -303,17 +304,12 @@ struct Marked {
     left: Option<String>,
 }
 
-fn post_stale(
-    repo: &repository::Repository,
-    run: &RunContext,
-    reason: &str,
-) -> Result<Marked, CommentBlocked> {
+fn post_stale(git: &OpenedGit, run: &RunContext, reason: &str) -> Result<Marked, CommentBlocked> {
     let token = run.token().ok_or(CommentBlocked::NoToken)?;
     let number = run.pull_number().ok_or(CommentBlocked::NoPullNumber)?;
-    let git = Git::at_repository(repo).map_err(CliError::from)?;
-    let (owner, name) = repository_slug(&git)?;
+    let (owner, name) = repository_slug(opened(git)?)?;
     let client = github::Client::new(token)?;
-    let checked = Provenance::of_this_run(repo, run).checked();
+    let checked = Provenance::of_this_run(git, run).checked();
     Ok(post_stale_with(
         &client, &owner, &name, number, reason, &checked,
     )?)
@@ -708,17 +704,26 @@ fn read_emitted(path: &Path) -> Result<Option<String>, CliError> {
 fn pr_status_state(
     repo: &repository::Repository,
     config: &LoadedConfig,
+    git: &OpenedGit,
     from: Option<&str>,
 ) -> Result<(ReleaseState, render::NextStep), CliError> {
+    let git = opened(git)?;
+    let invocation = release_state::open_for_state(repo, config, git, from)?;
     // Required, not reported: a comment is a claim about the pull request, and
     // one built on a look that did not happen would be worse than none.
     release_state::release_state(
-        repo,
-        config,
-        from,
+        &invocation,
         RenderTarget::Comment,
         release_state::CoverageMode::Required,
     )
+}
+
+/// An open failure surfaces only at a use that needs git, so a path that never
+/// does still runs and a planning failure still marks the comment stale.
+type OpenedGit = Result<Git, CliError>;
+
+fn opened(git: &OpenedGit) -> Result<&Git, CliError> {
+    git.as_ref().map_err(Clone::clone)
 }
 
 fn write_step_summary(run: &RunContext, text: &str) -> Result<(), CliError> {
@@ -751,14 +756,13 @@ fn write_step_summary(run: &RunContext, text: &str) -> Result<(), CliError> {
 /// `Ok(Some(line))` when the plan went up but an older copy could not be
 /// removed, kept apart from a plan that was not posted.
 fn post_pr_comment(
-    repo: &repository::Repository,
+    git: &OpenedGit,
     run: &RunContext,
     body: &str,
 ) -> Result<Option<String>, CommentBlocked> {
     let token = run.token().ok_or(CommentBlocked::NoToken)?;
     let number = run.pull_number().ok_or(CommentBlocked::NoPullNumber)?;
-    let git = Git::at_repository(repo).map_err(CliError::from)?;
-    let (owner, name) = repository_slug(&git)?;
+    let (owner, name) = repository_slug(opened(git)?)?;
     let client = github::Client::new(token)?;
     let upserted =
         client.upsert_plan_comment(&owner, &name, number, render::PR_PLAN_MARKER, body)?;
@@ -774,8 +778,8 @@ fn older_copies_left(number: u64, err: &github::Error) -> String {
     format!("posted the plan comment on #{number}, but removing its older copies failed: {err}")
 }
 
-fn clear_stale_comment(repo: &repository::Repository, run: &RunContext) {
-    match delete_pr_comment(repo, run) {
+fn clear_stale_comment(git: &OpenedGit, run: &RunContext) {
+    match delete_pr_comment(git, run) {
         Ok(()) => {}
         // Expected states, not failures — but the caller has already said what this
         // run did not write, and a reader takes that for "nothing was left
@@ -792,14 +796,10 @@ fn clear_stale_comment(repo: &repository::Repository, run: &RunContext) {
     }
 }
 
-fn delete_pr_comment(
-    repo: &repository::Repository,
-    run: &RunContext,
-) -> Result<(), CommentBlocked> {
+fn delete_pr_comment(git: &OpenedGit, run: &RunContext) -> Result<(), CommentBlocked> {
     let token = run.token().ok_or(CommentBlocked::NoToken)?;
     let number = run.pull_number().ok_or(CommentBlocked::NoPullNumber)?;
-    let git = Git::at_repository(repo).map_err(CliError::from)?;
-    let (owner, name) = repository_slug(&git)?;
+    let (owner, name) = repository_slug(opened(git)?)?;
     let client = github::Client::new(token)?;
     client.delete_plan_comments(&owner, &name, number, render::PR_PLAN_MARKER)?;
     Ok(())
@@ -841,8 +841,8 @@ fn run_version_pr(args: &VersionArgs) -> Result<(), CliError> {
         github::Client::new(github::token().ok_or_else(|| {
             CliError::new("`oakum ci version-pr` needs GITHUB_TOKEN or GH_TOKEN")
         })?)?;
-    let git = Git::at_repository(&prepared.repo)?;
-    let (owner, name) = repository_slug(&git)?;
+    let git = &prepared.git;
+    let (owner, name) = repository_slug(git)?;
     // Deletes alone open nothing, but a version pull request an earlier plan
     // opened is still refreshed, or it goes on offering a release whose intent
     // left the default branch.
@@ -869,7 +869,7 @@ fn run_version_pr(args: &VersionArgs) -> Result<(), CliError> {
             )));
         }
     };
-    let head = local_head(&git)?;
+    let head = local_head(git)?;
     if head != base_oid {
         // Only a tip that descends from HEAD is a newer push; anything else
         // would build the version PR from a commit off the branch.
@@ -1387,8 +1387,10 @@ mod tests {
     use std::path::PathBuf;
 
     fn stub_plan(writes: Vec<PlannedWrite>, consume: Consume) -> VersionWritePlan {
+        let repo = repository::discover().expect("test checkout is a git repository");
         VersionWritePlan {
-            repo: repository::discover().expect("test checkout is a git repository"),
+            git: super::Git::at_repository(&repo).expect("open git"),
+            repo,
             writes,
             consume,
             plan: Plan::default(),

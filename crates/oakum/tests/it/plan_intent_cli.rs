@@ -835,6 +835,53 @@ fn the_default_base_is_resolved_once() {
     }
 }
 
+/// The intent is read once though the composed plan reads it too: a second
+/// read lists the unscoped commit's paths again. The counts include the
+/// listings the coverage looks make of their own.
+#[cfg(unix)]
+#[test]
+fn a_run_reads_its_intent_once() {
+    use support::tools::{ambient_tool, path_prefixed_by, path_shim};
+
+    let root = commits_only_workspace("intent-once", &["alpha"]);
+    git(&root, &["tag", "alpha/v0.1.0"]);
+    git(&root, &["checkout", "-q", "-b", "feature"]);
+    fs::write(root.join("alpha/src/lib.rs"), "// fix\n").expect("edit");
+    git(&root, &["add", "."]);
+    git(&root, &["commit", "-m", "fix: unscoped change"]);
+    let log = support::fixture::sibling(&root, "intent-once.log");
+    let shim_dir = path_shim(
+        &root,
+        "git",
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> {log}\nexec {real} \"$@\"\n",
+            log = log.display(),
+            real = ambient_tool("git").display()
+        ),
+    );
+
+    for (command, expected) in [("status", 2), ("check", 3)] {
+        let _ = fs::remove_file(&log);
+        let output = oakum(&root)
+            .arg(command)
+            .env("PATH", path_prefixed_by(&shim_dir))
+            .output()
+            .expect(command);
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{command}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let argv = fs::read_to_string(&log).expect("the shim logged no git child");
+        let listings = argv
+            .lines()
+            .filter(|line| line.starts_with("diff-tree"))
+            .count();
+        assert_eq!(listings, expected, "{command}:\n{argv}");
+    }
+}
+
 #[test]
 fn commits_only_notes_stay_with_their_package() {
     let root = commits_only_workspace("notes-per-package", &["alpha", "beta"]);

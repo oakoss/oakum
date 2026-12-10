@@ -17,6 +17,7 @@ mod handoff;
 mod init;
 mod install_pin;
 mod intent;
+mod invocation;
 mod lockfiles;
 mod manager_writes;
 mod markdown;

@@ -58,6 +58,42 @@ fn an_unknown_include_name_refuses_rather_than_emptying_the_selection() {
     );
 }
 
+#[test]
+fn check_release_and_pr_status_refuse_an_unknown_include_name() {
+    let root = temp_repo("unknown-include-everywhere");
+    cargo_package(&root, "demo", "0.1.0");
+    fs::create_dir_all(root.join(".changeset")).expect("changeset");
+    fs::write(
+        root.join(".changeset/_config.toml"),
+        "include = [\"ghost\"]\n",
+    )
+    .expect("config");
+    write_patch_changeset(&root);
+    for args in [
+        vec!["check"],
+        vec!["tag-drift"],
+        vec!["release"],
+        vec!["ci", "pr-status"],
+    ] {
+        let output = oakum(&root)
+            .args(&args)
+            .env_remove("GITHUB_TOKEN")
+            .env_remove("GH_TOKEN")
+            .env_remove("GITHUB_EVENT_PATH")
+            .env_remove("GITHUB_REF")
+            .env_remove("GITHUB_HEAD_REF")
+            .env_remove("GITHUB_STEP_SUMMARY")
+            .output()
+            .expect("run");
+        assert_eq!(output.status.code(), Some(1), "{args:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("unknown package name in include/exclude: ghost"),
+            "{args:?}: {stderr}"
+        );
+    }
+}
+
 /// The plan `status` renders is the plan `version` writes: an excluded
 /// dependent does not appear in `packages` even when the cascade reaches it.
 #[test]

@@ -22,12 +22,13 @@ use super::consume;
 use super::fs::repo_path_display;
 use super::git::{Git, Op};
 use super::install_pin::{self, PinPolicy};
-use super::intent::DroppedIntent;
+use super::intent::{DroppedIntent, PlanIntent};
+use super::invocation::Invocation;
 use super::manager_writes::{ManagerNotes, ManagerWrites};
 use super::preconditions;
 use super::printable::Printable;
 use super::refusals::{in_context, PlanningFailure, Refusal, Refusals, Stop};
-use super::release_state::{Discovered, PendingPlan};
+use super::release_state::{planning_intent, PendingPlan};
 use super::repository;
 use super::template::{load_contained_file, load_template_body};
 use super::write_set::{
@@ -39,6 +40,7 @@ pub(super) const CHANGESET_DIR: &str = ".changeset";
 
 pub(super) struct VersionWritePlan {
     pub repo: repository::Repository,
+    pub git: Git,
     pub writes: Vec<PlannedWrite>,
     pub consume: Consume,
     pub plan: Plan,
@@ -198,15 +200,32 @@ pub(super) fn plan_writes(
     require_config(&config)?;
     install_pin::gate(&repo, PinPolicy::Writer)?;
     consume::refuse_interrupted_consume(repo.dir())?;
-    let (workspace, git, history, files, updates, dropped) =
-        Discovered::read(&repo, &config, args.from.as_deref())?.into_parts();
-    let consume_ids = consumed_ids(&config, &files)?;
+    let git = Git::at_repository(&repo)?;
+    let invocation = Invocation::open(&repo, &config, &git, args.from.as_deref())?;
+    let Invocation {
+        workspace, history, ..
+    } = &invocation;
+    let PlanIntent {
+        files,
+        updates,
+        dropped,
+        ..
+    } = planning_intent(&invocation)?;
+    let consume_ids = consumed_ids(&config, files)?;
+    // Composed here rather than read through `Invocation::pending`: the plan
+    // and the dropped intent move into what this returns.
     let PendingPlan {
         intent,
         plan,
         dropped,
-    } = PendingPlan::compose(&config, &workspace, files, updates, dropped)?;
-    preconditions::hand_set_versions(&git, &history, &repo, &config, &workspace, plan.changes())?
+    } = PendingPlan::compose(
+        &config,
+        workspace,
+        files.clone(),
+        updates.clone(),
+        dropped.clone(),
+    )?;
+    preconditions::hand_set_versions(&git, history, &repo, &config, workspace, plan.changes())?
         .refuse()?;
     let PlannedWrites {
         writes,
@@ -219,7 +238,7 @@ pub(super) fn plan_writes(
         &PlanningInput {
             repo: &repo,
             config: &config,
-            workspace: &workspace,
+            workspace,
             git: &git,
             intent: &intent,
             plan: &plan,
@@ -241,6 +260,7 @@ pub(super) fn plan_writes(
         release_notes,
         dropped,
         repo,
+        git,
     })
 }
 

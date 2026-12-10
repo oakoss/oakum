@@ -5,7 +5,8 @@ use clap::Args;
 use oakum::state::RenderTarget;
 
 use super::config::load_config;
-use super::release_state::{release_state, CoverageMode};
+use super::git::Git;
+use super::release_state::{open_for_state, release_state, CoverageMode};
 use super::render::render_summary;
 use super::repository;
 use super::CliError;
@@ -30,13 +31,9 @@ pub(super) fn run(args: &StatusArgs) -> Result<(), CliError> {
     if config.is_default() {
         say_err(super::config::DEFAULTS_NOTE);
     }
-    let (state, next) = release_state(
-        &repo,
-        &config,
-        args.from.as_deref(),
-        target,
-        CoverageMode::Reported,
-    )?;
+    let git = Git::at_repository(&repo)?;
+    let invocation = open_for_state(&repo, &config, &git, args.from.as_deref())?;
+    let (state, next) = release_state(&invocation, target, CoverageMode::Reported)?;
     if args.json {
         let report =
             serde_json::to_string_pretty(&state).map_err(|err| CliError::new(err.to_string()))?;
