@@ -854,8 +854,8 @@ impl std::fmt::Display for Scope {
 /// may be stale; that is unverified, not clean. The directories are the ones
 /// `version` stages into: `.changeset/`, the root, and beside each file
 /// [`staging_refusal`] lists as written or the file a link there names.
-fn evaluate_staging(loaded: &Invocation) -> LookReport {
-    match staging_refusal(loaded) {
+fn evaluate_staging(invocation: &Invocation) -> LookReport {
+    match staging_refusal(invocation) {
         Ok(report) => report,
         Err(refusal) => LookReport::from_result(Err(refusal)),
     }
@@ -869,12 +869,12 @@ fn workspace_writes(workspace: &Workspace) -> Vec<PathBuf> {
         .collect()
 }
 
-fn staging_refusal(loaded: &Invocation) -> Result<LookReport, CliError> {
-    let repo = loaded.repo;
+fn staging_refusal(invocation: &Invocation) -> Result<LookReport, CliError> {
+    let repo = invocation.repo;
     let mut dirs: BTreeSet<String> = [String::from(".changeset"), String::from(".")].into();
     // A file written through a link stages beside the file it names.
-    let mut written = workspace_writes(&loaded.workspace);
-    for package in loaded.workspace.packages() {
+    let mut written = workspace_writes(&invocation.workspace);
+    for package in invocation.workspace.packages() {
         let dir = package.manifest_dir();
         if !dir.is_empty() {
             dirs.insert(dir.to_owned());
@@ -887,7 +887,7 @@ fn staging_refusal(loaded: &Invocation) -> Result<LookReport, CliError> {
         for name in names {
             written.push(PathBuf::from(package.file_path(name)));
         }
-        for extra in loaded.config.extra_files_for(&package.id().name) {
+        for extra in invocation.config.extra_files_for(&package.id().name) {
             written.push(extra_file_repo_path(package, extra.path())?);
         }
     }
@@ -1009,18 +1009,19 @@ fn planning_look(context: &LookContext<'_>) -> Result<super::version::PlanningLo
     ))
 }
 
-fn foreign_changelogs(loaded: &Invocation) -> Option<Refusal> {
-    let reports =
-        match changelog::foreign_changelogs(loaded.repo.dir(), &loaded.workspace, |package| {
-            loaded.config.version_managed(package)
-        }) {
-            Ok(reports) => reports,
-            Err(err) => {
-                return Some(Refusal::bare(CliError::unverified(format!(
-                    "unverified: {err}"
-                ))))
-            }
-        };
+fn foreign_changelogs(invocation: &Invocation) -> Option<Refusal> {
+    let reports = match changelog::foreign_changelogs(
+        invocation.repo.dir(),
+        &invocation.workspace,
+        |package| invocation.config.version_managed(package),
+    ) {
+        Ok(reports) => reports,
+        Err(err) => {
+            return Some(Refusal::bare(CliError::unverified(format!(
+                "unverified: {err}"
+            ))))
+        }
+    };
     (!reports.is_empty()).then(|| Refusal {
         error: CliError::unverified(format!(
             "unverified: {} changelog(s) `oakum version` would refuse to append to",
@@ -1175,10 +1176,10 @@ pub(super) fn manages_nothing(config: &LoadedConfig, workspace: &Workspace) -> b
 /// so in its own words.
 ///
 /// [ADR-0027]: ../../../docs/decisions/0027-private-packages-version-opt-in.md
-fn evaluate_management(loaded: &Invocation) -> LookReport {
+fn evaluate_management(invocation: &Invocation) -> LookReport {
     let Invocation {
         config, workspace, ..
-    } = loaded;
+    } = invocation;
     if !manages_nothing(config, workspace) {
         return LookReport::default();
     }
@@ -1533,7 +1534,7 @@ fn evaluate_install_pin(context: &LookContext<'_>) -> Result<(), CliError> {
 /// The tag state, and apart from it the placeholders whose changelog would
 /// decide whether they owe a tag: refusals neither `check` nor `release` may
 /// drop.
-fn evaluate_tags(loaded: &Invocation) -> Result<(TagEvaluation, Vec<Refusal>), CliError> {
+fn evaluate_tags(invocation: &Invocation) -> Result<(TagEvaluation, Vec<Refusal>), CliError> {
     let Invocation {
         repo,
         config,
@@ -1541,7 +1542,7 @@ fn evaluate_tags(loaded: &Invocation) -> Result<(TagEvaluation, Vec<Refusal>), C
         workspace,
         history,
         ..
-    } = loaded;
+    } = invocation;
     let _ = repo.ambient_path()?;
     let _ = config.plan_intent_source()?;
     let tagged = history.tagged_versions(git, workspace, config)?;
@@ -1605,17 +1606,21 @@ fn intent_named_unmanaged(
     named.into_iter().collect()
 }
 
-fn evaluate_coverage(loaded: &Invocation, base: Result<&str, &str>, strict: bool) -> LookReport {
+fn evaluate_coverage(
+    invocation: &Invocation,
+    base: Result<&str, &str>,
+    strict: bool,
+) -> LookReport {
     // The look's own early exits carry one refusal each; only its tail can
     // establish two at once.
-    match coverage_refusals(loaded, base, strict) {
+    match coverage_refusals(invocation, base, strict) {
         Ok(report) => report,
         Err(refusal) => LookReport::from_result(Err(refusal)),
     }
 }
 
 fn coverage_refusals(
-    loaded: &Invocation,
+    invocation: &Invocation,
     base: Result<&str, &str>,
     strict: bool,
 ) -> Result<LookReport, CliError> {
@@ -1631,7 +1636,7 @@ fn coverage_refusals(
         git,
         workspace,
         ..
-    } = loaded;
+    } = invocation;
     // Read before anything is built from it: a `?` between constructing the
     // report and returning it would discard the whole look.
     let reading = CoverageReading::read(git, repo, workspace, config, base)?;

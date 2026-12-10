@@ -263,7 +263,7 @@ fn existing_tags(
     release: &ReleaseContext,
     evaluation: &TagEvaluation,
 ) -> Result<Vec<ExistingTag>, CliError> {
-    let reachable = release.loaded.history.tags(git)?;
+    let reachable = release.invocation.history.tags(git)?;
     let listed: BTreeMap<&str, &str> = reachable
         .iter()
         .flat_map(|group| {
@@ -279,7 +279,7 @@ fn existing_tags(
         // that adds some renders it twice; the manifest's version does not,
         // and is what a fresh run of that format titles the release.
         let mut candidates = vec![(render_tag(&release.template, &item)?, item.clone())];
-        if let Some(package) = release.loaded.workspace.get(item.id()) {
+        if let Some(package) = release.invocation.workspace.get(item.id()) {
             let manifest = PendingRelease::new(item.id().clone(), package.version().clone());
             let name = render_tag(&release.template, &manifest)?;
             if candidates.iter().all(|(known, _)| *known != name) {
@@ -318,7 +318,7 @@ pub(super) fn run(args: &ReleaseArgs) -> Result<(), CliError> {
             "working tree is dirty; commit or stash before releasing",
         ));
     }
-    let release = ReleaseContext::new(&repo, &invocation)?;
+    let release = ReleaseContext::new(&invocation)?;
     let planned_before_resume = if pending.is_empty() {
         Vec::new()
     } else {
@@ -390,17 +390,17 @@ pub(super) fn run(args: &ReleaseArgs) -> Result<(), CliError> {
 /// validated workspace, the packages a bare `v` tag may belong to, and the
 /// tag template.
 struct ReleaseContext<'a> {
-    loaded: &'a Invocation<'a>,
+    invocation: &'a Invocation<'a>,
     bare_candidates: BTreeSet<oakum::plan::PackageId>,
     template: String,
 }
 
 impl<'a> ReleaseContext<'a> {
-    fn new(repo: &repository::Repository, loaded: &'a Invocation<'a>) -> Result<Self, CliError> {
-        let bare_candidates = tag_managed_ids(&loaded.workspace, loaded.config);
-        let template = tag_template_for(repo, loaded.config, bare_candidates.len())?;
+    fn new(invocation: &'a Invocation<'a>) -> Result<Self, CliError> {
+        let bare_candidates = tag_managed_ids(&invocation.workspace, invocation.config);
+        let template = tag_template_for(invocation.repo, invocation.config, bare_candidates.len())?;
         Ok(Self {
-            loaded,
+            invocation,
             bare_candidates,
             template,
         })
@@ -408,7 +408,7 @@ impl<'a> ReleaseContext<'a> {
 
     fn holders(&self) -> Holders<'_> {
         Holders {
-            workspace: &self.loaded.workspace,
+            workspace: &self.invocation.workspace,
             bare_candidates: &self.bare_candidates,
         }
     }
@@ -419,8 +419,8 @@ fn plan_tags(
     release: &ReleaseContext,
     items: &[PendingRelease],
 ) -> Result<Vec<PlannedTag>, CliError> {
-    let config = &release.loaded.config;
-    let workspace = &release.loaded.workspace;
+    let config = &release.invocation.config;
+    let workspace = &release.invocation.workspace;
     let bare_candidates = &release.bare_candidates;
     let template = &release.template;
     let head = git.head()?;
@@ -464,8 +464,8 @@ fn resume_candidates(
     resumable: &[ExistingTag],
     already: &[PlannedTag],
 ) -> Result<Vec<PlannedTag>, CliError> {
-    let config = &release.loaded.config;
-    let workspace = &release.loaded.workspace;
+    let config = &release.invocation.config;
+    let workspace = &release.invocation.workspace;
     let bare_candidates = &release.bare_candidates;
     let planned: BTreeSet<&str> = already.iter().map(|tag| tag.name.as_str()).collect();
     let mut extra = Vec::new();
@@ -667,11 +667,11 @@ fn refuse_unread_tags(
     remote: Option<&str>,
 ) -> Result<Option<Advertised>, CliError> {
     let resumed: BTreeSet<&str> = resumable.iter().map(|tag| tag.name.as_str()).collect();
-    let workspace = &release.loaded.workspace;
+    let workspace = &release.invocation.workspace;
     let bare_candidates = &release.bare_candidates;
     let template = &release.template;
     let listed = tags::all_tag_objects(git)?;
-    let reachable = release.loaded.history.names(git)?;
+    let reachable = release.invocation.history.names(git)?;
     let local_names: BTreeSet<&str> = listed.iter().map(|(name, _)| name.as_str()).collect();
     let pending_ids: BTreeSet<_> = pending.iter().map(PendingRelease::id).collect();
     let local_resolved = resolve_tag_names(
