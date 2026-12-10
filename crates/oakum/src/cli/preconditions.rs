@@ -961,15 +961,20 @@ fn evaluate_version(context: &LookContext<'_>) -> LookReport {
     );
     match look.stopped {
         // The changelogs look already names every changelog `version` cannot
-        // append to, and the run is unverified on it; a read it gave up on
-        // names only that one.
+        // append to; this look points there rather than naming it twice, and a
+        // read it gave up on names only that one.
         Some((Some(BlockedReason::Changelog), _))
             if changelog::foreign_changelogs(
                 context.invocation.repo.dir(),
                 &context.invocation.workspace,
                 |package| context.invocation.config.version_managed(package),
             )
-            .is_ok_and(|reports| !reports.is_empty()) => {}
+            .is_ok_and(|reports| !reports.is_empty()) =>
+        {
+            report.refusals.push(Refusal::bare(CliError::unverified(
+                "unverified: `oakum version`'s planning stopped at a changelog, so nothing past it was read; the changelogs look names the ones it cannot append to",
+            )));
+        }
         Some((_, stop)) => report.refusals.push(Refusal::bare(stop)),
         None => {}
     }
