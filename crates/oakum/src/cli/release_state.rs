@@ -88,39 +88,51 @@ pub(super) enum CoverageMode {
     Reported,
 }
 
+/// A missing base refuses here, before discovery, so `status` and `ci
+/// pr-status` exit 1 where [`planning_intent`] would say unverified.
+pub(super) fn open_for_state<'a>(
+    repo: &'a repository::Repository,
+    config: &'a LoadedConfig,
+    git: &'a Git,
+    from: Option<&'a str>,
+) -> Result<Invocation<'a>, CliError> {
+    BaseRef::new(git, from).require()?;
+    Invocation::open(repo, config, git, from)
+}
+
 /// The one path from a repository to a [`ReleaseState`], for `status` and `ci
 /// pr-status`. Building it twice is how two renderers of the same state come to
 /// disagree. The version-PR body is not here: `ci::pr_body` renders a plan it
 /// already holds, with no repository to look at, which is why its coverage is
 /// `NotAsked` rather than a look that failed.
 ///
-/// Takes the config rather than loading one, so the config that chose the
-/// channel is the config that built the plan; the workspace is discovered
-/// here, once. Measured before this: `ci pr-status` opened `_config.toml`
-/// twice.
+/// Reads the caller's run, so the config that chose the channel is the config
+/// that built the plan.
 pub(super) fn release_state(
-    repo: &repository::Repository,
-    config: &LoadedConfig,
-    from: Option<&str>,
+    invocation: &Invocation<'_>,
     target: RenderTarget,
     mode: CoverageMode,
 ) -> Result<(ReleaseState, NextStep), CliError> {
-    let git = Git::at_repository(repo)?;
-    BaseRef::new(&git, from).require()?;
-    let invocation = Invocation::open(repo, config, &git, from)?;
     let Invocation {
-        workspace, history, ..
-    } = &invocation;
-    let files = &planning_intent(&invocation)?.files;
+        repo,
+        config,
+        git,
+        workspace,
+        history,
+        ..
+    } = invocation;
+    let (repo, config, git) = (*repo, *config, *git);
+    let from = invocation.from();
+    let files = &planning_intent(invocation)?.files;
     let base_ref = invocation.base();
     let mut generate_from = None;
     let coverage = resolve_coverage(
         base_ref
             .resolve()
-            .and_then(|base| CoverageReading::read(&git, repo, workspace, config, &base))
+            .and_then(|base| CoverageReading::read(git, repo, workspace, config, &base))
             .and_then(|reading| {
                 generate_from = reading.generate_from(config);
-                coverage::changed_by_standing(&git, workspace, &reading.covering, from, |package| {
+                coverage::changed_by_standing(git, workspace, &reading.covering, from, |package| {
                     config.standing(package)
                 })
             }),
@@ -141,7 +153,7 @@ pub(super) fn release_state(
         dropped,
     } = invocation.pending()?;
     let hand_set =
-        preconditions::hand_set_versions(&git, history, repo, config, workspace, plan.changes())?
+        preconditions::hand_set_versions(git, history, repo, config, workspace, plan.changes())?
             .reported()?;
     let mut blocked: Vec<Blocked> = hand_set.iter().map(Blocked::hand_set).collect();
     if matches!(
@@ -156,7 +168,7 @@ pub(super) fn release_state(
                     repo,
                     config,
                     workspace,
-                    git: &git,
+                    git,
                     intent,
                     plan,
                     consume_ids: &consume_ids,
@@ -173,7 +185,7 @@ pub(super) fn release_state(
         .with_hand_set(hand_set)
         .with_blocked(blocked)
         .with_retired(preconditions::retired_packages(
-            &git, history, config, workspace,
+            git, history, config, workspace,
         ));
     let state = if matches!(target, RenderTarget::Status | RenderTarget::Summary) {
         state.with_unlinked(unlinked(repo, config, workspace))

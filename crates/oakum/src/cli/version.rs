@@ -40,6 +40,7 @@ pub(super) const CHANGESET_DIR: &str = ".changeset";
 
 pub(super) struct VersionWritePlan {
     pub repo: repository::Repository,
+    pub git: Git,
     pub writes: Vec<PlannedWrite>,
     pub consume: Consume,
     pub plan: Plan,
@@ -259,6 +260,7 @@ pub(super) fn plan_writes(
         release_notes,
         dropped,
         repo,
+        git,
     })
 }
 
