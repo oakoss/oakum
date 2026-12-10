@@ -906,6 +906,24 @@ fn an_uncommitted_bump_file_has_no_commit_yet() {
     assert!(stderr.contains(STOOD_IN), "{stderr}");
 }
 
+/// `check` stands a commit in for the merge to come; `version` writes the tree
+/// as it is, so the entry it cannot render refuses rather than taking one.
+#[test]
+fn version_writes_no_stand_in_for_an_uncommitted_bump_file() {
+    let root = templated(
+        "entry-commit-unsettled-version",
+        Some("## {{ version }}\n{% for c in changes %}\n- {{ c.note }} ({{ c.commit.short }})\n{% endfor %}"),
+        Some("fix demo"),
+    );
+    let (code, stderr) = without_github_repository(&root, &["version"]);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(
+        stderr.contains("undefined value: `c.commit.short` is undefined"),
+        "{stderr}"
+    );
+    assert!(!root.join("CHANGELOG.md").exists(), "{stderr}");
+}
+
 const PR_NUMBER_TEMPLATE: &str =
     "## {{ version }}\n{% for c in changes %}\n- {{ c.note }} (#{{ c.pr.number }})\n{% endfor %}";
 
