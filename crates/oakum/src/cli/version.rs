@@ -27,7 +27,7 @@ use super::invocation::Invocation;
 use super::manager_writes::{ManagerNotes, ManagerWrites};
 use super::preconditions;
 use super::printable::Printable;
-use super::refusals::{in_context, PlanningFailure, Refusal, Refusals, Stop};
+use super::refusals::{in_context, PlanningFailure, Refusals, Stop};
 use super::release_state::{planning_intent, PendingPlan};
 use super::repository;
 use super::template::{load_contained_file, load_template_body};
@@ -227,14 +227,16 @@ pub(super) fn plan_writes(
     )?;
     preconditions::hand_set_versions(&git, history, &repo, &config, workspace, plan.changes())?
         .refuse()?;
-    let PlannedWrites {
-        writes,
-        consume,
-        lockfile_left,
-        anchor_notes,
-        release_notes,
-        lifted: _,
-    } = planned_writes(
+    let (
+        PlannedWrites {
+            writes,
+            consume,
+            lockfile_left,
+            anchor_notes,
+            release_notes,
+        },
+        _,
+    ) = planned_writes(
         &PlanningInput {
             repo: &repo,
             config: &config,
@@ -317,42 +319,19 @@ impl PlanningLook {
     }
 }
 
-fn blocked(refusals: Vec<Refusal>) -> Vec<Blocked> {
-    refusals
-        .into_iter()
-        .map(|refusal| Blocked::new(refusal.reason, refusal.package, refusal.err.to_string()))
-        .collect()
-}
-
 /// What `version`'s planning refuses, lifts, and where it stopped.
 pub(super) fn blocked_by_planning(
     input: &PlanningInput<'_>,
     notes_file: Option<&Path>,
 ) -> PlanningLook {
-    let mut look = PlanningLook {
-        blocked: Vec::new(),
-        lifted: Vec::new(),
-        stopped: None,
-    };
     match planned_writes(input, notes_file) {
-        Ok(planned) => look.lifted = planned.lifted,
-        Err(PlanningFailure::Refused { refusals, lifted }) => {
-            look.blocked = blocked(refusals);
-            look.lifted = lifted;
-        }
-        Err(PlanningFailure::Stopped { stop, kept, lifted }) => {
-            let detail = CliError::from_boxed(stop.err).detail();
-            look.blocked = blocked(kept);
-            look.lifted = lifted;
-            look.stopped = Some((
-                stop.reason,
-                CliError::unverified(format!(
-                    "unverified: {detail}; reading what `oakum version` would refuse"
-                )),
-            ));
-        }
+        Ok((_, lifted)) => PlanningLook {
+            blocked: Vec::new(),
+            lifted,
+            stopped: None,
+        },
+        Err(failure) => failure.into_look(),
     }
-    look
 }
 
 /// Every file `version` would write for a plan, held in memory.
@@ -362,45 +341,16 @@ pub(super) struct PlannedWrites {
     pub(super) lockfile_left: Vec<String>,
     pub(super) anchor_notes: Vec<String>,
     pub(super) release_notes: Vec<ReleaseNote>,
-    pub(super) lifted: Vec<String>,
 }
 
-impl PlanningFailure {
-    /// `version`'s error: a lone refusal reads as it always did.
-    fn into_error(self) -> Box<dyn std::error::Error> {
-        match self {
-            Self::Stopped { stop, kept, .. } if kept.is_empty() => stop.err,
-            Self::Stopped { stop, kept, .. } => {
-                let stopped = CliError::from_boxed(stop.err);
-                let before: Vec<String> = kept.iter().map(|kept| kept.err.to_string()).collect();
-                Box::new(stopped.recast(format!(
-                    "{stopped}; before it, `oakum version` would refuse:\n  {}",
-                    before.join("\n  ")
-                )))
-            }
-            Self::Refused { mut refusals, .. } if refusals.len() == 1 => refusals.remove(0).err,
-            Self::Refused { refusals, .. } => {
-                let lines: Vec<String> = refusals.iter().map(|kept| kept.err.to_string()).collect();
-                format!(
-                    "the plan has {} problems to fix before it can be versioned:\n  {}",
-                    lines.len(),
-                    lines.join("\n  ")
-                )
-                .into()
-            }
-        }
-    }
-}
-
-/// `version`'s planning, writing nothing. Every refusal the steps find is
-/// collected rather than ending planning at the first, and a stop carries
-/// the ones found before it.
+/// `version`'s planning, writing nothing, beside the changelog entries the
+/// merge's provenance lifted. Every refusal the steps find is collected rather
+/// than ending planning at the first.
 pub(super) fn planned_writes(
     input: &PlanningInput<'_>,
     notes_file: Option<&Path>,
-) -> Result<PlannedWrites, PlanningFailure> {
-    let (planned, lifted) = Refusals::collect(|refusals| plan_steps(input, notes_file, refusals))?;
-    Ok(PlannedWrites { lifted, ..planned })
+) -> Result<(PlannedWrites, Vec<String>), PlanningFailure> {
+    Refusals::collect(|refusals| plan_steps(input, notes_file, refusals))
 }
 
 fn plan_steps(
@@ -491,7 +441,6 @@ fn plan_steps(
         lockfile_left,
         anchor_notes,
         release_notes,
-        lifted: Vec::new(),
     })
 }
 
