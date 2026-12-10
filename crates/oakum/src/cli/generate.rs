@@ -10,6 +10,7 @@ use oakum::plan::{BumpLevel, Package, PackageId, Workspace};
 use oakum::state::UnresolvedScope;
 
 use super::add::{bump_file_body, knope_presence, write_bump_file_in};
+use super::base_ref::BaseRef;
 use super::config::{load_config, require_config, unresolved_scope_line};
 use super::deliver_block;
 use super::dependency_updates::{self, CommitReach};
@@ -46,10 +47,9 @@ pub(super) fn run(args: &GenerateArgs) -> Result<(), CliError> {
 
     let workspace = discover_validated(&repo, &config)?;
     let git = Git::at_repository(&repo)?;
-    if let Some(from) = args.from.as_deref() {
-        super::release_state::require_ref(&git, from)?;
-    }
-    let from = resolve_from_ref(&git, args.from.as_deref())?;
+    let base = BaseRef::new(&git, args.from.as_deref());
+    base.require()?;
+    let from = base.resolve()?;
     // A package the config does not version is never released, so a bump file
     // naming it is one every later step refuses.
     let found = commit_intents(
@@ -496,38 +496,6 @@ fn undoes(git: &Git, revert: &str, target: &str) -> Result<bool, CliError> {
     })
 }
 
-pub(super) fn resolve_from_ref(
-    git: &Git,
-    explicit: Option<&str>,
-) -> Result<String, Box<dyn std::error::Error>> {
-    if let Some(from) = explicit {
-        return Ok(String::from(from));
-    }
-    Ok(git.default_base(|| default_base(git))?)
-}
-
-fn default_base(git: &Git) -> Result<String, CliError> {
-    for candidate in ["origin/main", "main", "master"] {
-        if git.predicate(Op::RefExists {
-            reference: candidate,
-        })? {
-            // No common ancestor is a real answer (exit 1, empty streams);
-            // fall back to the tip. A failure to look is an error.
-            return Ok(match merge_base(git, candidate)? {
-                Some(base) => base,
-                None => String::from(candidate),
-            });
-        }
-    }
-    Err(CliError::new(
-        "could not find a default base ref; pass `--from <ref>`",
-    ))
-}
-
-fn merge_base(git: &Git, tip: &str) -> Result<Option<String>, CliError> {
-    git.optional_text(Op::MergeBase { tip })
-}
-
 /// Which packages read a commit, and whether every base's range holds it.
 #[derive(Debug, Default)]
 struct Reading {
@@ -594,7 +562,7 @@ mod tests {
     use oakum::plan::{Ecosystem, Package, PackageId, ResolvesDependenciesAt, Workspace};
     use semver::Version;
 
-    use super::{commit_intents, merge_base, resolve_from_ref, CommitRanges, Git};
+    use super::{commit_intents, CommitRanges, Git};
     use crate::cli::git::{encode_commits, hash_of, LogCommit, Reply};
 
     fn workspace(names: &[&str]) -> Workspace {
@@ -836,78 +804,5 @@ mod tests {
             commit_intents(&git, &workspace(&["alpha"]), &ranges(&[]), |_| true).expect("intents");
         assert_eq!(found.intents.len(), 0);
         assert!(git.asked().is_empty(), "{:?}", git.asked());
-    }
-
-    #[test]
-    fn resolve_from_ref_keeps_an_explicit_ref() {
-        let git = Git::answering([]);
-        let from = resolve_from_ref(&git, Some("v1.0.0")).expect("explicit");
-        assert_eq!(from, "v1.0.0");
-        assert!(git.asked().is_empty(), "{:?}", git.asked());
-    }
-
-    #[test]
-    fn resolve_from_ref_uses_the_merge_base_when_one_exists() {
-        // `--quiet` still prints the object id on success.
-        let git = Git::answering([
-            ("rev-parse --verify", Reply::said("tipsha")),
-            ("merge-base", Reply::said("abc123")),
-        ]);
-        let from = resolve_from_ref(&git, None).expect("resolved");
-        assert_eq!(from, "abc123");
-        assert_eq!(
-            git.asked(),
-            vec![
-                String::from("rev-parse --verify"),
-                String::from("merge-base"),
-            ]
-        );
-    }
-
-    #[test]
-    fn resolve_from_ref_falls_back_to_the_tip_when_histories_are_unrelated() {
-        // Measured: unrelated histories → exit 1, empty streams (`said_no`).
-        let git = Git::answering([
-            ("rev-parse --verify", Reply::said("tipsha")),
-            ("merge-base", Reply::absent()),
-        ]);
-        let from = resolve_from_ref(&git, None).expect("resolved");
-        assert_eq!(from, "origin/main");
-    }
-
-    #[test]
-    fn resolve_from_ref_propagates_a_diagnosed_merge_base_failure() {
-        let git = Git::answering([
-            ("rev-parse --verify", Reply::said("tipsha")),
-            (
-                "merge-base",
-                Reply::failed(128, "fatal: Not a valid object name origin/main"),
-            ),
-        ]);
-        let err = resolve_from_ref(&git, None).expect_err("diagnosed failure");
-        assert!(
-            err.to_string().contains("merge-base") || err.to_string().contains("valid object"),
-            "{err}"
-        );
-    }
-
-    #[test]
-    fn merge_base_distinguishes_no_ancestor_from_a_failed_look() {
-        let unrelated = Git::answering([("merge-base", Reply::absent())]);
-        assert_eq!(
-            merge_base(&unrelated, "main").expect("looked"),
-            None,
-            "no common ancestor is Ok(None)"
-        );
-
-        let diagnosed = Git::answering([(
-            "merge-base",
-            Reply::failed(128, "fatal: Not a valid object name main"),
-        )]);
-        let err = merge_base(&diagnosed, "main").expect_err("failed look");
-        assert!(
-            err.to_string().contains("merge-base") || err.to_string().contains("valid object"),
-            "{err}"
-        );
     }
 }

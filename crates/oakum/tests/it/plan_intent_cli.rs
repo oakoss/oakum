@@ -772,7 +772,8 @@ fn check_lists_the_commits_since_the_base_once() {
         let listings = argv
             .lines()
             .filter(|line| {
-                line.starts_with(&format!("log --no-show-signature {base}..HEAD --reverse"))
+                line.starts_with("log --no-show-signature --reverse")
+                    && line.ends_with(&format!("--end-of-options {base}..HEAD"))
             })
             .count();
         assert_eq!(listings, 1, "{args:?}:\n{argv}");
@@ -819,7 +820,11 @@ fn the_default_base_is_resolved_once() {
         );
         let argv = fs::read_to_string(&log).expect("the shim logged no git child");
         let count = |exact: &str| argv.lines().filter(|line| *line == exact).count();
-        assert_eq!(count("merge-base main HEAD"), 1, "{command}:\n{argv}");
+        assert_eq!(
+            count("merge-base --end-of-options main HEAD"),
+            1,
+            "{command}:\n{argv}"
+        );
         assert_eq!(
             count(&format!(
                 "rev-parse --verify --quiet --end-of-options {base}"

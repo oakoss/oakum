@@ -15,6 +15,7 @@ use oakum::tags::{Behind, Drift, Untagged};
 use semver::Version;
 use serde::Serialize;
 
+use super::base_ref::BaseRef;
 use super::changelog;
 use super::check_report::{CheckReport, ScopeRow};
 use super::config::{
@@ -824,35 +825,13 @@ impl Scope {
         Self {
             selected,
             packages,
-            base: resolved_base(git, args.from.as_deref()),
+            base: BaseRef::new(git, args.from.as_deref()).confirmed(),
             gating: GatedLooks::of(plan),
             // Both read off the plan, not the flag: the sentence describes
             // what runs, and the two are the same answer only by convention.
             remote: plan.runs_remote(),
             look_names: plan.listed_names(),
         }
-    }
-}
-
-/// The base this run diffs from, confirmed before the report quotes it. An
-/// explicit `--from` is taken verbatim by [`resolve_from_ref`], so the report
-/// announced a ref git does not have and the diff then failed on it —
-/// measured: `--from no-such-ref` announced that ref and the diff then failed
-/// on it with `fatal: ambiguous argument`.
-fn resolved_base(git: &Git, from: Option<&str>) -> Result<String, String> {
-    let base = super::generate::resolve_from_ref(git, from).map_err(|err| {
-        err.downcast_ref::<CliError>()
-            .map_or_else(|| err.to_string(), CliError::detail)
-    })?;
-    // A default base is a merge-base or a ref git has already verified; only
-    // one the user typed can be missing.
-    if from.is_none() {
-        return Ok(base);
-    }
-    match super::release_state::names_a_ref(git, &base) {
-        Ok(true) => Ok(base),
-        Ok(false) => Err(format!("git has no `{base}`")),
-        Err(err) => Err(err.detail()),
     }
 }
 
@@ -1085,7 +1064,7 @@ fn planning_look(context: &LookContext<'_>) -> Result<super::version::PlanningLo
     let intent = context.intent()?;
     let pending = context.pending()?;
     let consume_ids = super::version::consumed_ids(&context.loaded.config, &intent.files)?;
-    let merge_into = super::release_state::merge_into(context.git, context.from, context.base)?;
+    let merge_into = BaseRef::new(context.git, context.from).merge_into(context.base)?;
     Ok(super::version::blocked_by_planning(
         &super::version::PlanningInput {
             repo: context.repo,
@@ -1221,7 +1200,7 @@ pub(super) fn evaluate(
     pins: Result<Option<install_pin::Pins>, CliError>,
     from: Option<&str>,
 ) -> Result<TagEvaluation, CliError> {
-    let base = resolved_base(git, from);
+    let base = BaseRef::new(git, from).confirmed();
     let context = LookContext {
         git,
         repo,
