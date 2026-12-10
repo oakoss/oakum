@@ -1,6 +1,5 @@
-//! What one command run reads once: the repository, its config and
-//! workspace, the git handle, tag history, the `--from` it was given, and the
-//! release intent and plan, read on first ask.
+//! What one command run reads: its workspace, tags, intent and plan, each read
+//! once and shared across the run.
 
 use std::cell::OnceCell;
 
@@ -19,59 +18,58 @@ use super::CliError;
 /// The private fields make [`Self::open`] the only way in: a struct literal
 /// would skip the selection check discovery carries, which was measured turning
 /// an unknown `include` from a refusal into `versioned nothing` at exit 0.
-pub(super) struct Invocation {
-    pub(super) repo: Repository,
-    pub(super) config: LoadedConfig,
-    pub(super) workspace: Workspace,
+pub(super) struct Invocation<'a> {
+    pub(super) repo: &'a Repository,
+    pub(super) config: &'a LoadedConfig,
     /// Opened by the command, offline or not as it decides.
-    pub(super) git: Git,
+    pub(super) git: &'a Git,
+    pub(super) workspace: Workspace,
     pub(super) history: TagHistory,
-    from: Option<String>,
+    from: Option<&'a str>,
     intent: OnceCell<Result<PlanIntent, CliError>>,
     pending: OnceCell<Result<PendingPlan, CliError>>,
 }
 
-impl Invocation {
+impl<'a> Invocation<'a> {
     /// # Errors
     ///
     /// Discovery, or a selection naming a package the workspace does not have.
     pub(super) fn open(
-        repo: Repository,
-        config: LoadedConfig,
-        git: Git,
-        from: Option<&str>,
+        repo: &'a Repository,
+        config: &'a LoadedConfig,
+        git: &'a Git,
+        from: Option<&'a str>,
     ) -> Result<Self, CliError> {
-        let workspace = discover_validated(&repo, &config)?;
         Ok(Self {
+            workspace: discover_validated(repo, config)?,
             repo,
             config,
-            workspace,
             git,
             history: TagHistory::default(),
-            from: from.map(str::to_owned),
+            from,
             intent: OnceCell::new(),
             pending: OnceCell::new(),
         })
     }
 
-    pub(super) fn from(&self) -> Option<&str> {
-        self.from.as_deref()
+    pub(super) fn from(&self) -> Option<&'a str> {
+        self.from
     }
 
-    pub(super) fn base(&self) -> BaseRef<'_> {
-        BaseRef::new(&self.git, self.from())
+    pub(super) fn base(&self) -> BaseRef<'a> {
+        BaseRef::new(self.git, self.from)
     }
 
     pub(super) fn intent(&self) -> Result<&PlanIntent, CliError> {
         self.intent
             .get_or_init(|| {
                 load_plan_intent(
-                    &self.git,
+                    self.git,
                     &self.history,
-                    &self.repo,
+                    self.repo,
                     &self.workspace,
-                    &self.config,
-                    self.from(),
+                    self.config,
+                    self.from,
                 )
                 .map_err(CliError::from)
             })
@@ -84,7 +82,7 @@ impl Invocation {
             .get_or_init(|| {
                 let intent = self.intent()?;
                 PendingPlan::compose(
-                    &self.config,
+                    self.config,
                     &self.workspace,
                     intent.files.clone(),
                     intent.updates.clone(),

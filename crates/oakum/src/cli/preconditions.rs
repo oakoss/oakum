@@ -153,7 +153,7 @@ pub(super) fn run(args: &CheckArgs) -> Result<(), CliError> {
     refuse_treeless(&git)?;
     let config = load_config(&repo)?;
     require_config(&config)?;
-    let invocation = Invocation::open(repo, config, git, args.from.as_deref())?;
+    let invocation = Invocation::open(&repo, &config, &git, args.from.as_deref())?;
     // Before any look, so the runs that refuse describe themselves too.
     let plan = LookPlan::check(
         Gate::of(args.strict),
@@ -361,7 +361,7 @@ impl Look {
             Run::Plain(run) => run(context),
             Run::Gated(run, gate) => run(context, gate == Gate::Blocks),
             Run::Remote { lookback } => LookReport::from_result(evaluate_remote(
-                &context.invocation.git,
+                context.invocation.git,
                 &context.invocation.history,
                 lookback,
             )),
@@ -375,7 +375,7 @@ impl Look {
 
 /// What every look reads.
 struct LookContext<'a> {
-    invocation: &'a Invocation,
+    invocation: &'a Invocation<'a>,
     /// `Err` carries why the base could not be named.
     base: Result<&'a str, &'a str>,
     notes_file: Option<&'a Path>,
@@ -387,7 +387,7 @@ struct LookContext<'a> {
 impl LookContext<'_> {
     fn pins(&self) -> &Result<Option<install_pin::Pins>, CliError> {
         self.pins
-            .get_or_init(|| install_pin::read_pin(&self.invocation.repo))
+            .get_or_init(|| install_pin::read_pin(self.invocation.repo))
     }
 
     fn intent(&self) -> Result<&PlanIntent, CliError> {
@@ -523,8 +523,8 @@ const RELEASE_TAGS: TagLook = TagLook {
     name: "tags",
     run: |context| {
         let (tags, unread) = evaluate_tags(
-            &context.invocation.git,
-            &context.invocation.repo,
+            context.invocation.git,
+            context.invocation.repo,
             context.invocation,
         )?;
         Ok((tags, LookReport::refusing(unread)))
@@ -545,15 +545,12 @@ const SCHEMA: Look = Look {
         let standing = install_pin::standing(context.pins());
         LookReport {
             lines: owned_files::schema_note(
-                &context.invocation.repo,
+                context.invocation.repo,
                 context.invocation.config.names_committed_schema(),
                 &standing,
             )
             .into_iter()
-            .chain(owned_files::readme_note(
-                &context.invocation.repo,
-                &standing,
-            ))
+            .chain(owned_files::readme_note(context.invocation.repo, &standing))
             .collect(),
             ..LookReport::default()
         }
@@ -567,7 +564,7 @@ const CHANGELOGS: Look = Look {
 
 const STAGING: Look = Look {
     name: "staging",
-    run: Run::Plain(|context| evaluate_staging(&context.invocation.repo, context.invocation)),
+    run: Run::Plain(|context| evaluate_staging(context.invocation.repo, context.invocation)),
 };
 
 /// Only `check` asks: `version` rewrites the entries a bump invalidates and
@@ -575,7 +572,7 @@ const STAGING: Look = Look {
 const LOCKFILES: Look = Look {
     name: "lockfiles",
     run: Run::Plain(|context| {
-        lockfiles::evaluate_pnpm_lock(&context.invocation.repo, &context.invocation.workspace)
+        lockfiles::evaluate_pnpm_lock(context.invocation.repo, &context.invocation.workspace)
     }),
 };
 
@@ -597,8 +594,8 @@ fn coverage_look(gate: Gate) -> Look {
         run: Run::Gated(
             |context, strict| {
                 evaluate_coverage(
-                    &context.invocation.git,
-                    &context.invocation.repo,
+                    context.invocation.git,
+                    context.invocation.repo,
                     context.invocation,
                     context.base,
                     strict,
@@ -622,8 +619,8 @@ fn look_tags_and_pending(
     context: &LookContext<'_>,
 ) -> Result<(TagEvaluation, LookReport), CliError> {
     let (tags, unread) = evaluate_tags(
-        &context.invocation.git,
-        &context.invocation.repo,
+        context.invocation.git,
+        context.invocation.repo,
         context.invocation,
     )?;
     let refusals = refuse_if_pending(&tags)
@@ -633,17 +630,11 @@ fn look_tags_and_pending(
             lines: pending_lines(
                 &tags,
                 super::tag_name::tag_namer(
-                    &context.invocation.repo,
-                    &context.invocation.config,
+                    context.invocation.repo,
+                    context.invocation.config,
                     &context.invocation.workspace,
                 ),
-                |id| {
-                    shares_changelog(
-                        &context.invocation.workspace,
-                        &context.invocation.config,
-                        id,
-                    )
-                },
+                |id| shares_changelog(&context.invocation.workspace, context.invocation.config, id),
             ),
         })
         .into_iter()
@@ -952,7 +943,7 @@ fn staging_refusal(repo: &Repository, loaded: &Invocation) -> Result<LookReport,
 /// to the release title only when that section is missing or empty.
 fn evaluate_changelogs(context: &LookContext<'_>) -> LookReport {
     LookReport::refusing(
-        foreign_changelogs(&context.invocation.repo, context.invocation)
+        foreign_changelogs(context.invocation.repo, context.invocation)
             .into_iter()
             .collect(),
     )
@@ -1019,15 +1010,15 @@ fn evaluate_version(context: &LookContext<'_>) -> LookReport {
 fn planning_look(context: &LookContext<'_>) -> Result<super::version::PlanningLook, CliError> {
     let intent = context.intent()?;
     let pending = context.pending()?;
-    let consume_ids = super::version::consumed_ids(&context.invocation.config, &intent.files)?;
-    let merge_into = BaseRef::new(&context.invocation.git, context.invocation.from())
-        .merge_into(context.base)?;
+    let consume_ids = super::version::consumed_ids(context.invocation.config, &intent.files)?;
+    let merge_into =
+        BaseRef::new(context.invocation.git, context.invocation.from()).merge_into(context.base)?;
     Ok(super::version::blocked_by_planning(
         &super::version::PlanningInput {
-            repo: &context.invocation.repo,
-            config: &context.invocation.config,
+            repo: context.invocation.repo,
+            config: context.invocation.config,
             workspace: &context.invocation.workspace,
-            git: &context.invocation.git,
+            git: context.invocation.git,
             intent: &pending.intent,
             plan: &pending.plan,
             consume_ids: &consume_ids,
@@ -1108,11 +1099,11 @@ fn dropped_note_lines(context: &LookContext<'_>) -> Result<Vec<String>, CliError
         .base
         .map_err(|why| CliError::unverified(format!("unverified: {why}")))?;
     let files = load_plan_bump_files(
-        &context.invocation.git,
+        context.invocation.git,
         &context.invocation.history,
-        &context.invocation.repo,
+        context.invocation.repo,
         &context.invocation.workspace,
-        &context.invocation.config,
+        context.invocation.config,
         context.invocation.from(),
     )?;
     Ok(files
@@ -1134,7 +1125,7 @@ pub(super) fn run_tags_only() -> Result<(), CliError> {
     let repo = repository::discover()?;
     let git = Git::at_repository(&repo)?;
     let config = load_config(&repo)?;
-    let invocation = Invocation::open(repo, config, git, None)?;
+    let invocation = Invocation::open(&repo, &config, &git, None)?;
     let context = LookContext {
         invocation: &invocation,
         base: Err("tag-drift does not diff"),

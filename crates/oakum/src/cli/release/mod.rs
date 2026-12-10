@@ -307,29 +307,28 @@ pub(super) fn run(args: &ReleaseArgs) -> Result<(), CliError> {
     let pins = install_pin::read_pin(&repo);
     install_pin::refuse_mismatch(&pins)?;
     let git = Git::at_repository(&repo)?;
-    let invocation = Invocation::open(repo, config, git, args.from.as_deref())?;
-    let (repo, git) = (&invocation.repo, &invocation.git);
+    let invocation = Invocation::open(&repo, &config, &git, args.from.as_deref())?;
     let evaluation = preconditions::evaluate(&invocation, pins)?;
     let pending = evaluation.pending();
     // Ahead of `plan_tags`, whose walk reads committed history: a version only
     // the working tree holds would otherwise read as one no commit set.
-    let worktree_dirty = worktree_is_dirty(git)?;
+    let worktree_dirty = worktree_is_dirty(&git)?;
     if !pending.is_empty() && worktree_dirty {
         return Err(CliError::new(
             "working tree is dirty; commit or stash before releasing",
         ));
     }
-    let release = ReleaseContext::new(repo, &invocation)?;
+    let release = ReleaseContext::new(&repo, &invocation)?;
     let planned_before_resume = if pending.is_empty() {
         Vec::new()
     } else {
-        plan_tags(git, &release, &pending)?
+        plan_tags(&git, &release, &pending)?
     };
-    let resumable = existing_tags(git, &release, &evaluation)?;
-    let remote = tags::first_remote(git)?;
-    let listing = refuse_unread_tags(git, &release, &pending, &resumable, remote.as_deref())?;
+    let resumable = existing_tags(&git, &release, &evaluation)?;
+    let remote = tags::first_remote(&git)?;
+    let listing = refuse_unread_tags(&git, &release, &pending, &resumable, remote.as_deref())?;
     let access = match (remote, github::token()) {
-        (Some(remote), Some(token)) => match ci::repository_slug_from(git, &remote) {
+        (Some(remote), Some(token)) => match ci::repository_slug_from(&git, &remote) {
             Ok((owner, repo_name)) => GitHubAccess::Ready(GitHubTarget {
                 remote,
                 token,
@@ -354,7 +353,7 @@ pub(super) fn run(args: &ReleaseArgs) -> Result<(), CliError> {
             Ok(github) => {
                 let client = github::Client::new(github.token.clone())?;
                 match preflight(
-                    git,
+                    &git,
                     &client,
                     &github.owner,
                     &github.repo_name,
@@ -373,7 +372,7 @@ pub(super) fn run(args: &ReleaseArgs) -> Result<(), CliError> {
         }
     };
     let skip_ci_error = match &preflight {
-        Preflight::Asked { planned, .. } => refuse_skip_ci(git, planned).err(),
+        Preflight::Asked { planned, .. } => refuse_skip_ci(&git, planned).err(),
         _ => None,
     };
     let readiness = ReleaseReadiness {
@@ -384,22 +383,22 @@ pub(super) fn run(args: &ReleaseArgs) -> Result<(), CliError> {
         skip_ci_error,
         worktree_dirty,
     };
-    apply_decision(decide_release(readiness), git, &release.holders())
+    apply_decision(decide_release(readiness), &git, &release.holders())
 }
 
 /// What one release reads once and every helper shares: the config and
 /// validated workspace, the packages a bare `v` tag may belong to, and the
 /// tag template.
 struct ReleaseContext<'a> {
-    loaded: &'a Invocation,
+    loaded: &'a Invocation<'a>,
     bare_candidates: BTreeSet<oakum::plan::PackageId>,
     template: String,
 }
 
 impl<'a> ReleaseContext<'a> {
-    fn new(repo: &repository::Repository, loaded: &'a Invocation) -> Result<Self, CliError> {
-        let bare_candidates = tag_managed_ids(&loaded.workspace, &loaded.config);
-        let template = tag_template_for(repo, &loaded.config, bare_candidates.len())?;
+    fn new(repo: &repository::Repository, loaded: &'a Invocation<'a>) -> Result<Self, CliError> {
+        let bare_candidates = tag_managed_ids(&loaded.workspace, loaded.config);
+        let template = tag_template_for(repo, loaded.config, bare_candidates.len())?;
         Ok(Self {
             loaded,
             bare_candidates,

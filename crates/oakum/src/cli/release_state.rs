@@ -16,97 +16,32 @@ use super::base_ref::BaseRef;
 use super::config::{intent_names_unmanaged, LoadedConfig, PlanIntentSource};
 use super::coverage::{self, CoverageReading};
 use super::git::Git;
-use super::intent::{load_plan_intent, DroppedIntent, PlanIntent};
+use super::intent::{DroppedIntent, PlanIntent};
+use super::invocation::Invocation;
 use super::lockfiles;
 use super::preconditions;
 use super::render::NextStep;
 use super::repository;
 use super::say_err;
-use super::tags::TagHistory;
 use super::verdict::verdict_line;
-use super::workspace::discover_validated;
 use super::CliError;
 
-/// The workspace, the git handle and the bump files, discovered once for a
-/// caller about to plan. Named apart from `preconditions::Loaded`, which is
-/// `check`'s config-and-workspace pair: these are the three a planner needs.
-///
-/// The selection check rides here rather than at each call site, because a
-/// caller that discovers a workspace and forgets to validate it against the
-/// config plans over packages the config never named.
-pub(super) struct Discovered {
-    workspace: Workspace,
-    git: Git,
-    history: TagHistory,
-    files: Vec<BumpFile>,
-    updates: Vec<DependencyUpdate>,
-    dropped: DroppedIntent,
-}
-
-impl Discovered {
-    /// # Errors
-    ///
-    /// Discovery, a selection naming a package the workspace does not have,
-    /// a git handle that cannot open, or bump files that cannot be read.
-    pub(super) fn read(
-        repo: &repository::Repository,
-        config: &LoadedConfig,
-        from: Option<&str>,
-    ) -> Result<Self, CliError> {
-        let workspace = discover_validated(repo, config)?;
-        let git = Git::at_repository(repo)?;
-        // Named before the plan reads it, in the outcome that read gives:
-        // dependency updates read it first and cannot be verified without it.
-        let base = BaseRef::new(&git, from);
-        if config.dependency_updates() == DependencyUpdates::Release {
-            base.require().map_err(|err| match err.exit_code() {
-                2 => err,
-                _ => CliError::unverified(format!("unverified: {err}")),
-            })?;
-        } else if config.plan_intent_source()? == PlanIntentSource::CommitsOnly {
-            base.require()?;
-        }
-        let history = TagHistory::default();
-        let PlanIntent {
-            files,
-            updates,
-            dropped,
-            ..
-        } = load_plan_intent(&git, &history, repo, &workspace, config, from)?;
-        Ok(Self {
-            workspace,
-            git,
-            history,
-            files,
-            updates,
-            dropped,
-        })
+/// The pending intent, for a command about to plan. A missing base is named
+/// before the intent is read, in the outcome that read gives: dependency
+/// updates read it first and cannot be verified without it.
+pub(super) fn planning_intent<'i>(
+    invocation: &'i Invocation<'_>,
+) -> Result<&'i PlanIntent, CliError> {
+    let base = invocation.base();
+    if invocation.config.dependency_updates() == DependencyUpdates::Release {
+        base.require().map_err(|err| match err.exit_code() {
+            2 => err,
+            _ => CliError::unverified(format!("unverified: {err}")),
+        })?;
+    } else if invocation.config.plan_intent_source()? == PlanIntentSource::CommitsOnly {
+        base.require()?;
     }
-
-    /// The parts, for a caller about to plan. Private fields plus this are
-    /// what make [`Self::read`] the only way in: a struct literal elsewhere
-    /// would skip the selection check this type exists to carry, which was
-    /// measured turning an unknown `include` from a refusal into `versioned
-    /// nothing` at exit 0.
-    pub(super) fn into_parts(
-        self,
-    ) -> (
-        Workspace,
-        Git,
-        TagHistory,
-        Vec<BumpFile>,
-        Vec<DependencyUpdate>,
-        DroppedIntent,
-    ) {
-        (
-            self.workspace,
-            self.git,
-            self.history,
-            self.files,
-            self.updates,
-            self.dropped,
-        )
-    }
+    invocation.intent()
 }
 
 /// The pending intent, aggregated and composed. Every planner composes here, so
@@ -170,30 +105,24 @@ pub(super) fn release_state(
     target: RenderTarget,
     mode: CoverageMode,
 ) -> Result<(ReleaseState, NextStep), CliError> {
-    BaseRef::new(&Git::at_repository(repo)?, from).require()?;
-    let Discovered {
-        workspace,
-        git,
-        history,
-        files,
-        updates,
-        dropped,
-    } = Discovered::read(repo, config, from)?;
-    let base_ref = BaseRef::new(&git, from);
+    let git = Git::at_repository(repo)?;
+    BaseRef::new(&git, from).require()?;
+    let invocation = Invocation::open(repo, config, &git, from)?;
+    let Invocation {
+        workspace, history, ..
+    } = &invocation;
+    let files = &planning_intent(&invocation)?.files;
+    let base_ref = invocation.base();
     let mut generate_from = None;
     let coverage = resolve_coverage(
         base_ref
             .resolve()
-            .and_then(|base| CoverageReading::read(&git, repo, &workspace, config, &base))
+            .and_then(|base| CoverageReading::read(&git, repo, workspace, config, &base))
             .and_then(|reading| {
                 generate_from = reading.generate_from(config);
-                coverage::changed_by_standing(
-                    &git,
-                    &workspace,
-                    &reading.covering,
-                    from,
-                    |package| config.standing(package),
-                )
+                coverage::changed_by_standing(&git, workspace, &reading.covering, from, |package| {
+                    config.standing(package)
+                })
             }),
         mode,
     )?;
@@ -205,14 +134,14 @@ pub(super) fn release_state(
         },
         PlanIntentSource::CommitsOnly => NextStep::Commits,
     };
-    let consume_ids = super::version::consumed_ids(config, &files)?;
+    let consume_ids = super::version::consumed_ids(config, files)?;
     let PendingPlan {
         intent,
         plan,
         dropped,
-    } = PendingPlan::compose(config, &workspace, files, updates, dropped)?;
+    } = invocation.pending()?;
     let hand_set =
-        preconditions::hand_set_versions(&git, &history, repo, config, &workspace, plan.changes())?
+        preconditions::hand_set_versions(&git, history, repo, config, workspace, plan.changes())?
             .reported()?;
     let mut blocked: Vec<Blocked> = hand_set.iter().map(Blocked::hand_set).collect();
     if matches!(
@@ -226,10 +155,10 @@ pub(super) fn release_state(
                 &super::version::PlanningInput {
                     repo,
                     config,
-                    workspace: &workspace,
+                    workspace,
                     git: &git,
-                    intent: &intent,
-                    plan: &plan,
+                    intent,
+                    plan,
                     consume_ids: &consume_ids,
                     merge_into,
                 },
@@ -240,20 +169,20 @@ pub(super) fn release_state(
         );
     }
     let state = dropped
-        .report(ReleaseState::from_plan(&plan, coverage, target))
+        .report(ReleaseState::from_plan(plan, coverage, target))
         .with_hand_set(hand_set)
         .with_blocked(blocked)
         .with_retired(preconditions::retired_packages(
-            &git, &history, config, &workspace,
+            &git, history, config, workspace,
         ));
     let state = if matches!(target, RenderTarget::Status | RenderTarget::Summary) {
-        state.with_unlinked(unlinked(repo, config, &workspace))
+        state.with_unlinked(unlinked(repo, config, workspace))
     } else {
         state
     };
-    let state = if preconditions::manages_nothing(config, &workspace) {
+    let state = if preconditions::manages_nothing(config, workspace) {
         state.managing_nothing()
-    } else if preconditions::selection_is_empty(config, &workspace) {
+    } else if preconditions::selection_is_empty(config, workspace) {
         state.selection_emptied()
     } else {
         state
