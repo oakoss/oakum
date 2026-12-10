@@ -3,9 +3,8 @@
 use std::io;
 
 use oakum::plan::PackageId;
-use oakum::state::{Blocked, BlockedReason};
+use oakum::state::BlockedReason;
 
-use super::planning::PlanningLook;
 use super::CliError;
 
 /// Why planning produced no writes. Only [`Refusals::collect`] builds one, so
@@ -20,65 +19,9 @@ pub(super) struct PlanningFailure {
 }
 
 impl PlanningFailure {
-    /// `version`'s error: a lone refusal or stop is returned as itself.
-    pub(super) fn into_error(self) -> Box<dyn std::error::Error> {
-        let Self {
-            mut refusals, stop, ..
-        } = self;
-        match stop {
-            Some(stop) if refusals.is_empty() => stop.err,
-            Some(stop) => {
-                let stopped = CliError::from_boxed(stop.err);
-                let before: Vec<String> =
-                    refusals.iter().map(|kept| kept.err.to_string()).collect();
-                Box::new(stopped.recast(format!(
-                    "{stopped}; before it, `oakum version` would refuse:\n  {}",
-                    before.join("\n  ")
-                )))
-            }
-            None if refusals.len() == 1 => refusals.remove(0).err,
-            None => {
-                let lines: Vec<String> = refusals.iter().map(|kept| kept.err.to_string()).collect();
-                format!(
-                    "the plan has {} problems to fix before it can be versioned:\n  {}",
-                    lines.len(),
-                    lines.join("\n  ")
-                )
-                .into()
-            }
-        }
-    }
-
-    #[cfg(test)]
-    pub(super) fn into_parts(self) -> (Vec<Refusal>, Option<Stop>) {
-        (self.refusals, self.stop)
-    }
-
-    /// What `status` and `check` report of it.
-    pub(super) fn into_look(self) -> PlanningLook {
-        let Self {
-            refusals,
-            lifted,
-            stop,
-        } = self;
-        PlanningLook {
-            blocked: refusals
-                .into_iter()
-                .map(|refusal| {
-                    Blocked::new(refusal.reason, refusal.package, refusal.err.to_string())
-                })
-                .collect(),
-            lifted,
-            stopped: stop.map(|stop| {
-                let detail = CliError::from_boxed(stop.err).detail();
-                (
-                    stop.reason,
-                    CliError::unverified(format!(
-                        "unverified: {detail}; reading what `oakum version` would refuse"
-                    )),
-                )
-            }),
-        }
+    /// The refusals, the lifted entries, and the stop, for a caller to read.
+    pub(super) fn into_parts(self) -> (Vec<Refusal>, Vec<String>, Option<Stop>) {
+        (self.refusals, self.lifted, self.stop)
     }
 }
 

@@ -82,8 +82,8 @@ fn plan_manager_writes_with(
     });
     match collected.map_err(PlanningFailure::into_parts) {
         Ok(_) => Ok((write_set, Vec::new())),
-        Err((_, Some(stop))) => Err(stop.err),
-        Err((refusals, None)) => Ok((
+        Err((_, _, Some(stop))) => Err(stop.err),
+        Err((refusals, _, None)) => Ok((
             write_set,
             refusals.into_iter().map(|refusal| refusal.err).collect(),
         )),

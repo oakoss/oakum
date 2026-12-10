@@ -49,9 +49,7 @@ impl Planning {
 
     /// `version`'s: the writes, or the error it refuses with.
     pub(super) fn writes(self) -> Result<PlannedWrites, Box<dyn std::error::Error>> {
-        self.outcome
-            .map(|(writes, _)| writes)
-            .map_err(PlanningFailure::into_error)
+        self.outcome.map(|(writes, _)| writes).map_err(refused)
     }
 
     /// `status`'s and `check`'s: what `version` would refuse, lift, and where
@@ -63,9 +61,61 @@ impl Planning {
                 lifted,
                 stopped: None,
             },
-            Err(failure) => failure.into_look(),
+            Err(failure) => looked(failure),
         }
     }
+}
+
+/// `version`'s error: a lone refusal or stop is returned as itself.
+fn refused(failure: PlanningFailure) -> Box<dyn std::error::Error> {
+    let (mut refusals, _, stop) = failure.into_parts();
+    match stop {
+        Some(stop) if refusals.is_empty() => stop.err,
+        Some(stop) => {
+            let stopped = CliError::from_boxed(stop.err);
+            let before: Vec<String> = refusals.iter().map(|kept| kept.err.to_string()).collect();
+            Box::new(stopped.recast(format!("{stopped}{}", before_it(&before))))
+        }
+        None if refusals.len() == 1 => refusals.remove(0).err,
+        None => {
+            let lines: Vec<String> = refusals.iter().map(|kept| kept.err.to_string()).collect();
+            format!(
+                "the plan has {} problems to fix before it can be versioned:\n  {}",
+                lines.len(),
+                lines.join("\n  ")
+            )
+            .into()
+        }
+    }
+}
+
+fn looked(failure: PlanningFailure) -> PlanningLook {
+    let (refusals, lifted, stop) = failure.into_parts();
+    PlanningLook {
+        blocked: refusals
+            .into_iter()
+            .map(|refusal| Blocked::new(refusal.reason, refusal.package, refusal.err.to_string()))
+            .collect(),
+        lifted,
+        stopped: stop.map(|stop| {
+            let detail = CliError::from_boxed(stop.err).detail();
+            (
+                stop.reason,
+                CliError::unverified(format!(
+                    "unverified: {detail}; reading what `oakum version` would refuse"
+                )),
+            )
+        }),
+    }
+}
+
+/// How a stop names the refusals found before it.
+fn before_it<S: AsRef<str>>(before: &[S]) -> String {
+    let lines: Vec<&str> = before.iter().map(AsRef::as_ref).collect();
+    format!(
+        "; before it, `oakum version` would refuse:\n  {}",
+        lines.join("\n  ")
+    )
 }
 
 /// What `status` and `check` report of [`Planning`].
@@ -91,9 +141,9 @@ impl PlanningLook {
         }
         let before: Vec<&str> = self.blocked.iter().map(Blocked::detail).collect();
         Err(CliError::unverified(format!(
-            "unverified: {}; before it, `oakum version` would refuse:\n  {}",
+            "unverified: {}{}",
             stop.detail(),
-            before.join("\n  ")
+            before_it(&before)
         )))
     }
 }
