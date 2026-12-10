@@ -15,7 +15,6 @@ use oakum::tags::{Behind, Drift, Untagged};
 use semver::Version;
 use serde::Serialize;
 
-use super::base_ref::BaseRef;
 use super::changelog;
 use super::check_report::{CheckReport, ScopeRow};
 use super::config::{
@@ -26,10 +25,11 @@ use super::coverage::{self, CoverageReading};
 use super::fs::{link_staging_dir, repo_path_display, stray_staging_files, stray_staging_message};
 use super::git::{Git, Op};
 use super::install_pin;
-use super::intent::{load_plan_bump_files, PlanIntent};
+use super::intent::load_plan_bump_files;
 use super::invocation::Invocation;
 use super::lockfiles;
 use super::owned_files;
+use super::planning::{Planning, PlanningLook};
 use super::release_state::PendingPlan;
 use super::repository::{self, Repository};
 use super::tags::{self, CommitTags};
@@ -388,10 +388,6 @@ impl LookContext<'_> {
     fn pins(&self) -> &Result<Option<install_pin::Pins>, CliError> {
         self.pins
             .get_or_init(|| install_pin::read_pin(self.invocation.repo))
-    }
-
-    fn intent(&self) -> Result<&PlanIntent, CliError> {
-        self.invocation.intent()
     }
 
     fn pending(&self) -> Result<&PendingPlan, CliError> {
@@ -965,15 +961,20 @@ fn evaluate_version(context: &LookContext<'_>) -> LookReport {
     );
     match look.stopped {
         // The changelogs look already names every changelog `version` cannot
-        // append to, and the run is unverified on it; a read it gave up on
-        // names only that one.
+        // append to; this look points there rather than naming it twice, and a
+        // read it gave up on names only that one.
         Some((Some(BlockedReason::Changelog), _))
             if changelog::foreign_changelogs(
                 context.invocation.repo.dir(),
                 &context.invocation.workspace,
                 |package| context.invocation.config.version_managed(package),
             )
-            .is_ok_and(|reports| !reports.is_empty()) => {}
+            .is_ok_and(|reports| !reports.is_empty()) =>
+        {
+            report.refusals.push(Refusal::bare(CliError::unverified(
+                "unverified: `oakum version`'s planning stopped at a changelog, so nothing past it was read; the changelogs look names the ones it cannot append to",
+            )));
+        }
         Some((_, stop)) => report.refusals.push(Refusal::bare(stop)),
         None => {}
     }
@@ -988,25 +989,12 @@ fn evaluate_version(context: &LookContext<'_>) -> LookReport {
     report
 }
 
-fn planning_look(context: &LookContext<'_>) -> Result<super::version::PlanningLook, CliError> {
-    let intent = context.intent()?;
-    let pending = context.pending()?;
-    let consume_ids = super::version::consumed_ids(context.invocation.config, &intent.files)?;
-    let merge_into =
-        BaseRef::new(context.invocation.git, context.invocation.from()).merge_into(context.base)?;
-    Ok(super::version::blocked_by_planning(
-        &super::version::PlanningInput {
-            repo: context.invocation.repo,
-            config: context.invocation.config,
-            workspace: &context.invocation.workspace,
-            git: context.invocation.git,
-            intent: &pending.intent,
-            plan: &pending.plan,
-            consume_ids: &consume_ids,
-            merge_into,
-        },
-        context.notes_file,
-    ))
+/// The plan is read before the merge's source, so a plan that cannot be read
+/// names itself first.
+fn planning_look(context: &LookContext<'_>) -> Result<PlanningLook, CliError> {
+    context.pending()?;
+    let merge_into = context.invocation.base().merge_into(context.base)?;
+    Ok(Planning::of(context.invocation, merge_into, context.notes_file)?.look())
 }
 
 fn foreign_changelogs(invocation: &Invocation) -> Option<Refusal> {

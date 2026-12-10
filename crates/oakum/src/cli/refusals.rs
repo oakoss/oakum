@@ -7,20 +7,22 @@ use oakum::state::BlockedReason;
 
 use super::CliError;
 
-/// Why planning produced no writes, as [`Refusals::collect`] returns it.
+/// Why planning produced no writes. Only [`Refusals::collect`] builds one, so
+/// a failure always holds a stop or at least one refusal.
 #[derive(Debug)]
-pub(super) enum PlanningFailure {
+pub(super) struct PlanningFailure {
     /// Content `version` refuses, every one the steps found, in step order.
-    Refused {
-        refusals: Vec<Refusal>,
-        lifted: Vec<String>,
-    },
-    /// What ended planning, with the refusals found and lifted before it.
-    Stopped {
-        stop: Stop,
-        kept: Vec<Refusal>,
-        lifted: Vec<String>,
-    },
+    refusals: Vec<Refusal>,
+    lifted: Vec<String>,
+    /// What ended planning, after the refusals found before it.
+    stop: Option<Stop>,
+}
+
+impl PlanningFailure {
+    /// The refusals, the lifted entries, and the stop, for a caller to read.
+    pub(super) fn into_parts(self) -> (Vec<Refusal>, Vec<String>, Option<Stop>) {
+        (self.refusals, self.lifted, self.stop)
+    }
 }
 
 /// What ended planning.
@@ -68,21 +70,21 @@ impl Refusals {
             kept: Vec::new(),
             lifted: Vec::new(),
         };
-        let Self { kept, lifted } = match plan(&mut refusals) {
-            Ok(value) if refusals.kept.is_empty() => return Ok((value, refusals.lifted)),
-            Ok(_) => refusals,
-            Err(stop) => {
-                return Err(PlanningFailure::Stopped {
-                    stop,
-                    kept: refusals.kept,
-                    lifted: refusals.lifted,
-                })
-            }
-        };
-        Err(PlanningFailure::Refused {
-            refusals: kept,
-            lifted,
-        })
+        let planned = plan(&mut refusals);
+        let Self { kept, lifted } = refusals;
+        match planned {
+            Ok(value) if kept.is_empty() => Ok((value, lifted)),
+            Ok(_) => Err(PlanningFailure {
+                refusals: kept,
+                lifted,
+                stop: None,
+            }),
+            Err(stop) => Err(PlanningFailure {
+                refusals: kept,
+                lifted,
+                stop: Some(stop),
+            }),
+        }
     }
 
     pub(super) fn lift(&mut self, refused: String) {
@@ -191,7 +193,7 @@ mod tests {
         });
         assert!(matches!(
             collected,
-            Err(PlanningFailure::Refused { refusals, .. }) if refusals.len() == 3
+            Err(PlanningFailure { refusals, stop: None, .. }) if refusals.len() == 3
         ));
     }
 
@@ -205,7 +207,12 @@ mod tests {
                 reason: Some(BlockedReason::Lockfile),
             })
         });
-        let Err(PlanningFailure::Stopped { stop, kept, lifted }) = collected else {
+        let Err(PlanningFailure {
+            refusals: kept,
+            lifted,
+            stop: Some(stop),
+        }) = collected
+        else {
             panic!("not a stop: {collected:?}");
         };
         assert_eq!(stop.err.to_string(), "lost");
@@ -229,7 +236,12 @@ mod tests {
             refusals.lift(String::from("lifted"));
             refusals.keep((BlockedReason::Manifest, None), refused("bad key"))
         });
-        let Err(PlanningFailure::Refused { refusals, lifted }) = refused else {
+        let Err(PlanningFailure {
+            refusals,
+            lifted,
+            stop: None,
+        }) = refused
+        else {
             panic!("not refused: {refused:?}");
         };
         assert_eq!(refusals.len(), 1);
@@ -244,7 +256,12 @@ mod tests {
             }
             Ok(())
         });
-        let Err(PlanningFailure::Refused { refusals, .. }) = collected else {
+        let Err(PlanningFailure {
+            refusals,
+            stop: None,
+            ..
+        }) = collected
+        else {
             panic!("not refused: {collected:?}");
         };
         assert_eq!(refusals.len(), 1);

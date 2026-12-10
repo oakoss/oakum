@@ -80,13 +80,13 @@ fn plan_manager_writes_with(
     let collected = Refusals::collect(|refusals| {
         ManagerWrites::with_bumps(dir, workspace, bumps).plan(&mut write_set, refusals, extras)
     });
-    match collected {
+    match collected.map_err(PlanningFailure::into_parts) {
         Ok(_) => Ok((write_set, Vec::new())),
-        Err(PlanningFailure::Refused { refusals, .. }) => Ok((
+        Err((_, _, Some(stop))) => Err(stop.err),
+        Err((refusals, _, None)) => Ok((
             write_set,
             refusals.into_iter().map(|refusal| refusal.err).collect(),
         )),
-        Err(PlanningFailure::Stopped { stop, .. }) => Err(stop.err),
     }
 }
 

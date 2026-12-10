@@ -835,6 +835,65 @@ fn a_stop_after_a_stand_in_still_names_the_stand_in() {
     assert!(json.contains("rendered with stand-ins"), "{json}");
 }
 
+/// The changelogs look names a changelog `version` cannot append to and
+/// decides the run; the version look, whose planning stopped there, reads
+/// unverified too rather than as a look that finished, and says so once.
+#[cfg(unix)]
+#[test]
+fn a_stop_the_changelogs_look_names_leaves_the_version_look_unverified() {
+    let root = templated("entry-stop-named", Some(PR_NUMBER_TEMPLATE), None);
+    git(
+        &root,
+        &["remote", "add", "origin", "git@github.com:acme/demo.git"],
+    );
+    std::os::unix::fs::symlink("missing.md", root.join("CHANGELOG.md")).expect("symlink");
+    commit(&root, "config");
+    fs::write(
+        root.join(".changeset/fix.md"),
+        "---\ndemo: patch\n---\n\nfix demo\n",
+    )
+    .expect("bump file");
+    commit(&root, "fix: demo");
+
+    let out = oakum(&root)
+        .args(["check", "--from", "HEAD~1", "--json"])
+        .env_remove("GITHUB_REPOSITORY")
+        .output()
+        .expect("oakum");
+    let document = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(2), "{document}");
+    let parsed = crate::support::output_schema::check_report(&document);
+    let row = |look: &str| {
+        parsed["looks"]
+            .as_array()
+            .and_then(|looks| looks.iter().find(|row| row["look"] == look))
+            .cloned()
+            .unwrap_or_else(|| panic!("no {look} row: {document}"))
+    };
+    assert_eq!(
+        row("changelogs")["refusals"][0]["deciding"],
+        true,
+        "{document}"
+    );
+    let version = row("version");
+    assert_eq!(version["outcome"], "unverified", "{document}");
+    assert_eq!(version["refusals"][0]["deciding"], false, "{document}");
+    assert!(
+        version.to_string().contains("rendered with stand-ins"),
+        "{version}"
+    );
+
+    let (code, stderr) = without_github_repository(&root, &["check", "--from", "HEAD~1"]);
+    assert_eq!(code, Some(2), "{stderr}");
+    assert_eq!(
+        stderr
+            .matches("is a symlink whose target does not exist")
+            .count(),
+        1,
+        "{stderr}"
+    );
+}
+
 #[test]
 fn an_uncommitted_bump_file_has_no_commit_yet() {
     let root = templated(
@@ -845,6 +904,24 @@ fn an_uncommitted_bump_file_has_no_commit_yet() {
     let (code, stderr) = without_github_repository(&root, &["check"]);
     assert_eq!(code, Some(0), "{stderr}");
     assert!(stderr.contains(STOOD_IN), "{stderr}");
+}
+
+/// `check` stands a commit in for the merge to come; `version` writes the tree
+/// as it is, so the entry it cannot render refuses rather than taking one.
+#[test]
+fn version_writes_no_stand_in_for_an_uncommitted_bump_file() {
+    let root = templated(
+        "entry-commit-unsettled-version",
+        Some("## {{ version }}\n{% for c in changes %}\n- {{ c.note }} ({{ c.commit.short }})\n{% endfor %}"),
+        Some("fix demo"),
+    );
+    let (code, stderr) = without_github_repository(&root, &["version"]);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(
+        stderr.contains("undefined value: `c.commit.short` is undefined"),
+        "{stderr}"
+    );
+    assert!(!root.join("CHANGELOG.md").exists(), "{stderr}");
 }
 
 const PR_NUMBER_TEMPLATE: &str =
