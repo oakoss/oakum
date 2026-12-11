@@ -2765,6 +2765,49 @@ fn a_lock_entry_reaches_a_member_outside_the_lockfiles_directory() {
     }
 }
 
+/// A `link:` from a member outside the lockfile's directory back into it
+/// resolves from that directory, so a change below the project it reaches
+/// still reaches the member.
+#[test]
+fn a_link_back_into_the_lockfiles_directory_carries_a_lock_change_up() {
+    let root = temp_git_repo("lock-link-into-dir");
+    let js = root.join("js");
+    fs::create_dir_all(js.join("lib")).expect("lib");
+    fs::create_dir_all(root.join("packages/cli")).expect("cli");
+    write_pinned_config(&root, BINARY_VERSION, "dependency-updates = \"release\"\n");
+    fs::write(
+        js.join("package.json"),
+        "{\"name\":\"root\",\"private\":true}\n",
+    )
+    .expect("root");
+    fs::write(
+        js.join("pnpm-workspace.yaml"),
+        "packages:\n  - '../packages/*'\n  - 'lib'\n",
+    )
+    .expect("workspace");
+    fs::write(
+        root.join("packages/cli/package.json"),
+        "{\"name\":\"cli\",\"version\":\"1.0.0\",\"bin\":{\"cli\":\"index.js\"},\"dependencies\":{\"lib\":\"workspace:*\"}}\n",
+    )
+    .expect("cli");
+    fs::write(
+        js.join("lib/package.json"),
+        "{\"name\":\"lib\",\"private\":true,\"dependencies\":{\"is-odd\":\"^3.0.0\"}}\n",
+    )
+    .expect("lib");
+    let lock = "lockfileVersion: '9.0'\n\nsettings:\n  autoInstallPeers: true\n  excludeLinksFromLockfile: false\n\nimporters:\n\n  .: {}\n\n  ../packages/cli:\n    dependencies:\n      lib:\n        specifier: workspace:*\n        version: link:../../js/lib\n\n  lib:\n    dependencies:\n      is-odd:\n        specifier: ^3.0.0\n        version: 3.0.1\n\npackages:\n\n  is-odd@3.0.1:\n    resolution: {integrity: sha512-odd}\n\nsnapshots:\n\n  is-odd@3.0.1: {}\n";
+    fs::write(js.join("pnpm-lock.yaml"), lock).expect("lock");
+    commit(&root, "init");
+    git(&root, &["tag", "cli/v1.0.0"]);
+    fs::write(js.join("pnpm-lock.yaml"), lock.replace("3.0.1", "3.0.2")).expect("lock");
+    commit(&root, "fix(deps): refresh the lock");
+    covered_by_update(
+        &js,
+        "HEAD~1",
+        "cli (npm) (via js/pnpm-lock.yaml: lib > is-odd)",
+    );
+}
+
 /// Under `"release"`, `version` releases the reached member and names what
 /// moved under its `../` importer.
 #[test]
