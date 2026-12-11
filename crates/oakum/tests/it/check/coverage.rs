@@ -2898,6 +2898,62 @@ fn a_lock_entry_reaches_through_unversioned_projects() {
     }
 }
 
+/// The lockfile's links, not the declared graph, carry a lock change up from
+/// a project with no version: the graph keeps `workspace:` edges only, and
+/// names a project by its own name rather than the key that took it.
+#[test]
+fn a_lock_entry_reaches_through_a_link_or_an_alias_to_a_project_with_no_version() {
+    for (label, key, spec, through) in [
+        ("lock-alias", "l", "workspace:lib@*", "l > is-odd"),
+        ("lock-link", "lib", "link:../lib", "lib > is-odd"),
+    ] {
+        let root = temp_git_repo(label);
+        write_pinned_config(&root, BINARY_VERSION, "dependency-updates = \"release\"\n");
+        fs::write(
+            root.join("package.json"),
+            "{\"name\":\"root\",\"private\":true}\n",
+        )
+        .expect("root");
+        fs::write(
+            root.join("pnpm-workspace.yaml"),
+            "packages:\n  - 'packages/*'\n",
+        )
+        .expect("workspace");
+        for (name, manifest) in [
+            (
+                "cli",
+                format!(
+                    r#"{{"name":"cli","version":"1.0.0","bin":{{"cli":"index.js"}},"dependencies":{{"{key}":"{spec}"}}}}"#
+                ),
+            ),
+            (
+                "lib",
+                r#"{"name":"lib","private":true,"dependencies":{"is-odd":"^3.0.0"}}"#.to_owned(),
+            ),
+        ] {
+            fs::create_dir_all(root.join("packages").join(name)).expect("project");
+            fs::write(
+                root.join("packages").join(name).join("package.json"),
+                format!("{manifest}\n"),
+            )
+            .expect("manifest");
+        }
+        let lock = format!(
+            "lockfileVersion: '9.0'\n\nsettings:\n  autoInstallPeers: true\n  excludeLinksFromLockfile: false\n\nimporters:\n\n  .: {{}}\n\n  packages/cli:\n    dependencies:\n      {key}:\n        specifier: '{spec}'\n        version: link:../lib\n\n  packages/lib:\n    dependencies:\n      is-odd:\n        specifier: ^3.0.0\n        version: 3.0.1\n\npackages:\n\n  is-odd@3.0.1:\n    resolution: {{integrity: sha512-odd}}\n\nsnapshots:\n\n  is-odd@3.0.1: {{}}\n"
+        );
+        fs::write(root.join("pnpm-lock.yaml"), &lock).expect("lock");
+        commit(&root, "init");
+        git(&root, &["tag", "cli/v1.0.0"]);
+        fs::write(root.join("pnpm-lock.yaml"), lock.replace("3.0.1", "3.0.2")).expect("lock");
+        commit(&root, "fix(deps): refresh the lock");
+        covered_by_update(
+            &root,
+            "HEAD~1",
+            &format!("cli (npm) (via pnpm-lock.yaml: {through})"),
+        );
+    }
+}
+
 #[test]
 fn a_lock_change_reaches_the_bin_past_a_project_with_no_version() {
     let root = temp_git_repo("lock-past-unversioned");
