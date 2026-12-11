@@ -48,18 +48,7 @@ pub struct PnpmRoot {
     pub(super) catalog_file: Option<String>,
     /// Every project pnpm reports, the root and unversioned ones included.
     pub(super) projects: Vec<String>,
-    pub(super) pass_through: Vec<PassThrough>,
-}
-
-/// A pnpm workspace project with no version (ADR-0045): the reach walks
-/// cross it, and nothing plans, writes or tags it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PassThrough {
-    pub id: super::PackageId,
-    pub dir: String,
-    /// Runtime edges, to packages and to other pass-through projects.
-    pub takes: Vec<super::PackageId>,
-    pub taken_by: Vec<super::PackageId>,
+    pub(super) pass_through: Vec<super::PassThrough>,
 }
 
 /// The adapter axis (ADR-0012): what writes a package's manifest and
