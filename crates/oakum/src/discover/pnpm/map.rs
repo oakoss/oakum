@@ -2,7 +2,7 @@
 //! workspace's catalogs and the member set in, a [`Package`] out. The probe
 //! (the parent module) runs pnpm and reads the files.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use semver::Version;
@@ -174,6 +174,54 @@ fn set_aside(manifest: &PackageManifest, kind: NpmKind, key: &str) -> bool {
         NpmKind::Development => optional || ordinary,
         NpmKind::Peer => optional || ordinary || dev,
     }
+}
+
+/// The workspace projects `manifest` takes at runtime, by name: a package by
+/// the rules [`map_package`] keeps an edge by, and a project with no version
+/// only through `workspace:`, since no registry range names it and a `link:`
+/// path need not lead to the project that has the name. An entry those rules
+/// cannot read is no edge, as a non-member is.
+pub(super) fn runtime_links(
+    owner: &str,
+    manifest: &PackageManifest,
+    members: &BTreeMap<String, Version>,
+    unversioned: &BTreeSet<String>,
+    catalogs: &CatalogTable,
+) -> BTreeSet<String> {
+    let effective = manifest
+        .dependencies
+        .iter()
+        .filter(|(key, _)| !manifest.optional_dependencies.contains_key(key.as_str()));
+    let runtime = effective
+        .chain(&manifest.peer_dependencies)
+        .chain(&manifest.optional_dependencies);
+    let mut out = BTreeSet::new();
+    for (declared_as, range_text) in runtime {
+        let trimmed = range_text.trim();
+        let (on_name, range) = if trimmed.starts_with("catalog:") {
+            match resolve_catalog_dependency(owner, declared_as, trimmed, catalogs) {
+                Ok((on_name, range)) => (on_name, Some(range)),
+                Err(_) => continue,
+            }
+        } else {
+            match resolve_dependency_name(declared_as, range_text) {
+                Some(on_name) => (on_name.to_owned(), None),
+                None => continue,
+            }
+        };
+        if let Some(member) = members.get(&on_name) {
+            let range = match range {
+                Some(range) => Ok(range),
+                None => parse_npm_declared_range(owner, declared_as, range_text),
+            };
+            if range.is_ok_and(|range| names_the_member(&range, member)) {
+                out.insert(on_name);
+            }
+        } else if unversioned.contains(&on_name) && trimmed.starts_with("workspace:") {
+            out.insert(on_name);
+        }
+    }
+    out
 }
 
 /// pnpm installs a range the member's version does not satisfy from the

@@ -315,7 +315,7 @@ pub(super) fn apply_package_overrides(
         )
         .collect();
     Workspace::new(packages)
-        .map(|built| built.with_roots_of(workspace))
+        .and_then(|built| built.with_roots_of(workspace))
         .map_err(|err| CliError::new(err.to_string()).into())
 }
 

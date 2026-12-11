@@ -255,7 +255,8 @@ fn discovery_paths_survive_a_package_rebuild() {
         .with_pnpm_lock_dir("js");
     let rebuilt = Workspace::new(original.packages().cloned())
         .expect("workspace")
-        .with_roots_of(&original);
+        .with_roots_of(&original)
+        .expect("roots");
     assert_eq!(
         rebuilt.lock(PackageManager::Cargo).map(|lock| lock.dir()),
         Some("rust")

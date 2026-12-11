@@ -281,12 +281,14 @@ fn unmanaged_on_the_way(
         .cloned()
         .collect();
     while let Some(at) = queue.pop_front() {
-        for (dependent, _) in workspace.runtime_dependents(&at) {
-            if !managed(dependent) && seen.insert(dependent.id().clone()) {
-                queue.push_back(dependent.id().clone());
+        for (dependent, package) in workspace.runtime_dependent_nodes(&at) {
+            if !package.is_some_and(&managed) && seen.insert(dependent.clone()) {
+                queue.push_back(dependent);
             }
         }
     }
+    // Crossed, but a project with no version is no package to report.
+    seen.retain(|id| !workspace.is_pass_through(id));
     seen
 }
 
@@ -650,11 +652,45 @@ fn member_names(workspace: &Workspace, package: &Package) -> BTreeSet<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::Ask;
+    use std::collections::BTreeSet;
+
+    use oakum::plan::{
+        Ecosystem, Package, PackageId, PassThrough, ResolvesDependenciesAt, Workspace,
+    };
+    use semver::Version;
+
+    use super::{unmanaged_on_the_way, Ask};
 
     #[test]
     fn the_strongest_ask_wins() {
         assert_eq!(Ask::Nothing.max(Ask::Update), Ask::Update);
         assert_eq!(Ask::Update.max(Ask::Intent), Ask::Intent);
+    }
+
+    #[test]
+    fn a_project_with_no_version_is_crossed_but_not_reported() {
+        let npm = |name: &str| PackageId::new(Ecosystem::Npm, name);
+        let package = |name: &str| {
+            Package::new(
+                npm(name),
+                Version::new(1, 0, 0),
+                ResolvesDependenciesAt::Install,
+                true,
+                Vec::new(),
+            )
+        };
+        let workspace = Workspace::new([package("cli"), package("lib")])
+            .expect("workspace")
+            .with_pass_through(vec![PassThrough {
+                id: npm("glue"),
+                dir: "glue".into(),
+                takes: vec![npm("lib")],
+                taken_by: vec![npm("cli")],
+            }])
+            .expect("pass-through");
+        let got = unmanaged_on_the_way(&workspace, &BTreeSet::from([npm("lib")]), |package| {
+            package.id().name == "cli"
+        });
+        assert_eq!(got, BTreeSet::from([npm("lib")]));
     }
 }

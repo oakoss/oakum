@@ -329,9 +329,9 @@ fn built_into(
                 out.insert(at.clone());
             }
         }
-        for (dependent, _) in workspace.runtime_dependents(&at) {
-            if seen.insert(dependent.id().clone()) {
-                queue.push_back(dependent.id().clone());
+        for (dependent, _) in workspace.runtime_dependent_nodes(&at) {
+            if seen.insert(dependent.clone()) {
+                queue.push_back(dependent);
             }
         }
     }
