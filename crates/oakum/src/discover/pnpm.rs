@@ -52,15 +52,18 @@ pub fn discover_pnpm(
         Some(dir) => repo_relative(dir, &repository_root)?,
         None => repo_relative(&normalize_for_containment(package_dir)?, &repository_root)?,
     };
-    let workspace = workspace_from_pnpm_list_with_catalogs(&json, &repository_root, &catalogs)?;
+    let entries: Vec<ListEntry> = serde_json::from_str(&json)?;
+    let packages = packages_from_list_entries(&entries, &repository_root)?;
     let pass_through = match &workspace_dir {
-        Some(dir) => pass_through(&json, &repository_root, dir, &catalogs, &workspace)?,
+        Some(dir) => pass_through(&entries, &repository_root, dir, &catalogs, &packages)?,
         None => Vec::new(),
     };
-    Ok(workspace
-        .with_pnpm_lock_dir(lock_dir)
-        .with_pnpm_projects(list_projects(&json, &repository_root)?)
-        .with_pass_through(pass_through)?)
+    Ok(
+        workspace_from_packages(packages, &catalogs, &repository_root)?
+            .with_pnpm_lock_dir(lock_dir)
+            .with_pnpm_projects(list_projects(&json, &repository_root)?)
+            .with_pass_through(pass_through)?,
+    )
 }
 
 /// The workspace's projects with no version, as ADR-0045 keeps them: not the
@@ -68,21 +71,19 @@ pub fn discover_pnpm(
 /// or another such project also has. A manifest that does not read gives its
 /// project no edges.
 fn pass_through(
-    json: &str,
+    entries: &[ListEntry],
     repository_root: &Path,
     workspace_dir: &Path,
     catalogs: &CatalogTable,
-    workspace: &Workspace,
+    packages: &[(String, Version, String, PackageManifest)],
 ) -> Result<Vec<PassThrough>, DiscoverError> {
-    let members: BTreeMap<String, Version> = workspace
-        .packages()
-        .filter(|package| package.id().ecosystem == Ecosystem::Npm)
-        .map(|package| (package.id().name.clone(), package.version().clone()))
+    let members: BTreeMap<String, Version> = packages
+        .iter()
+        .map(|(name, version, _, _)| (name.clone(), version.clone()))
         .collect();
     let workspace_dir = normalize_for_containment(workspace_dir)?;
-    let entries: Vec<ListEntry> = serde_json::from_str(json)?;
     let mut found: BTreeMap<String, Vec<PathBuf>> = BTreeMap::new();
-    for entry in &entries {
+    for entry in entries {
         let (Some(name), Some(path), None) = (&entry.name, &entry.path, &entry.version) else {
             continue;
         };
@@ -97,31 +98,26 @@ fn pass_through(
         return Ok(Vec::new());
     }
     let unversioned: BTreeSet<String> = found.keys().cloned().collect();
-    let links = |owner: &str, dir: &Path| {
-        read_package_json(dir).map_or_else(
-            |_| BTreeSet::new(),
-            |manifest| map::runtime_links(owner, &manifest, &members, &unversioned, catalogs),
-        )
+    let links = |owner: &str, manifest: &PackageManifest| {
+        map::runtime_links(owner, manifest, &members, &unversioned, catalogs)
     };
     let npm = |name: &str| PackageId::new(Ecosystem::Npm, name);
     let mut projects = Vec::with_capacity(found.len());
     for (name, paths) in &found {
         let path = &paths[0];
+        let takes = read_package_json(path)
+            .map_or_else(|_| BTreeSet::new(), |manifest| links(name, &manifest));
         projects.push(PassThrough {
             id: npm(name),
             dir: repo_relative(path, repository_root)?,
-            takes: links(name, path).iter().map(|on| npm(on)).collect(),
+            takes: takes.iter().map(|on| npm(on)).collect(),
             taken_by: Vec::new(),
         });
     }
-    for package in workspace
-        .packages()
-        .filter(|package| package.id().ecosystem == Ecosystem::Npm)
-    {
-        let dir = repository_root.join(package.manifest_dir());
-        for on in links(&package.id().name, &dir) {
+    for (name, _, _, manifest) in packages {
+        for on in links(name, manifest) {
             if let Some(project) = projects.iter_mut().find(|project| project.id.name == on) {
-                project.taken_by.push(package.id().clone());
+                project.taken_by.push(npm(name));
             }
         }
     }
@@ -162,16 +158,6 @@ pub fn workspace_from_pnpm_list(
     let packages = packages_from_list_entries(&entries, &repository_root)?;
     let catalogs = catalogs_for_members(&packages, &repository_root)?;
     workspace_from_packages(packages, &catalogs, &repository_root)
-}
-
-fn workspace_from_pnpm_list_with_catalogs(
-    json: &str,
-    repository_root: &Path,
-    catalogs: &CatalogTable,
-) -> Result<Workspace, DiscoverError> {
-    let entries: Vec<ListEntry> = serde_json::from_str(json)?;
-    let packages = packages_from_list_entries(&entries, repository_root)?;
-    workspace_from_packages(packages, catalogs, repository_root)
 }
 
 fn packages_from_list_entries(
@@ -1122,9 +1108,10 @@ mod tests {
             json_path(&dup_a),
             json_path(&dup_b),
         );
-        let workspace = workspace_from_pnpm_list(&json, &repo).expect("workspace");
         let repo = normalize_for_containment(&repo).expect("normalize");
-        let found = pass_through(&json, &repo, &repo, &CatalogTable::empty(), &workspace)
+        let entries: Vec<ListEntry> = serde_json::from_str(&json).expect("json");
+        let packages = packages_from_list_entries(&entries, &repo).expect("packages");
+        let found = pass_through(&entries, &repo, &repo, &CatalogTable::empty(), &packages)
             .expect("pass-through");
         let npm = |name: &str| PackageId::new(Ecosystem::Npm, name);
         assert_eq!(
