@@ -45,8 +45,8 @@ pub(crate) use npm_spec::split_name_version;
 pub use pnpm_lock::{
     pnpm_installed, pnpm_lock_drift, pnpm_locked_version, pnpm_recorded, retarget_pnpm_lock,
     PnpmCatalogChange, PnpmCatalogRef, PnpmImporterChange, PnpmInstalled, PnpmLockDrift,
-    PnpmLockDrifted, PnpmLockLeft, PnpmLockLeftReason, PnpmLockRetarget, PnpmLockSides,
-    PnpmManifest,
+    PnpmLockDrifted, PnpmLockLeft, PnpmLockLeftReason, PnpmLockLinks, PnpmLockRetarget,
+    PnpmLockSides, PnpmManifest,
 };
 pub use pnpm_root::{changed_catalog_entries, runtime_catalog_uses, CatalogEntry, Repinned};
 pub use rewrite::{

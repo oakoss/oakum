@@ -70,18 +70,56 @@ impl PnpmLockSides {
         reach(&self.base, &self.head)
     }
 
-    /// Each importer key another importer links to on either side, with every
-    /// importer that links to it and the name it links by. `lock_dir` is the
-    /// lockfile's repository-relative directory.
+    /// The `link:` entries of either side; `lock_dir` is the lockfile's
+    /// repository-relative directory.
     #[must_use]
-    pub fn linked_by(&self, lock_dir: &str) -> BTreeMap<String, BTreeSet<(String, String)>> {
-        let mut out: BTreeMap<String, BTreeSet<(String, String)>> = BTreeMap::new();
+    pub fn links(&self, lock_dir: &str) -> PnpmLockLinks {
+        let mut out = PnpmLockLinks::default();
         for lock in [&self.base, &self.head] {
             for (linker, links) in importer_links(lock, lock_dir) {
                 for (name, target) in links {
-                    out.entry(target)
+                    out.0
+                        .entry(target)
                         .or_default()
                         .insert((linker.clone(), name));
+                }
+            }
+        }
+        out
+    }
+}
+
+/// Each linked importer key, with every importer key that links to it and the
+/// name it links by. A link on either side counts: one added or removed in the
+/// range still leads to what the other side bundled.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct PnpmLockLinks(BTreeMap<String, BTreeSet<(String, String)>>);
+
+impl PnpmLockLinks {
+    /// The members a change under `importer` reaches, each with the link names
+    /// on the way, its own first: the member that owns `importer`, or else, as
+    /// for an unversioned project, the members that link to it past others no
+    /// member owns.
+    #[must_use]
+    pub fn reaching<M: Copy>(
+        &self,
+        importer: &str,
+        members: &BTreeMap<String, M>,
+    ) -> Vec<(M, Vec<String>)> {
+        if let Some(member) = members.get(importer) {
+            return vec![(*member, Vec::new())];
+        }
+        let mut out = Vec::new();
+        let mut seen = BTreeSet::from([importer.to_owned()]);
+        let mut queue = VecDeque::from([(importer.to_owned(), Vec::new())]);
+        while let Some((at, via)) = queue.pop_front() {
+            for (linker, name) in self.0.get(&at).into_iter().flatten() {
+                let mut via = via.clone();
+                via.insert(0, name.clone());
+                if let Some(member) = members.get(linker) {
+                    out.push((*member, via));
+                } else if seen.insert(linker.clone()) {
+                    queue.push_back((linker.clone(), via));
                 }
             }
         }
@@ -484,6 +522,60 @@ snapshots:
             Some(String::from("@scope/real@1.0.0"))
         );
         assert_eq!(entry_key("lib", "link:../lib"), None);
+    }
+
+    fn lock_linking(importer: &str, name: &str) -> String {
+        format!(
+            "lockfileVersion: '9.0'\n\nimporters:\n\n  packages/{importer}:\n    dependencies:\n      {name}:\n        specifier: workspace:*\n        version: link:../{name}\n"
+        )
+    }
+
+    /// `(target, linker, name)` under `packages/`.
+    fn links(pairs: &[(&str, &str, &str)]) -> PnpmLockLinks {
+        let mut out = PnpmLockLinks::default();
+        for (target, linker, name) in pairs {
+            out.0
+                .entry(format!("packages/{target}"))
+                .or_default()
+                .insert((format!("packages/{linker}"), (*name).to_owned()));
+        }
+        out
+    }
+
+    #[test]
+    fn links_from_either_side_are_followed() {
+        let base = lock_linking("cli", "lib");
+        let head = lock_linking("app", "lib");
+        assert_eq!(
+            PnpmLockSides::parse(Some(&base), Some(&head))
+                .expect("parses")
+                .links(""),
+            links(&[("lib", "cli", "lib"), ("lib", "app", "lib")])
+        );
+    }
+
+    #[test]
+    fn an_unowned_importer_reaches_the_members_linking_to_it() {
+        let members = BTreeMap::from([
+            (String::from("packages/cli"), "cli"),
+            (String::from("packages/app"), "app"),
+        ]);
+        let via = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect();
+        assert_eq!(
+            PnpmLockLinks::default().reaching("packages/cli", &members),
+            vec![("cli", Vec::new())]
+        );
+        // glue and lib link to each other; cli links to glue, app to lib.
+        let linked = links(&[
+            ("glue", "cli", "glue"),
+            ("glue", "lib", "glue"),
+            ("lib", "glue", "lib"),
+            ("lib", "app", "lib"),
+        ]);
+        assert_eq!(
+            linked.reaching("packages/lib", &members),
+            vec![("app", via(&["lib"])), ("cli", via(&["glue", "lib"]))]
+        );
     }
 
     #[test]

@@ -538,10 +538,10 @@ fn lock_reach(
         .filter(|package| package.manager() == lock.manager())
         .map(|package| (lock.importer(package.manifest_dir()), package.id()))
         .collect();
-    let linked_by = sides.linked_by(dir);
+    let links = sides.links(dir);
     let mut out: BTreeMap<PackageId, BTreeSet<LockedEntry>> = BTreeMap::new();
     for (importer, names) in sides.reach() {
-        for (member, via) in reaching_members(&importer, &members, &linked_by) {
+        for (member, via) in links.reaching(&importer, &members) {
             out.entry(member.clone())
                 .or_default()
                 .extend(names.iter().map(|name| LockedEntry {
@@ -553,37 +553,6 @@ fn lock_reach(
         }
     }
     Ok(out)
-}
-
-/// [`PnpmLockSides::linked_by`]'s answer.
-type LinkedBy = BTreeMap<String, BTreeSet<(String, String)>>;
-
-/// The members a change under `importer` reaches, each with the link names on
-/// the way, its own first: the member that owns `importer`, or else, as for an
-/// unversioned project, the members that link to it past others no member owns.
-fn reaching_members<'a>(
-    importer: &str,
-    members: &BTreeMap<String, &'a PackageId>,
-    linked_by: &LinkedBy,
-) -> Vec<(&'a PackageId, Vec<String>)> {
-    if let Some(member) = members.get(importer) {
-        return vec![(*member, Vec::new())];
-    }
-    let mut out = Vec::new();
-    let mut seen = BTreeSet::from([importer.to_owned()]);
-    let mut queue = std::collections::VecDeque::from([(importer.to_owned(), Vec::new())]);
-    while let Some((at, via)) = queue.pop_front() {
-        for (linker, name) in linked_by.get(&at).into_iter().flatten() {
-            let mut via = via.clone();
-            via.insert(0, name.clone());
-            if let Some(member) = members.get(linker) {
-                out.push((*member, via));
-            } else if seen.insert(linker.clone()) {
-                queue.push_back((linker.clone(), via));
-            }
-        }
-    }
-    out
 }
 
 /// The npm members whose runtime dependencies take a catalog entry that moved.
@@ -838,64 +807,8 @@ pub(super) fn declared_at(
 mod tests {
     use super::*;
 
-    fn lock_linking(importer: &str, name: &str) -> String {
-        format!(
-            "lockfileVersion: '9.0'\n\nimporters:\n\n  packages/{importer}:\n    dependencies:\n      {name}:\n        specifier: workspace:*\n        version: link:../{name}\n"
-        )
-    }
-
     fn npm(name: &str) -> PackageId {
         PackageId::new(Ecosystem::Npm, name)
-    }
-
-    /// `(target, linker, name)` under `packages/`.
-    fn links(pairs: &[(&str, &str, &str)]) -> LinkedBy {
-        let mut out = LinkedBy::new();
-        for (target, linker, name) in pairs {
-            out.entry(format!("packages/{target}"))
-                .or_default()
-                .insert((format!("packages/{linker}"), (*name).to_owned()));
-        }
-        out
-    }
-
-    /// A link on either side counts: one added or removed in the range still
-    /// leads to what the other side bundled.
-    #[test]
-    fn links_from_either_side_are_followed() {
-        let base = lock_linking("cli", "lib");
-        let head = lock_linking("app", "lib");
-        assert_eq!(
-            PnpmLockSides::parse(Some(&base), Some(&head))
-                .expect("parses")
-                .linked_by(""),
-            links(&[("lib", "cli", "lib"), ("lib", "app", "lib")])
-        );
-    }
-
-    #[test]
-    fn an_unowned_importer_reaches_the_members_linking_to_it() {
-        let (cli, app) = (npm("cli"), npm("app"));
-        let members = BTreeMap::from([
-            (String::from("packages/cli"), &cli),
-            (String::from("packages/app"), &app),
-        ]);
-        let via = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect();
-        assert_eq!(
-            reaching_members("packages/cli", &members, &BTreeMap::new()),
-            vec![(&cli, Vec::new())]
-        );
-        // glue and lib link to each other; cli links to glue, app to lib.
-        let linked = links(&[
-            ("glue", "cli", "glue"),
-            ("glue", "lib", "glue"),
-            ("lib", "glue", "lib"),
-            ("lib", "app", "lib"),
-        ]);
-        assert_eq!(
-            reaching_members("packages/lib", &members, &linked),
-            vec![(&app, via(&["lib"])), (&cli, via(&["glue", "lib"]))]
-        );
     }
 
     #[test]
