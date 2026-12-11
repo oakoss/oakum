@@ -5,8 +5,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use oakum::manifest::{
-    changed_catalog_entries, pnpm_importer_links, pnpm_lock_reach, root_changes,
-    runtime_catalog_uses, RootChanges, RootFile, RootFiles, RootReason,
+    changed_catalog_entries, root_changes, runtime_catalog_uses, PnpmLockSides, RootChanges,
+    RootFile, RootFiles, RootReason,
 };
 use oakum::plan::{
     Bounds, Ecosystem, Package, PackageId, PackageManager, Reading, Workspace, WorkspaceFileKind,
@@ -531,23 +531,16 @@ fn lock_reach(
             "unverified: `{path}` does not parse at the {side} of the comparison, so which entries it changed is unknown: {err}"
         ))
     };
-    let reached = pnpm_lock_reach(base_text.as_deref(), head_text.as_deref())
+    let sides = PnpmLockSides::parse(base_text.as_deref(), head_text.as_deref())
         .map_err(|(side, err)| unparsed(side, err))?;
     let members: BTreeMap<String, &PackageId> = workspace
         .packages()
         .filter(|package| package.manager() == lock.manager())
         .map(|package| (lock.importer(package.manifest_dir()), package.id()))
         .collect();
-    let linked_by = linked_by(
-        dir,
-        [
-            ("base", base_text.as_deref()),
-            ("head", head_text.as_deref()),
-        ],
-    )
-    .map_err(|(side, err)| unparsed(side, err))?;
+    let linked_by = sides.linked_by(dir);
     let mut out: BTreeMap<PackageId, BTreeSet<LockedEntry>> = BTreeMap::new();
-    for (importer, names) in reached {
+    for (importer, names) in sides.reach() {
         for (member, via) in reaching_members(&importer, &members, &linked_by) {
             out.entry(member.clone())
                 .or_default()
@@ -562,27 +555,8 @@ fn lock_reach(
     Ok(out)
 }
 
-/// Each linked importer key, with every importer key that links to it and the
-/// name it links by.
+/// [`PnpmLockSides::linked_by`]'s answer.
 type LinkedBy = BTreeMap<String, BTreeSet<(String, String)>>;
-
-/// The links either side of a comparison holds.
-fn linked_by(
-    dir: &str,
-    sides: [(&'static str, Option<&str>); 2],
-) -> Result<LinkedBy, (&'static str, String)> {
-    let mut out = LinkedBy::new();
-    for (side, text) in sides {
-        for (linker, links) in pnpm_importer_links(text, dir).map_err(|err| (side, err))? {
-            for (name, target) in links {
-                out.entry(target)
-                    .or_default()
-                    .insert((linker.clone(), name));
-            }
-        }
-    }
-    Ok(out)
-}
 
 /// The members a change under `importer` reaches, each with the link names on
 /// the way, its own first: the member that owns `importer`, or else, as for an
@@ -892,7 +866,9 @@ mod tests {
         let base = lock_linking("cli", "lib");
         let head = lock_linking("app", "lib");
         assert_eq!(
-            linked_by("", [("base", Some(&base)), ("head", Some(&head))]).expect("parses"),
+            PnpmLockSides::parse(Some(&base), Some(&head))
+                .expect("parses")
+                .linked_by(""),
             links(&[("lib", "cli", "lib"), ("lib", "app", "lib")])
         );
     }
