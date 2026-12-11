@@ -2898,6 +2898,74 @@ fn a_lock_entry_reaches_through_unversioned_projects() {
     }
 }
 
+#[test]
+fn a_lock_change_reaches_the_bin_past_a_project_with_no_version() {
+    let root = temp_git_repo("lock-past-unversioned");
+    write_pinned_config(&root, BINARY_VERSION, "dependency-updates = \"release\"\n");
+    fs::write(
+        root.join("package.json"),
+        "{\"name\":\"root\",\"private\":true}\n",
+    )
+    .expect("root");
+    fs::write(
+        root.join("pnpm-workspace.yaml"),
+        "packages:\n  - 'packages/*'\n",
+    )
+    .expect("workspace");
+    for (name, manifest) in [
+        (
+            "cli",
+            r#"{"name":"cli","version":"1.0.0","bin":{"cli":"index.js"},"dependencies":{"glue":"workspace:*"}}"#,
+        ),
+        (
+            "glue",
+            r#"{"name":"glue","private":true,"dependencies":{"mid":"workspace:*"}}"#,
+        ),
+        (
+            "mid",
+            r#"{"name":"mid","version":"1.0.0","dependencies":{"lib":"workspace:*"}}"#,
+        ),
+        (
+            "lib",
+            r#"{"name":"lib","private":true,"dependencies":{"is-odd":"^3.0.0"}}"#,
+        ),
+    ] {
+        fs::create_dir_all(root.join("packages").join(name)).expect("project");
+        fs::write(
+            root.join("packages").join(name).join("package.json"),
+            format!("{manifest}\n"),
+        )
+        .expect("manifest");
+    }
+    let link = |name: &str, on: &str| {
+        format!("\n  packages/{name}:\n    dependencies:\n      {on}:\n        specifier: workspace:*\n        version: link:../{on}\n")
+    };
+    let lock = format!(
+        "lockfileVersion: '9.0'\n\nsettings:\n  autoInstallPeers: true\n  excludeLinksFromLockfile: false\n\nimporters:\n\n  .: {{}}\n{}{}\n  packages/lib:\n    dependencies:\n      is-odd:\n        specifier: ^3.0.0\n        version: 3.0.1\n{}\npackages:\n\n  is-odd@3.0.1:\n    resolution: {{integrity: sha512-odd}}\n\nsnapshots:\n\n  is-odd@3.0.1: {{}}\n",
+        link("cli", "glue"),
+        link("glue", "mid"),
+        link("mid", "lib"),
+    );
+    fs::write(root.join("pnpm-lock.yaml"), &lock).expect("lock");
+    commit(&root, "init");
+    git(&root, &["tag", "cli/v1.0.0"]);
+    git(&root, &["tag", "mid/v1.0.0"]);
+    fs::write(root.join("pnpm-lock.yaml"), lock.replace("3.0.1", "3.0.2")).expect("lock");
+    commit(&root, "fix(deps): refresh the lock");
+
+    covered_by_update(
+        &root,
+        "HEAD~1",
+        "cli (npm) (via pnpm-lock.yaml: lib > is-odd)",
+    );
+    let (code, stdout, stderr) = oakum_exit(&root, &["version"]);
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    assert!(
+        stdout.contains("cli (npm) 1.0.0 -> 1.0.1"),
+        "{stdout}{stderr}"
+    );
+}
+
 /// Nothing releases an unversioned project's declarations, so a dependency it
 /// adds or drops is named as an update of the project the member links to;
 /// a member's own added dependency belongs to its declaration.

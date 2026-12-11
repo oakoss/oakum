@@ -19,6 +19,7 @@ use semver::{Version, VersionReq};
 
 mod error;
 mod manager;
+mod pass_through;
 mod range;
 
 pub use error::WorkspaceError;
@@ -26,6 +27,7 @@ pub use manager::{
     CargoRoot, LockFile, PackageManager, PnpmRoot, Reading, VersionPaths, WorkspaceFile,
     WorkspaceFileKind,
 };
+pub use pass_through::PassThrough;
 pub use range::{DeclaredRange, RangeProtocol, Tracking};
 
 /// The registry namespace within which a package name is unique.
@@ -815,10 +817,14 @@ impl Workspace {
         }
     }
 
-    #[must_use]
-    pub fn with_pnpm_root(mut self, root: PnpmRoot) -> Self {
+    /// # Errors
+    ///
+    /// The root's pass-through projects do not fit these packages, as
+    /// [`Workspace::with_pass_through`] refuses.
+    pub fn with_pnpm_root(mut self, root: PnpmRoot) -> Result<Self, WorkspaceError> {
+        self.check_pass_through(&root.pass_through)?;
         self.pnpm = root;
-        self
+        Ok(self)
     }
 
     #[must_use]
@@ -851,11 +857,13 @@ impl Workspace {
     }
 
     /// After a package rebuild; a root `other` lacks is cleared.
-    #[must_use]
-    pub fn with_roots_of(mut self, other: &Self) -> Self {
+    ///
+    /// # Errors
+    ///
+    /// See [`Workspace::with_pnpm_root`].
+    pub fn with_roots_of(mut self, other: &Self) -> Result<Self, WorkspaceError> {
         self.cargo.clone_from(&other.cargo);
-        self.pnpm.clone_from(&other.pnpm);
-        self
+        self.with_pnpm_root(other.pnpm.clone())
     }
 
     /// The Cargo workspace root's `Cargo.toml`, repository-relative.

@@ -34,25 +34,26 @@ pub fn reach<'a>(
 ) -> Reach {
     let mut out = Reach::default();
     for id in changed {
-        let Some(package) = workspace.get(id) else {
-            continue;
-        };
-        if managed(package) {
-            out.managed.insert(id.clone(), Vec::new());
-            continue;
+        match workspace.get(id) {
+            Some(package) if managed(package) => {
+                out.managed.insert(id.clone(), Vec::new());
+                continue;
+            }
+            Some(_) => {}
+            None if workspace.is_pass_through(id) => {}
+            None => continue,
         }
         let mut depth = BTreeMap::from([(id.clone(), 0_usize)]);
         let mut hits: BTreeMap<PackageId, usize> = BTreeMap::new();
         let mut queue = VecDeque::from([id.clone()]);
         while let Some(at) = queue.pop_front() {
             let next_depth = depth[&at] + 1;
-            for (dependent, _) in workspace.runtime_dependents(&at) {
-                let next = dependent.id();
-                if managed(dependent) {
-                    hits.entry(next.clone()).or_insert(next_depth);
-                } else if !depth.contains_key(next) {
+            for (next, dependent) in workspace.runtime_dependent_nodes(&at) {
+                if dependent.is_some_and(&managed) {
+                    hits.entry(next).or_insert(next_depth);
+                } else if !depth.contains_key(&next) {
                     depth.insert(next.clone(), next_depth);
-                    queue.push_back(next.clone());
+                    queue.push_back(next);
                 }
             }
         }
@@ -80,13 +81,12 @@ fn lowest_path(
     let mut path = Vec::with_capacity(length);
     let mut at = hit.clone();
     for step in (0..length).rev() {
-        let Some(below) = workspace.get(&at).and_then(|package| {
-            package
-                .runtime_dependencies()
-                .map(super::workspace::Dependency::on_id)
-                .filter(|on| depth.get(on) == Some(&step))
-                .min()
-        }) else {
+        let Some(below) = workspace
+            .runtime_dependency_nodes(&at)
+            .into_iter()
+            .filter(|on| depth.get(on) == Some(&step))
+            .min()
+        else {
             break;
         };
         path.push(below.clone());
@@ -118,7 +118,7 @@ mod tests {
     use super::reach;
     use crate::plan::workspace::{
         CargoKind, DeclaredRange, Dependency, DependencyKind, Ecosystem, Package, PackageId,
-        ResolvesDependenciesAt, Workspace,
+        PassThrough, ResolvesDependenciesAt, Workspace,
     };
     use crate::plan::Bounds;
 
@@ -171,6 +171,113 @@ mod tests {
             );
             assert!(got.stranded.is_empty(), "{kind:?}");
         }
+    }
+
+    fn npm(name: &str) -> PackageId {
+        PackageId::new(Ecosystem::Npm, name)
+    }
+
+    fn npm_workspace(names: &[&str]) -> Workspace {
+        workspace(
+            names
+                .iter()
+                .map(|name| {
+                    Package::new(
+                        npm(name),
+                        Version::new(0, 1, 0),
+                        ResolvesDependenciesAt::Install,
+                        true,
+                        vec![],
+                    )
+                })
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn the_walk_crosses_a_project_with_no_version() {
+        let ws = npm_workspace(&["cli", "lib"])
+            .with_pass_through(vec![PassThrough {
+                id: npm("glue"),
+                dir: "glue".into(),
+                takes: vec![npm("lib")],
+                taken_by: vec![npm("cli")],
+            }])
+            .unwrap();
+        let got = reach(&ws, [&npm("lib")], managed_set(&["cli"]));
+        assert_eq!(
+            got.managed.get(&npm("cli")),
+            Some(&vec![npm("glue"), npm("lib")])
+        );
+        let from_glue = reach(&ws, [&npm("glue")], managed_set(&["cli"]));
+        assert_eq!(from_glue.managed.get(&npm("cli")), Some(&vec![npm("glue")]));
+        assert!(reach(&ws, [&npm("lib")], managed_set(&[]))
+            .stranded
+            .contains(&npm("lib")));
+    }
+
+    #[test]
+    fn a_pass_through_project_must_fit_the_graph() {
+        use alloc::string::ToString;
+
+        let node = |name: &str, takes: &[&str], taken_by: &[&str]| PassThrough {
+            id: npm(name),
+            dir: name.into(),
+            takes: takes.iter().map(|on| npm(on)).collect(),
+            taken_by: taken_by.iter().map(|by| npm(by)).collect(),
+        };
+        let ws = || npm_workspace(&["cli", "lib"]);
+        let mut cargo_node = node("glue", &[], &[]);
+        cargo_node.id = id("glue");
+        for (projects, problem) in [
+            (vec![cargo_node], "is not an npm project"),
+            (vec![node("cli", &[], &[])], "has a package's name"),
+            (
+                vec![node("glue", &[], &[]), node("glue", &[], &[])],
+                "is listed twice",
+            ),
+            (vec![node("glue", &["ghost"], &[])], "takes `ghost (npm)`"),
+            (
+                vec![node("glue", &[], &["glue2"]), node("glue2", &[], &[])],
+                "is taken by `glue2 (npm)`",
+            ),
+        ] {
+            let error = ws()
+                .with_pass_through(projects)
+                .expect_err(problem)
+                .to_string();
+            assert!(error.contains(problem), "{error}");
+        }
+        let mut mixed = npm_workspace(&["cli"])
+            .packages()
+            .cloned()
+            .collect::<Vec<_>>();
+        mixed.push(package("core", vec![]));
+        let mut takes_core = node("glue", &[], &[]);
+        takes_core.takes = vec![id("core")];
+        let mut taken_by_core = node("glue", &[], &[]);
+        taken_by_core.taken_by = vec![id("core")];
+        for (project, problem) in [
+            (takes_core, "takes `core (cargo)`"),
+            (taken_by_core, "is taken by `core (cargo)`"),
+        ] {
+            let error = workspace(mixed.clone())
+                .with_pass_through(vec![project])
+                .expect_err(problem)
+                .to_string();
+            assert!(error.contains(problem), "{error}");
+        }
+        let fits = ws()
+            .with_pass_through(vec![
+                node("glue", &["lib", "glue2"], &["cli"]),
+                node("glue2", &[], &[]),
+            ])
+            .expect("fits");
+        let copied = npm_workspace(&["cli", "lib", "glue"])
+            .with_roots_of(&fits)
+            .expect_err("a copied root is checked")
+            .to_string();
+        assert!(copied.contains("has a package's name"), "{copied}");
     }
 
     #[test]

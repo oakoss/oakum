@@ -2,7 +2,7 @@
 //! workspace's catalogs and the member set in, a [`Package`] out. The probe
 //! (the parent module) runs pnpm and reads the files.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use semver::Version;
@@ -64,83 +64,24 @@ fn map_package(
         ResolvesDependenciesAt::Install
     };
 
-    // npm gives `optionalDependencies` precedence: a same-named entry there
-    // overrides the `dependencies` declaration at install time, so mapping
-    // both would let the cascade act on a range or alias target that is
-    // never effective.
-    let effective_dependencies: BTreeMap<String, String> = manifest
-        .dependencies
-        .iter()
-        .filter(|(key, _)| !manifest.optional_dependencies.contains_key(key.as_str()))
-        .map(|(key, value)| (key.clone(), value.clone()))
-        .collect();
-
     let mut dependencies = Vec::new();
     let mut unlinked = Vec::new();
-    for (kind, deps) in [
-        (NpmKind::Normal, &effective_dependencies),
-        (NpmKind::Peer, &manifest.peer_dependencies),
-        (NpmKind::Optional, &manifest.optional_dependencies),
-        (NpmKind::Development, &manifest.dev_dependencies),
-    ] {
-        for (declared_as, range_text) in deps {
-            let trimmed = range_text.trim();
-            // Catalog lookup keys on the manifest key and may rewrite the target
-            // via npm: aliases — resolve before the membership filter.
-            if trimmed.starts_with("catalog:") {
-                let (on_name, range) =
-                    resolve_catalog_dependency(&name, declared_as, trimmed, catalogs)?;
-                let Some(member) = members.get(&on_name) else {
-                    continue;
-                };
-                if !names_the_member(&range, member) {
-                    unlinked.push(UnlinkedDependency {
-                        on: on_name,
-                        declared_as: declared_as.to_owned(),
-                        kind,
-                        range,
-                    });
-                    continue;
-                }
-                dependencies.push(Dependency {
-                    on: on_name,
-                    kind: DependencyKind::Npm(kind),
-                    declared_as: declared_as.to_owned(),
-                    range,
-                });
-                continue;
-            }
-
-            let Some(on_name) = resolve_dependency_name(declared_as, range_text) else {
-                // Malformed npm:/workspace: must not vanish as "not a member".
-                if trimmed.starts_with("npm:") || trimmed.starts_with("workspace:") {
-                    return Err(
-                        match parse_npm_declared_range(&name, declared_as, range_text) {
-                            Err(err) => err,
-                            Ok(_) => DiscoverError::Range {
-                                package: name,
-                                dependency: declared_as.to_owned(),
-                                message: format!("unresolved dependency protocol {trimmed}"),
-                            },
-                        },
-                    );
-                }
-                continue;
-            };
-            let Some(member) = members.get(on_name) else {
-                continue;
-            };
-            let dependency = map_dependency(&name, declared_as, on_name, range_text, kind)?;
-            if names_the_member(&dependency.range, member) {
-                dependencies.push(dependency);
-            } else {
-                unlinked.push(UnlinkedDependency {
-                    on: dependency.on,
-                    declared_as: dependency.declared_as,
-                    kind,
-                    range: dependency.range,
-                });
-            }
+    let none = BTreeSet::new();
+    for (kind, declared_as, range_text) in declarations(manifest) {
+        match classify(&name, declared_as, range_text, members, &none, catalogs)? {
+            Some(Entry::Linked { on, range }) => dependencies.push(Dependency {
+                on,
+                kind: DependencyKind::Npm(kind),
+                declared_as: declared_as.to_owned(),
+                range,
+            }),
+            Some(Entry::Unlinked { on, range }) => unlinked.push(UnlinkedDependency {
+                on,
+                declared_as: declared_as.to_owned(),
+                kind,
+                range,
+            }),
+            Some(Entry::PassThrough(_)) | None => {}
         }
     }
     unlinked.retain(|dependency| !set_aside(manifest, dependency.kind, &dependency.declared_as));
@@ -174,6 +115,109 @@ fn set_aside(manifest: &PackageManifest, kind: NpmKind, key: &str) -> bool {
         NpmKind::Development => optional || ordinary,
         NpmKind::Peer => optional || ordinary || dev,
     }
+}
+
+/// The workspace projects `manifest` takes at runtime, by name. An entry
+/// [`classify`] cannot read is no edge, as a non-member is.
+pub(super) fn runtime_links(
+    owner: &str,
+    manifest: &PackageManifest,
+    members: &BTreeMap<String, Version>,
+    unversioned: &BTreeSet<String>,
+    catalogs: &CatalogTable,
+) -> BTreeSet<String> {
+    declarations(manifest)
+        .filter(|(kind, _, _)| *kind != NpmKind::Development)
+        .filter_map(|(_, declared_as, range_text)| {
+            match classify(
+                owner,
+                declared_as,
+                range_text,
+                members,
+                unversioned,
+                catalogs,
+            ) {
+                Ok(Some(Entry::Linked { on, .. } | Entry::PassThrough(on))) => Some(on),
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+/// Every declaration pnpm installs from, in section order. npm gives
+/// `optionalDependencies` precedence over a same-named `dependencies` entry,
+/// so only the effective one is listed.
+fn declarations(manifest: &PackageManifest) -> impl Iterator<Item = (NpmKind, &str, &str)> {
+    fn tagged(
+        kind: NpmKind,
+        deps: &BTreeMap<String, String>,
+    ) -> impl Iterator<Item = (NpmKind, &str, &str)> {
+        deps.iter()
+            .map(move |(key, value)| (kind, key.as_str(), value.as_str()))
+    }
+    tagged(NpmKind::Normal, &manifest.dependencies)
+        .filter(|(_, key, _)| !manifest.optional_dependencies.contains_key(*key))
+        .chain(tagged(NpmKind::Peer, &manifest.peer_dependencies))
+        .chain(tagged(NpmKind::Optional, &manifest.optional_dependencies))
+        .chain(tagged(NpmKind::Development, &manifest.dev_dependencies))
+}
+
+/// What one declaration links to in the workspace.
+enum Entry {
+    /// A member whose version the range names.
+    Linked { on: String, range: DeclaredRange },
+    /// A member pnpm installs from the registry instead.
+    Unlinked { on: String, range: DeclaredRange },
+    /// A project with no version (ADR-0045), only through `workspace:`: no
+    /// registry range names it, and a `link:` path need not lead to it.
+    PassThrough(String),
+}
+
+/// `None` for a declaration naming nothing in the workspace. A malformed
+/// `npm:` or `workspace:` entry is an error rather than a non-member.
+fn classify(
+    owner: &str,
+    declared_as: &str,
+    range_text: &str,
+    members: &BTreeMap<String, Version>,
+    unversioned: &BTreeSet<String>,
+    catalogs: &CatalogTable,
+) -> Result<Option<Entry>, DiscoverError> {
+    let trimmed = range_text.trim();
+    // Catalog lookup keys on the manifest key and may rewrite the target
+    // via npm: aliases — resolve before the membership filter.
+    let (on, range) = if trimmed.starts_with("catalog:") {
+        let (on, range) = resolve_catalog_dependency(owner, declared_as, trimmed, catalogs)?;
+        (on, Some(range))
+    } else if let Some(on) = resolve_dependency_name(declared_as, range_text) {
+        (on.to_owned(), None)
+    } else if trimmed.starts_with("npm:") || trimmed.starts_with("workspace:") {
+        return Err(
+            match parse_npm_declared_range(owner, declared_as, range_text) {
+                Err(err) => err,
+                Ok(_) => DiscoverError::Range {
+                    package: owner.to_owned(),
+                    dependency: declared_as.to_owned(),
+                    message: format!("unresolved dependency protocol {trimmed}"),
+                },
+            },
+        );
+    } else {
+        return Ok(None);
+    };
+    let Some(member) = members.get(&on) else {
+        let pass_through = unversioned.contains(&on) && trimmed.starts_with("workspace:");
+        return Ok(pass_through.then_some(Entry::PassThrough(on)));
+    };
+    let range = match range {
+        Some(range) => range,
+        None => parse_npm_declared_range(owner, declared_as, range_text)?,
+    };
+    Ok(Some(if names_the_member(&range, member) {
+        Entry::Linked { on, range }
+    } else {
+        Entry::Unlinked { on, range }
+    }))
 }
 
 /// pnpm installs a range the member's version does not satisfy from the
@@ -219,22 +263,6 @@ pub(super) fn resolve_dependency_name<'a>(
     } else {
         Some(declared_as)
     }
-}
-
-fn map_dependency(
-    package: &str,
-    declared_as: &str,
-    on_name: &str,
-    range_text: &str,
-    kind: NpmKind,
-) -> Result<Dependency, DiscoverError> {
-    let range = parse_npm_declared_range(package, declared_as, range_text)?;
-    Ok(Dependency {
-        on: on_name.to_owned(),
-        kind: DependencyKind::Npm(kind),
-        declared_as: declared_as.to_owned(),
-        range,
-    })
 }
 
 pub(super) fn parse_npm_declared_range(

@@ -130,8 +130,8 @@ fn workspace_from_discovered(
     pnpm_root: PnpmRoot,
 ) -> Result<Workspace, CliError> {
     let workspace = Workspace::new(packages)
-        .map_err(|err| CliError::new(err.to_string()))?
-        .with_pnpm_root(pnpm_root);
+        .and_then(|workspace| workspace.with_pnpm_root(pnpm_root))
+        .map_err(|err| CliError::new(err.to_string()))?;
     Ok(match cargo_root {
         Some(root) => workspace.with_cargo_root(root),
         None => workspace,

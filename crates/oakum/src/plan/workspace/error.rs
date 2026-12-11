@@ -50,6 +50,12 @@ pub enum WorkspaceError {
     Cycle {
         path: Vec<PackageId>,
     },
+    /// A project with no version that the graph cannot hold beside the
+    /// packages (ADR-0045).
+    PassThrough {
+        id: PackageId,
+        problem: String,
+    },
 }
 
 impl fmt::Display for WorkspaceError {
@@ -151,6 +157,9 @@ impl fmt::Display for WorkspaceError {
                     write!(f, "{id}")?;
                 }
                 Ok(())
+            }
+            Self::PassThrough { id, problem } => {
+                write!(f, "project `{id}` with no version {problem}")
             }
         }
     }

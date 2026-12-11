@@ -48,6 +48,7 @@ pub struct PnpmRoot {
     pub(super) catalog_file: Option<String>,
     /// Every project pnpm reports, the root and unversioned ones included.
     pub(super) projects: Vec<String>,
+    pub(super) pass_through: Vec<super::PassThrough>,
 }
 
 /// The adapter axis (ADR-0012): what writes a package's manifest and
