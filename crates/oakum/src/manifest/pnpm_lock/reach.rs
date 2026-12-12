@@ -42,31 +42,101 @@ struct Snapshot {
     optional_dependencies: BTreeMap<String, String>,
 }
 
-/// Each workspace project, by its importer path in the lockfile, whose
-/// runtime dependencies lead to an entry that changed between `base` and
-/// `head`, with the direct dependencies that lead there. A linked workspace
-/// project (`link:`) or a local directory (`file:`) is no entry: `version`
-/// rewrites the first, and the second's content is not in the lockfile.
-///
-/// # Errors
-///
-/// A side that is not a lockfile oakum has measured, named by `base` or
-/// `head`.
-pub fn pnpm_lock_reach(
-    base: Option<&str>,
-    head: Option<&str>,
-) -> Result<BTreeMap<String, BTreeSet<String>>, (&'static str, String)> {
-    let base_lock = parse(base).map_err(|err| ("base", err))?;
-    let head_lock = parse(head).map_err(|err| ("head", err))?;
+/// The two sides of a `pnpm-lock.yaml` comparison, each parsed once.
+pub struct PnpmLockSides {
+    base: Lock,
+    head: Lock,
+}
+
+impl PnpmLockSides {
+    /// # Errors
+    ///
+    /// A side that is not a lockfile oakum has measured, named by `base` or
+    /// `head`; the base is read first.
+    pub fn parse(base: Option<&str>, head: Option<&str>) -> Result<Self, (&'static str, String)> {
+        Ok(Self {
+            base: parse(base).map_err(|err| ("base", err))?,
+            head: parse(head).map_err(|err| ("head", err))?,
+        })
+    }
+
+    /// Each workspace project, by its importer path in the lockfile, whose
+    /// runtime dependencies lead to an entry that changed between the sides,
+    /// with the direct dependencies that lead there. A linked workspace
+    /// project (`link:`) or a local directory (`file:`) is no entry: `version`
+    /// rewrites the first, and the second's content is not in the lockfile.
+    #[must_use]
+    pub fn reach(&self) -> BTreeMap<String, BTreeSet<String>> {
+        reach(&self.base, &self.head)
+    }
+
+    /// The `link:` entries of either side; `lock_dir` is the lockfile's
+    /// repository-relative directory.
+    #[must_use]
+    pub fn links(&self, lock_dir: &str) -> PnpmLockLinks {
+        let mut out = PnpmLockLinks::default();
+        for lock in [&self.base, &self.head] {
+            for (linker, links) in importer_links(lock, lock_dir) {
+                for (name, target) in links {
+                    out.0
+                        .entry(target)
+                        .or_default()
+                        .insert((linker.clone(), name));
+                }
+            }
+        }
+        out
+    }
+}
+
+/// Each linked importer key, with every importer key that links to it and the
+/// name it links by. A link on either side counts: one added or removed in the
+/// range still leads to what the other side bundled.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct PnpmLockLinks(BTreeMap<String, BTreeSet<(String, String)>>);
+
+impl PnpmLockLinks {
+    /// The members a change under `importer` reaches, each with the link names
+    /// on the way, its own first: the member that owns `importer`, or else, as
+    /// for an unversioned project, the members that link to it past others no
+    /// member owns.
+    #[must_use]
+    pub fn reaching<M: Copy>(
+        &self,
+        importer: &str,
+        members: &BTreeMap<String, M>,
+    ) -> Vec<(M, Vec<String>)> {
+        if let Some(member) = members.get(importer) {
+            return vec![(*member, Vec::new())];
+        }
+        let mut out = Vec::new();
+        let mut seen = BTreeSet::from([importer.to_owned()]);
+        let mut queue = VecDeque::from([(importer.to_owned(), Vec::new())]);
+        while let Some((at, via)) = queue.pop_front() {
+            for (linker, name) in self.0.get(&at).into_iter().flatten() {
+                let mut via = via.clone();
+                via.insert(0, name.clone());
+                if let Some(member) = members.get(linker) {
+                    out.push((*member, via));
+                } else if seen.insert(linker.clone()) {
+                    queue.push_back((linker.clone(), via));
+                }
+            }
+        }
+        out
+    }
+}
+
+fn reach(base_lock: &Lock, head_lock: &Lock) -> BTreeMap<String, BTreeSet<String>> {
     let changed: BTreeSet<&str> = base_lock
         .snapshots
         .keys()
         .chain(head_lock.snapshots.keys())
-        .filter(|key| !same_snapshot(&base_lock, &head_lock, key))
+        .filter(|key| !same_snapshot(base_lock, head_lock, key))
         .map(String::as_str)
         .collect();
     let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    for lock in [&base_lock, &head_lock] {
+    for lock in [base_lock, head_lock] {
         for (importer, names) in walk(lock, &changed) {
             out.entry(importer).or_default().extend(names);
         }
@@ -82,21 +152,13 @@ pub fn pnpm_lock_reach(
             }
         }
     }
-    Ok(out)
+    out
 }
 
 /// Each importer's runtime dependencies on other workspace projects, from
 /// their `link:` entries: the dependency's name beside the importer key it
-/// links to. `lock_dir` is the lockfile's repository-relative directory.
-///
-/// # Errors
-///
-/// The lockfile does not parse.
-pub fn pnpm_importer_links(
-    lock: Option<&str>,
-    lock_dir: &str,
-) -> Result<BTreeMap<String, BTreeSet<(String, String)>>, String> {
-    let lock = parse(lock)?;
+/// links to.
+fn importer_links(lock: &Lock, lock_dir: &str) -> BTreeMap<String, BTreeSet<(String, String)>> {
     let mut out: BTreeMap<String, BTreeSet<(String, String)>> = BTreeMap::new();
     for (path, importer) in &lock.importers {
         for (name, resolved) in importer.runtime() {
@@ -107,7 +169,7 @@ pub fn pnpm_importer_links(
             }
         }
     }
-    Ok(out)
+    out
 }
 
 /// The importer key of `link`, which is relative to `importer`. Joined from
@@ -376,7 +438,9 @@ snapshots:
     }
 
     fn reach(base: &str, head: &str) -> BTreeMap<String, BTreeSet<String>> {
-        pnpm_lock_reach(Some(base), Some(head)).expect("parses")
+        PnpmLockSides::parse(Some(base), Some(head))
+            .expect("parses")
+            .reach()
     }
 
     fn reached(path: &str, names: &[&str]) -> (String, BTreeSet<String>) {
@@ -460,12 +524,66 @@ snapshots:
         assert_eq!(entry_key("lib", "link:../lib"), None);
     }
 
+    fn lock_linking(importer: &str, name: &str) -> String {
+        format!(
+            "lockfileVersion: '9.0'\n\nimporters:\n\n  packages/{importer}:\n    dependencies:\n      {name}:\n        specifier: workspace:*\n        version: link:../{name}\n"
+        )
+    }
+
+    /// `(target, linker, name)` under `packages/`.
+    fn links(pairs: &[(&str, &str, &str)]) -> PnpmLockLinks {
+        let mut out = PnpmLockLinks::default();
+        for (target, linker, name) in pairs {
+            out.0
+                .entry(format!("packages/{target}"))
+                .or_default()
+                .insert((format!("packages/{linker}"), (*name).to_owned()));
+        }
+        out
+    }
+
+    #[test]
+    fn links_from_either_side_are_followed() {
+        let base = lock_linking("cli", "lib");
+        let head = lock_linking("app", "lib");
+        assert_eq!(
+            PnpmLockSides::parse(Some(&base), Some(&head))
+                .expect("parses")
+                .links(""),
+            links(&[("lib", "cli", "lib"), ("lib", "app", "lib")])
+        );
+    }
+
+    #[test]
+    fn an_unowned_importer_reaches_the_members_linking_to_it() {
+        let members = BTreeMap::from([
+            (String::from("packages/cli"), "cli"),
+            (String::from("packages/app"), "app"),
+        ]);
+        let via = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect();
+        assert_eq!(
+            PnpmLockLinks::default().reaching("packages/cli", &members),
+            vec![("cli", Vec::new())]
+        );
+        // glue and lib link to each other; cli links to glue, app to lib.
+        let linked = links(&[
+            ("glue", "cli", "glue"),
+            ("glue", "lib", "glue"),
+            ("lib", "glue", "lib"),
+            ("lib", "app", "lib"),
+        ]);
+        assert_eq!(
+            linked.reaching("packages/lib", &members),
+            vec![("app", via(&["lib"])), ("cli", via(&["glue", "lib"]))]
+        );
+    }
+
     #[test]
     fn links_name_the_importer_they_reach() {
         let lock = "lockfileVersion: '9.0'\n\nimporters:\n\n  .:\n    dependencies:\n      app:\n        specifier: workspace:*\n        version: link:packages/app\n\n  ../outside:\n    optionalDependencies:\n      lib:\n        specifier: workspace:*\n        version: link:../js/packages/lib\n      other:\n        specifier: workspace:*\n        version: link:../other\n\n  packages/app:\n    dependencies:\n      lib:\n        specifier: workspace:*\n        version: link:../lib\n      is-odd:\n        specifier: ^3.0.0\n        version: 3.0.1\n    devDependencies:\n      tools:\n        specifier: workspace:*\n        version: link:../tools\n";
         let pair = |name: &str, key: &str| (name.to_owned(), key.to_owned());
         assert_eq!(
-            pnpm_importer_links(Some(lock), "js").expect("parses"),
+            importer_links(&parse(Some(lock)).expect("parses"), "js"),
             BTreeMap::from([
                 (
                     String::from("."),
@@ -486,8 +604,16 @@ snapshots:
 
     #[test]
     fn an_unmeasured_side_is_named() {
-        let (side, _) =
-            pnpm_lock_reach(Some(LOCK), Some("lockfileVersion: '6.0'\n")).expect_err("unmeasured");
-        assert_eq!(side, "head");
+        let unmeasured = "lockfileVersion: '6.0'\n";
+        for (base, head, named) in [
+            (LOCK, unmeasured, "head"),
+            (unmeasured, LOCK, "base"),
+            (unmeasured, unmeasured, "base"),
+        ] {
+            let Err((side, _)) = PnpmLockSides::parse(Some(base), Some(head)) else {
+                panic!("{named}: parsed");
+            };
+            assert_eq!(side, named);
+        }
     }
 }

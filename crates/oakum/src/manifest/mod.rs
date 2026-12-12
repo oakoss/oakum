@@ -43,10 +43,10 @@ pub use key_path::{
 };
 pub(crate) use npm_spec::split_name_version;
 pub use pnpm_lock::{
-    pnpm_importer_links, pnpm_installed, pnpm_lock_drift, pnpm_lock_reach, pnpm_locked_version,
-    pnpm_recorded, retarget_pnpm_lock, PnpmCatalogChange, PnpmCatalogRef, PnpmImporterChange,
-    PnpmInstalled, PnpmLockDrift, PnpmLockDrifted, PnpmLockLeft, PnpmLockLeftReason,
-    PnpmLockRetarget, PnpmManifest,
+    pnpm_installed, pnpm_lock_drift, pnpm_locked_version, pnpm_recorded, retarget_pnpm_lock,
+    PnpmCatalogChange, PnpmCatalogRef, PnpmImporterChange, PnpmInstalled, PnpmLockDrift,
+    PnpmLockDrifted, PnpmLockLeft, PnpmLockLeftReason, PnpmLockLinks, PnpmLockRetarget,
+    PnpmLockSides, PnpmManifest,
 };
 pub use pnpm_root::{changed_catalog_entries, runtime_catalog_uses, CatalogEntry, Repinned};
 pub use rewrite::{
