@@ -241,6 +241,38 @@ fn a_missing_remote_ref_names_the_fetch_that_supplies_it() {
     );
 }
 
+/// git verifies a path's blob or tree as present, so only its type shows
+/// there is no commit to diff from; a search and annotated tag peel to one.
+#[test]
+fn a_from_naming_a_file_or_tree_is_refused() {
+    let root = temp_git_repo("scope-from-names-a-file");
+    write_pinned_config(&root, BINARY_VERSION, "");
+    cargo_package(&root, "demo", "0.1.0");
+    commit(&root, "init");
+    git(&root, &["tag", "-a", "-m", "v0.1.0", "v0.1.0"]);
+
+    for (from, kind) in [
+        ("HEAD:Cargo.toml", "blob"),
+        ("HEAD:", "tree"),
+        ("HEAD^{tree}", "tree"),
+    ] {
+        for command in ["check", "status"] {
+            let (code, _, stderr) = oakum_exit(&root, &[command, "--from", from]);
+            assert_eq!(code, Some(1), "{command} {from}: {stderr}");
+            assert!(
+                stderr.contains(&format!(
+                    "no base ref to diff from (`{from}` names a {kind}, not a commit)"
+                )),
+                "{command} {from}: {stderr}"
+            );
+        }
+    }
+    for from in [":/init", "v0.1.0"] {
+        let (code, _, stderr) = oakum_exit(&root, &["check", "--from", from]);
+        assert_eq!(code, Some(0), "{from}: {stderr}");
+    }
+}
+
 /// A depth-1 clone without tags lacks the tag a `--from` names; a full fetch
 /// supplies it, so it is a look that could not run. Unix: the clone URL is a
 /// `file://` path.

@@ -39,9 +39,9 @@ impl<'a> BaseRef<'a> {
     /// A read that fails on the way is a look that did not finish.
     fn missing(&self) -> Option<Missing> {
         let from = self.explicit?;
-        match names_a_ref(self.git, from) {
-            Ok(true) => None,
-            Ok(false) => Some(Missing::of(self.git, from).unwrap_or_else(|err| {
+        match object_of(self.git, from) {
+            Ok(Some(object)) => self.not_a_commit(from, &object),
+            Ok(None) => Some(Missing::of(self.git, from).unwrap_or_else(|err| {
                 Missing::Unverified(format!(
                     "git has no `{from}`, and reading what would supply it failed: {}",
                     err.detail()
@@ -49,6 +49,21 @@ impl<'a> BaseRef<'a> {
             })),
             Err(err) => Some(Missing::Unverified(format!(
                 "could not read whether git has `{from}`: {}",
+                err.detail()
+            ))),
+        }
+    }
+
+    /// `rev-parse --verify` accepts a path's blob or tree as present; reading
+    /// the resolved id, not the text, keeps a `:/search` pattern intact.
+    fn not_a_commit(&self, from: &str, object: &str) -> Option<Missing> {
+        match self.git.line(Op::ObjectType { object }) {
+            Ok(kind) if kind == "commit" => None,
+            Ok(kind) => Some(Missing::Refused(format!(
+                "`{from}` names a {kind}, not a commit"
+            ))),
+            Err(err) => Some(Missing::Unverified(format!(
+                "could not read whether `{from}` names a commit: {}",
                 err.detail()
             ))),
         }
@@ -438,14 +453,26 @@ fn remote_branch<'f>(remotes: &'f [String], from: &'f str) -> Option<(&'f str, &
 
 /// Whether git has the `--from` a user typed.
 fn names_a_ref(git: &Git, from: &str) -> Result<bool, CliError> {
-    // `rev-parse --verify` echoes a full object id without looking it up;
-    // `^{object}` does. Only for an id: after `:/` it would join the pattern.
-    let lookup = if is_object_id(from) {
+    git.predicate(Op::RefExists {
+        reference: &lookup(from),
+    })
+}
+
+/// The object id the `--from` a user typed names, if git has it.
+fn object_of(git: &Git, from: &str) -> Result<Option<String>, CliError> {
+    git.optional_text(Op::RefExists {
+        reference: &lookup(from),
+    })
+}
+
+/// `rev-parse --verify` echoes a full object id without looking it up;
+/// `^{object}` does. Only for an id: after `:/` it would join the pattern.
+fn lookup(from: &str) -> String {
+    if is_object_id(from) {
         format!("{from}^{{object}}")
     } else {
         from.to_owned()
-    };
-    git.predicate(Op::RefExists { reference: &lookup })
+    }
 }
 
 /// A full SHA-1 or SHA-256 object id.
@@ -618,10 +645,14 @@ mod tests {
 
     #[test]
     fn only_a_typed_ref_git_lacks_is_refused() {
-        let present = Git::answering([("rev-parse --verify", Reply::said("tipsha"))]);
+        let present = Git::answering([
+            ("rev-parse --verify", Reply::said("tipsha")),
+            ("cat-file -t", Reply::said("commit")),
+        ]);
         BaseRef::new(&present, Some("main"))
             .require()
             .expect("present");
+        assert_eq!(present.asked(), ["rev-parse --verify", "cat-file -t"]);
 
         let untyped = Git::answering([]);
         BaseRef::new(&untyped, None)
@@ -1074,11 +1105,39 @@ mod tests {
             Err(String::from("git has no `gone`"))
         );
 
-        let present = Git::answering([("rev-parse --verify", Reply::said("tipsha"))]);
+        let present = Git::answering([
+            ("rev-parse --verify", Reply::said("tipsha")),
+            ("cat-file -t", Reply::said("commit")),
+        ]);
         assert_eq!(
             BaseRef::new(&present, Some("v1.0.0")).confirmed(),
             Ok(String::from("v1.0.0"))
         );
+    }
+
+    #[test]
+    fn a_base_that_names_a_file_or_tree_is_refused() {
+        let blob = Git::answering([
+            ("rev-parse --verify", Reply::said("blobsha")),
+            ("cat-file -t", Reply::said("blob")),
+        ]);
+        let err = BaseRef::new(&blob, Some("main:package.json"))
+            .require()
+            .expect_err("a blob");
+        assert_eq!(err.exit_code(), 1, "{err}");
+        assert_eq!(
+            err.to_string(),
+            "no base ref to diff from (`main:package.json` names a blob, not a commit)"
+        );
+
+        let unread = Git::scripted([
+            ("rev-parse --verify", Scripted::Says(Reply::said("blobsha"))),
+            ("cat-file -t", Scripted::NoAnswer),
+        ]);
+        let err = BaseRef::new(&unread, Some("main:package.json"))
+            .require()
+            .expect_err("unread");
+        assert_eq!(err.exit_code(), 2, "{err}");
     }
 
     /// Whether `HEAD` is on the base: a typed ref by its branch name, local or
