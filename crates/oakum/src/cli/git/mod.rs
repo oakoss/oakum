@@ -971,6 +971,12 @@ impl Git {
         &self.repo
     }
 
+    /// The repository directory as opened, for a working-tree read beside a
+    /// git one; `None` for a handle built with [`Self::at`].
+    pub(super) fn tree_dir(&self) -> Option<&Dir> {
+        self.held.as_ref()
+    }
+
     /// Every entry in `commit`'s tree, read without fetching.
     ///
     /// # Errors

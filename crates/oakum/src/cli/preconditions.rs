@@ -598,6 +598,17 @@ fn remote_look(lookback: u32) -> Look {
     }
 }
 
+/// `check`'s alone: a run releasing another package does not need the manifest.
+fn lost_manifests(invocation: &Invocation) -> Result<Vec<Refusal>, CliError> {
+    Ok(invocation
+        .history
+        .retirement(invocation.git, &invocation.workspace, invocation.config)?
+        .lost
+        .iter()
+        .map(|lost| Refusal::bare(CliError::new(lost.clone())))
+        .collect())
+}
+
 /// Pending tags are a finding like the others and compete with them on that
 /// footing; the detail travels with the refusal, one block.
 fn look_tags_and_pending(
@@ -621,6 +632,7 @@ fn look_tags_and_pending(
         .into_iter()
         .chain(refuse_if_behind(&tags))
         .chain(unread)
+        .chain(lost_manifests(context.invocation)?)
         .collect();
     let report = LookReport {
         retired: Some(tags.retired.clone()),

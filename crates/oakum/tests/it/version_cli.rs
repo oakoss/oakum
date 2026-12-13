@@ -3506,6 +3506,35 @@ fn one_missing_extra_file_is_one_refusal() {
     );
 }
 
+/// A bump file naming a package the workspace lacks stays that refusal when
+/// the history that might explain the absence cannot be read.
+#[cfg(unix)]
+#[test]
+fn an_unknown_package_is_refused_when_history_is_unread() {
+    let source = untagged_workspace("unknown-shallow-source", &[("alpha", "0.1.0", "", None)]);
+    fs::write(
+        source.join(".changeset/typo.md"),
+        "---\nnot-a-package: patch\n---\nfix\n",
+    )
+    .expect("bump");
+    support::fixture::commit(&source, "bump file");
+    let parent = support::fixture::plain_repo("version", "unknown-shallow");
+    let url = format!("file://{}", source.display());
+    support::fixture::git(&parent, &["clone", "-q", "--depth", "1", &url, "clone"]);
+    let clone = parent.join("clone");
+
+    for command in ["status", "version"] {
+        let (code, _, stderr) = support::fixture::oakum_exit(&clone, &[command]);
+        assert_eq!(code, Some(1), "{command}: {stderr}");
+        assert!(
+            stderr.contains(
+                "bump file `typo.md` names package `not-a-package`, which is not in the workspace"
+            ),
+            "{command}: {stderr}"
+        );
+    }
+}
+
 /// A bump file that is a link to nowhere is named as one, with its target,
 /// not as a file that disappeared mid-read.
 #[cfg(unix)]
