@@ -4,7 +4,7 @@
 
 ## What counts as changed
 
-A package changed when the branch touched a file under its directory: the diff from the merge-base with `origin/main` (else `main`, else `master`), or from `--from <ref>`. The first line of `check` names the range it diffed.
+A package changed when the branch touched a file under its directory: the diff from the merge-base with the branch `origin/HEAD` names (else the first of the branches `origin/main`, `origin/master`, `main` and `master` that exists; a tag, or a local branch named `origin/main`, does not count), or from `--from <ref>`. The first line of `check` names the range it diffed.
 
 A package oakum does not version, such as a `publish = false` crate, is not asked for coverage itself. When a package oakum versions depends on it through `dependencies` or `build-dependencies` (npm: `dependencies`, `peerDependencies`, `optionalDependencies`), directly or through other packages oakum does not version, the change is that package's change, reported with the path it came through: `app (cargo) (via store)`. A change no versioned package ships is not asked for coverage: `oakum status` lists it under "Changed but not version-managed", unless `include`/`exclude` leaves the package out, which keeps it silent.
 

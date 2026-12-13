@@ -123,7 +123,7 @@ fn an_explicit_from_is_the_ref_the_report_names() {
     assert!(stdout.contains("diffing `v0.1.0...HEAD`"), "{stdout}");
 }
 
-/// No `origin/main`, no `main`, no `master`, no `--from`: there is no base to
+/// No `origin/HEAD`, no fallback base, no `--from`: there is no base to
 /// diff from, and the arm that says so must say it. Replacing that arm with a
 /// ref it does not have survived the whole suite — the one arm whose job is to
 /// stop oakum claiming a ref, unobserved.
@@ -144,6 +144,59 @@ fn no_base_ref_is_said_rather_than_invented() {
     // the refusal unexplained.
     assert!(
         stdout.contains("coverage and notes cannot run without a base ref"),
+        "{stdout}"
+    );
+}
+
+/// The default base is the merge-base with the branch `origin/HEAD` names,
+/// though no hand-listed name matches it.
+#[test]
+fn origin_head_names_the_default_base() {
+    let root = temp_git_repo("scope-origin-head");
+    write_pinned_config(&root, BINARY_VERSION, "");
+    cargo_package(&root, "demo", "0.1.0");
+    commit(&root, "init");
+    git(&root, &["tag", "v0.1.0"]);
+    git(&root, &["branch", "-m", "trunk"]);
+    let fork = head_sha(&root);
+    git(&root, &["update-ref", "refs/remotes/origin/trunk", "HEAD"]);
+    git(
+        &root,
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/trunk",
+        ],
+    );
+    git(&root, &["switch", "-q", "-c", "feature"]);
+    fs::write(root.join("notes.txt"), "x\n").expect("write");
+    commit(&root, "chore: notes");
+
+    let (_, stdout, _) = oakum_output(&root, &["check"]);
+    assert!(
+        stdout.contains(&format!("diffing `{fork}...HEAD`")),
+        "{stdout}"
+    );
+}
+
+/// Without `origin/HEAD`, as `actions/checkout` leaves a clone, a repository
+/// whose default branch is `master` is diffed from `origin/master`.
+#[test]
+fn origin_master_is_a_default_base_without_origin_head() {
+    let root = temp_git_repo("scope-origin-master");
+    write_pinned_config(&root, BINARY_VERSION, "");
+    cargo_package(&root, "demo", "0.1.0");
+    commit(&root, "init");
+    git(&root, &["tag", "v0.1.0"]);
+    let fork = head_sha(&root);
+    git(&root, &["update-ref", "refs/remotes/origin/master", "HEAD"]);
+    git(&root, &["branch", "-m", "somewhere-else"]);
+    fs::write(root.join("notes.txt"), "x\n").expect("write");
+    commit(&root, "chore: notes");
+
+    let (_, stdout, _) = oakum_output(&root, &["check"]);
+    assert!(
+        stdout.contains(&format!("diffing `{fork}...HEAD`")),
         "{stdout}"
     );
 }

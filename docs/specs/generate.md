@@ -38,7 +38,7 @@ That role is fixed by [ADR-0029](../decisions/0029-plan-from-one-intent-artifact
 
 | Flag | Effect | Status |
 |---|---|---|
-| `--from <ref>` | Exclusive git base for the scan (`from..HEAD`). Default: try `origin/main`, then `main`, then `master`; for the first ref that exists, use `merge-base(ref, HEAD)` when that succeeds, otherwise the ref itself (do not fall through to later candidates). If none exist, refuse and name `--from` | settled |
+| `--from <ref>` | Exclusive git base for the scan (`from..HEAD`). Default: try the ref `origin/HEAD` points at, then `origin/main`, `origin/master`, `main` and `master`; for the first ref that exists, use `merge-base(ref, HEAD)` when that succeeds, otherwise the ref itself (do not fall through to later candidates). If none exist, refuse and name `--from` | settled |
 | `--dry-run` | Print the bump-file body to stdout; write nothing | settled |
 | `--name <slug>` | Filename stem, slugified; defaults to a generated name (same rule as `add`) | settled |
 
@@ -94,7 +94,7 @@ The file uses the same writer as `oakum add`: intersection grammar for release l
 
 - **Either mechanism off** — refuse; do not write. Commits-only plan input is a different path ([specs/bump-files.md](./bump-files.md) / ADR-0029).
 - **No default base ref** — refuse and require `--from`.
-- **Default base exists but has no merge-base with HEAD** — use that ref as the exclusive base; do not try the next candidate (`main` / `master`).
+- **Default base exists but has no merge-base with HEAD** — use that ref as the exclusive base; do not try the next candidate.
 - **Ambiguous conventional scope** — on a releasing commit, refuse naming the scope; do not guess an ecosystem.
 - **Merge commits** — skipped for path attribution so merging `main` into a feature branch does not credit base-only paths.
 - **Root package vs nested paths** — longest-prefix wins; the repository-root package does not steal paths under a nested package directory.

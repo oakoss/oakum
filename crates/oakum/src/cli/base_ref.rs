@@ -36,6 +36,10 @@ impl<'a> BaseRef<'a> {
         if let Some(from) = self.explicit {
             return Ok(String::from(from));
         }
+        Ok(self.default()?.base)
+    }
+
+    fn default(&self) -> Result<DefaultBase, CliError> {
         self.git.default_base(|| default_base(self.git))
     }
 
@@ -81,27 +85,51 @@ impl<'a> BaseRef<'a> {
                 let base = base.strip_prefix("refs/remotes/").unwrap_or(base);
                 base == branch || base.split_once('/').is_some_and(|(_, rest)| rest == branch)
             }
-            None => matches!(branch.as_str(), "main" | "master"),
+            None => self.default()?.branch == branch,
         })
     }
 }
 
-fn default_base(git: &Git) -> Result<String, CliError> {
-    for candidate in ["origin/main", "main", "master"] {
+/// The default base, and the branch whose ref it was found from.
+#[derive(Clone)]
+pub(super) struct DefaultBase {
+    base: String,
+    branch: String,
+}
+
+/// Tried when `origin/HEAD` names no ref git has: `init` plus `fetch`, as
+/// `actions/checkout` runs them, and a push to a new remote leave it unset
+/// (measured, git 2.56).
+const FALLBACK_BASES: [&str; 4] = ["origin/main", "origin/master", "main", "master"];
+
+fn default_base(git: &Git) -> Result<DefaultBase, CliError> {
+    let remote_head = git.optional_text(Op::RemoteHead)?;
+    for candidate in remote_head.as_deref().into_iter().chain(FALLBACK_BASES) {
         if git.predicate(Op::RefExists {
             reference: candidate,
         })? {
             // No common ancestor is a real answer (exit 1, empty streams);
             // fall back to the tip. A failure to look is an error.
-            return Ok(match merge_base(git, candidate)? {
+            let base = match merge_base(git, candidate)? {
                 Some(base) => base,
                 None => String::from(candidate),
+            };
+            return Ok(DefaultBase {
+                base,
+                branch: branch_of(candidate).to_owned(),
             });
         }
     }
     Err(CliError::new(
         "could not find a default base ref; pass `--from <ref>`",
     ))
+}
+
+fn branch_of(reference: &str) -> &str {
+    ["refs/heads/", "refs/remotes/origin/", "origin/"]
+        .into_iter()
+        .find_map(|prefix| reference.strip_prefix(prefix))
+        .unwrap_or(reference)
 }
 
 fn merge_base(git: &Git, tip: &str) -> Result<Option<String>, CliError> {
@@ -144,6 +172,7 @@ mod tests {
     fn the_default_base_is_the_merge_base_when_one_exists() {
         // `--quiet` still prints the object id on success.
         let git = Git::answering([
+            ("symbolic-ref origin/HEAD", Reply::absent()),
             ("rev-parse --verify", Reply::said("tipsha")),
             ("merge-base", Reply::said("abc123")),
         ]);
@@ -152,6 +181,7 @@ mod tests {
         assert_eq!(
             git.asked(),
             vec![
+                String::from("symbolic-ref origin/HEAD"),
                 String::from("rev-parse --verify"),
                 String::from("merge-base"),
             ]
@@ -162,6 +192,7 @@ mod tests {
     fn the_default_base_falls_back_to_the_tip_when_histories_are_unrelated() {
         // Measured: unrelated histories → exit 1, empty streams (`said_no`).
         let git = Git::answering([
+            ("symbolic-ref origin/HEAD", Reply::absent()),
             ("rev-parse --verify", Reply::said("tipsha")),
             ("merge-base", Reply::absent()),
         ]);
@@ -169,9 +200,55 @@ mod tests {
         assert_eq!(from, "origin/main");
     }
 
+    /// The tip each script leaves as the base names the candidate that matched.
+    #[test]
+    fn the_default_base_is_found_from_origin_head_then_the_fallbacks() {
+        let develop = "refs/remotes/origin/develop";
+        for (remote_head, missing, expected) in [
+            (Reply::said(develop), 0, develop),
+            // A dangling `origin/HEAD` still names its target.
+            (Reply::said("refs/remotes/origin/gone"), 1, "origin/main"),
+            (Reply::absent(), 0, "origin/main"),
+            (Reply::absent(), 1, "origin/master"),
+            (Reply::absent(), 3, "master"),
+        ] {
+            let mut script = vec![("symbolic-ref origin/HEAD", remote_head)];
+            script.extend((0..missing).map(|_| ("rev-parse --verify", Reply::absent())));
+            script.push(("rev-parse --verify", Reply::said("tipsha")));
+            script.push(("merge-base", Reply::absent()));
+            let git = Git::answering(script);
+            let from = BaseRef::new(&git, None).resolve().expect("resolved");
+            assert_eq!(from, expected);
+        }
+    }
+
+    #[test]
+    fn no_default_base_is_refused() {
+        let mut script = vec![("symbolic-ref origin/HEAD", Reply::absent())];
+        script.extend((0..4).map(|_| ("rev-parse --verify", Reply::absent())));
+        let git = Git::answering(script);
+        let err = BaseRef::new(&git, None).resolve().expect_err("none");
+        assert_eq!(
+            err.to_string(),
+            "could not find a default base ref; pass `--from <ref>`"
+        );
+    }
+
+    #[test]
+    fn a_failed_origin_head_read_is_an_error() {
+        let git = Git::answering([(
+            "symbolic-ref origin/HEAD",
+            Reply::failed(128, "fatal: not a git repository"),
+        )]);
+        let err = BaseRef::new(&git, None).resolve().expect_err("failed");
+        assert!(err.to_string().contains("not a git repository"), "{err}");
+        assert_eq!(git.asked(), vec![String::from("symbolic-ref origin/HEAD")]);
+    }
+
     #[test]
     fn a_diagnosed_merge_base_failure_is_an_error() {
         let git = Git::answering([
+            ("symbolic-ref origin/HEAD", Reply::absent()),
             ("rev-parse --verify", Reply::said("tipsha")),
             (
                 "merge-base",
@@ -226,30 +303,44 @@ mod tests {
     }
 
     /// Whether `HEAD` is on the base: a typed ref by its branch name, local or
-    /// remote-tracking; the default only on `main` or `master`; never detached.
+    /// remote-tracking; the default by the branch it was found from (here
+    /// `origin/main` when `origin/HEAD` is unset); never detached.
     #[test]
     fn the_base_branch_is_read_from_the_typed_ref_or_the_default() {
-        for (from, branch, on) in [
-            (Some("main"), Some("main"), true),
-            (Some("refs/heads/main"), Some("main"), true),
-            (Some("refs/remotes/origin/main"), Some("main"), true),
-            (Some("origin/main"), Some("main"), true),
-            (Some("origin/release"), Some("main"), false),
-            (Some("v1.0.0"), Some("main"), false),
-            (None, Some("main"), true),
-            (None, Some("master"), true),
-            (None, Some("trunk"), false),
-            (None, None, false),
+        let master = Some("refs/remotes/origin/master");
+        for (from, remote_head, branch, on) in [
+            (Some("main"), None, Some("main"), true),
+            (Some("refs/heads/main"), None, Some("main"), true),
+            (Some("refs/remotes/origin/main"), None, Some("main"), true),
+            (Some("origin/main"), None, Some("main"), true),
+            (Some("origin/release"), None, Some("main"), false),
+            (Some("v1.0.0"), None, Some("main"), false),
+            (None, None, Some("main"), true),
+            (None, None, Some("master"), false),
+            (None, master, Some("master"), true),
+            (None, master, Some("main"), false),
+            (None, Some("refs/heads/trunk"), Some("trunk"), true),
+            (None, None, None, false),
         ] {
-            let reply = branch.map_or_else(Reply::absent, Reply::said);
-            let git = Git::answering([("symbolic-ref HEAD", reply)]);
+            let git = Git::answering([
+                (
+                    "symbolic-ref HEAD",
+                    branch.map_or_else(Reply::absent, Reply::said),
+                ),
+                (
+                    "symbolic-ref origin/HEAD",
+                    remote_head.map_or_else(Reply::absent, Reply::said),
+                ),
+                ("rev-parse --verify", Reply::said("tipsha")),
+                ("merge-base", Reply::said("abc123")),
+            ]);
             let merge_into = BaseRef::new(&git, from)
                 .merge_into(Ok("base"))
                 .expect("asked");
             assert_eq!(
                 matches!(merge_into, MergeInto::BaseBranch),
                 on,
-                "{from:?} on {branch:?}"
+                "{from:?} ({remote_head:?}) on {branch:?}"
             );
         }
     }

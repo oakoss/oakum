@@ -81,7 +81,7 @@ struct Cli {
 
 macro_rules! merge_base {
     () => {
-        "the merge-base with `origin/main`, else `main`, else `master`"
+        "the merge-base with the branch `origin/HEAD` names, else the first of `origin/main`, `origin/master`, `main` and `master` that exists"
     };
 }
 
