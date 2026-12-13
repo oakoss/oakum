@@ -370,6 +370,8 @@ pub(in crate::cli) enum Op<'a> {
     },
     /// The branch HEAD is on; nothing on a detached HEAD.
     CurrentBranch,
+    /// The full ref `origin/HEAD` points at; nothing when absent or not symbolic.
+    RemoteHead,
     WorktreeStatus,
     /// The full message of one commit, a NUL, then the values of its
     /// `skip-checks` trailers as git parses them — one child answers both the
@@ -906,6 +908,15 @@ impl<'a> Op<'a> {
                 argv: owned(&["symbolic-ref", "--quiet", "--short", "HEAD"]),
                 spec: Spec::ANSWERING_ACT,
                 name: "symbolic-ref HEAD",
+                contact: None,
+                operand: None,
+                input: None,
+            },
+            // A dangling `origin/HEAD` still exits 0 (measured, git 2.56).
+            Self::RemoteHead => OpShape {
+                argv: owned(&["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"]),
+                spec: Spec::ANSWERING_ACT,
+                name: "symbolic-ref origin/HEAD",
                 contact: None,
                 operand: None,
                 input: None,
@@ -1495,7 +1506,7 @@ mod tests {
     /// How many operations `Op` declares. The table below states one row for
     /// each, so a new variant cannot compile into the table without its axes,
     /// and `every_variant_is_listed_in_every` ties the count back to the enum.
-    const OPERATIONS: usize = 50;
+    const OPERATIONS: usize = 51;
 
     type Row = (
         Op<'static>,
@@ -1692,6 +1703,7 @@ mod tests {
                 false,
             ),
             (Op::CurrentBranch, Action, None, Always, None, false),
+            (Op::RemoteHead, Action, None, Always, None, false),
             (Op::WorktreeStatus, Action, None, Sometimes, None, false),
             (
                 Op::CommitMessage { commit: "HEAD" },

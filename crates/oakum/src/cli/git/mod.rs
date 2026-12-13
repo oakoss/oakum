@@ -26,6 +26,7 @@ use std::sync::{Mutex, OnceLock};
 
 use cap_std::fs::Dir;
 
+use super::base_ref::DefaultBase;
 use super::CliError;
 use log::SKIP_CHECKS_ATOM;
 #[cfg(test)]
@@ -488,7 +489,7 @@ pub(super) struct Git {
     commit_listings: Mutex<BTreeMap<Option<String>, CommitListing>>,
     /// The base a command falls back to without `--from`, found once: no
     /// operation here moves a branch ref.
-    default_base: OnceLock<Result<String, CliError>>,
+    default_base: OnceLock<Result<DefaultBase, CliError>>,
     offline: bool,
     promisor: OnceLock<bool>,
     empty_tree: OnceLock<Commit>,
@@ -583,9 +584,14 @@ impl Git {
 
     pub(super) fn default_base(
         &self,
-        find: impl FnOnce() -> Result<String, CliError>,
-    ) -> Result<String, CliError> {
+        find: impl FnOnce() -> Result<DefaultBase, CliError>,
+    ) -> Result<DefaultBase, CliError> {
         self.default_base.get_or_init(find).clone()
+    }
+
+    /// A note to stderr, said once per run.
+    pub(super) fn note(&self, note: &str) {
+        self.say_once(note);
     }
 
     /// The commits of `from..HEAD` (all of `HEAD` for `None`), oldest first;

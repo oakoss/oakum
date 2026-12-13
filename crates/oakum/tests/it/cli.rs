@@ -59,7 +59,9 @@ fn help_names_no_adr_and_states_one_from_default() {
     let intent = from_line(&help(&["version"])).to_owned();
     assert!(intent.contains("unused with bump files"), "{intent}");
     assert_eq!(from_line(&help(&["ci", "version-pr"])), intent);
-    assert!(from_line(&help(&["generate"])).contains("merge-base with `origin/main`"));
+    assert!(
+        from_line(&help(&["generate"])).contains("merge-base with the branch `origin/HEAD` names")
+    );
     let check = help(&["check"]);
     assert!(check.contains("coverage and notes looks"), "{check}");
 }

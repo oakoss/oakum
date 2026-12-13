@@ -29,7 +29,7 @@ Chosen option: **run `version`'s planning in `status`**, because the two then ag
 What counts:
 
 - A refusal is content `version` read and refuses, or a file it looked for and did not find. A read that failed for another reason, or a look that could not happen, stops planning, and `status` reports the plan unverified (exit 2), not blocked, naming any refusal found before the stop.
-- Off the base branch, including CI's detached pull-request checkout, `status` plans with the provenance a merge into the base records, so a changelog refusal the merge lifts is not reported; with the base unknown, every bump file's provenance is the merge's. On the base branch (`main` or `master`, or the branch `--from` names) no merge is coming, so only a bump file with no commit yet stands in, for the commit it will get. The merge's provenance only lifts a refusal; an entry it renders still meets its changelog's checks.
+- Off the base branch, including CI's detached pull-request checkout, `status` plans with the provenance a merge into the base records, so a changelog refusal the merge lifts is not reported; with the base unknown, every bump file's provenance is the merge's. On the base branch (the branch the default base was found from, or the branch `--from` names) no merge is coming, so only a bump file with no commit yet stands in, for the commit it will get. The merge's provenance only lifts a refusal; an entry it renders still meets its changelog's checks.
 - `blocked` describes a plain `version`: `status` takes no `--notes-file`.
 - `status` exits 0 when the plan is blocked; failing a pull request on it is `check`'s (`okm-dnbo.16`).
 
@@ -49,3 +49,5 @@ What counts:
 - Extends [ADR-0020](0020-one-precondition-path.md)'s one precondition path from `check` and `release` to `status` and `version`.
 
 **Amended 2026-12-07 (`okm-dnbo.16`):** `check` runs the same planning as its `version` look, after `changelogs`, so a pull request cannot merge a plan the version job then refuses: the look fails on any refusal planning makes, is unverified when planning cannot read, and names the changelog entries the merge's provenance lifts. Hand-set versions stay the tag look's. It replaces `check`'s own changelog-entry preview, so `status`, `check` and `version` read one path. `status_blocks_exactly_what_version_refuses` pins the `version` look against `status` and `version`.
+
+**Amended 2026-12-12 (`okm-k8my.8`):** without `--from`, the base branch is the one the default base was found from: the branch `origin/HEAD` names, else the first of `origin/main`, `origin/master`, `main` and `master` that exists. It had been `main` or `master` whatever the default, so `master` counted as the base branch when the base was `origin/main`.
