@@ -233,7 +233,6 @@ fn a_missing_remote_ref_names_the_fetch_that_supplies_it() {
         "{stdout}"
     );
 
-    // A local name that is only a remote's branch refuses, naming the branch.
     let (code, _, stderr) = oakum_exit(&root, &["check", "--from", "release"]);
     assert_eq!(code, Some(1), "{stderr}");
     assert!(

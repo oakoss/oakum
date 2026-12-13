@@ -18,8 +18,8 @@ impl<'a> BaseRef<'a> {
         Self { git, explicit }
     }
 
-    /// A `--from` git does not have, before any look reads it: exit 1 for one
-    /// no fetch can supply, unverified for one a fetch can.
+    /// A `--from` git does not have, before any look reads it, in the outcome
+    /// [`Missing`] gives it.
     pub(super) fn require(&self) -> Result<(), CliError> {
         match self.missing() {
             None => Ok(()),
@@ -662,8 +662,6 @@ mod tests {
         ]
     }
 
-    /// A typed `--from` git lacks, by whether a fetch could supply it: exit 2
-    /// with the fetch that would, else exit 1.
     #[test]
     fn a_missing_from_is_classified_by_what_would_supply_it() {
         for Row {
@@ -737,7 +735,7 @@ mod tests {
         for suffix in ["~oops", "^x", "^{commit", "~1x", "~-1"] {
             assert!(!super::is_revision_suffix(suffix), "{suffix}");
         }
-        // A nested search took 2^n steps on these; this one finishes at once.
+        // A nested search takes 2^n steps on n of these.
         let braces = "^{}".repeat(64);
         assert!(super::is_revision_suffix(&braces));
         assert!(!super::is_revision_suffix(&format!("{braces}x")));
