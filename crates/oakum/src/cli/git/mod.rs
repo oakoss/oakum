@@ -797,6 +797,48 @@ impl Git {
         }))
     }
 
+    /// git's reason `reference` names nothing when it is a reflog entry past
+    /// the log's end (`log for 'HEAD' only has 2 entries`, `log for
+    /// refs/heads/main is empty`); `None` for any
+    /// other answer, which leaves the silent exit 128 a failed read.
+    pub(super) fn reflog_shortfall(&self, reference: &str) -> Result<Option<String>, CliError> {
+        let reply = self.child(&Op::RevisionReason { reference }.shape())?;
+        Ok(reply.diagnostic().and_then(|said| {
+            said.lines().find_map(|line| {
+                line.strip_prefix("fatal: ")
+                    .filter(|reason| reason.starts_with("log for "))
+                    .map(str::to_owned)
+            })
+        }))
+    }
+
+    /// Whether `path` under `revision` is a submodule's entry (mode 160000).
+    pub(super) fn is_gitlink(&self, revision: &str, path: &str) -> Result<bool, CliError> {
+        let entries = self.paths(Op::PathEntry { revision, path })?;
+        Ok(entries
+            .first()
+            .is_some_and(|entry| entry.starts_with("160000 ")))
+    }
+
+    /// The type `object` peels to; `None` when this repository holds no such
+    /// object: a submodule's commit, or one a partial clone has not fetched.
+    pub(super) fn object_type(&self, object: &str) -> Result<Option<String>, CliError> {
+        let shape = Op::ObjectType { object }.shape();
+        let reply = self.answered(&shape, Reads::Text)?;
+        if !reply.succeeded() {
+            if reply
+                .diagnostic()
+                .is_some_and(|said| said.starts_with("fatal: Not a valid object name"))
+            {
+                return Ok(None);
+            }
+            return Err(self.failed(&shape, &reply));
+        }
+        let text =
+            String::from_utf8(reply.stdout).map_err(|_| shape.fail("output is not valid UTF-8"))?;
+        Ok(Some(text.trim().to_owned()))
+    }
+
     /// Trimmed stdout.
     ///
     /// # Errors

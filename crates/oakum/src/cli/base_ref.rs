@@ -47,25 +47,55 @@ impl<'a> BaseRef<'a> {
                     err.detail()
                 ))
             })),
-            Err(err) => Some(Missing::Unverified(format!(
-                "could not read whether git has `{from}`: {}",
-                err.detail()
-            ))),
+            Err(err) => Some(self.unread(from, &err)),
         }
+    }
+
+    /// A failed read stays unverified unless git, asked again, says the
+    /// reflog entry is past the log's end.
+    fn unread(&self, from: &str, err: &CliError) -> Missing {
+        if from.contains("@{") {
+            if let Ok(Some(reason)) = self.git.reflog_shortfall(from) {
+                return Missing::Refused(format!("git has no `{from}`: {reason}"));
+            }
+        }
+        Missing::Unverified(format!(
+            "could not read whether git has `{from}`: {}",
+            err.detail()
+        ))
     }
 
     /// `rev-parse --verify` accepts a path's blob or tree as present; reading
     /// the resolved id, not the text, keeps a `:/search` pattern intact.
     fn not_a_commit(&self, from: &str, object: &str) -> Option<Missing> {
-        match self.git.line(Op::ObjectType { object }) {
-            Ok(kind) if kind == "commit" => None,
-            Ok(kind) => Some(Missing::Refused(format!(
+        match self.git.object_type(object) {
+            Ok(Some(kind)) if kind == "commit" => None,
+            Ok(Some(kind)) => Some(Missing::Refused(format!(
                 "`{from}` names a {kind}, not a commit"
             ))),
+            Ok(None) => Some(self.lacked(from, object)),
             Err(err) => Some(Missing::Unverified(format!(
                 "could not read whether `{from}` names a commit: {}",
                 err.detail()
             ))),
+        }
+    }
+
+    /// An object this repository lacks is a submodule's commit only when its
+    /// tree entry says so; a partial clone lacks objects a fetch supplies.
+    fn lacked(&self, from: &str, object: &str) -> Missing {
+        let entry = path_split(from).filter(|(revision, _)| !revision.is_empty());
+        match entry.map(|(revision, path)| self.git.is_gitlink(revision, path)) {
+            Some(Ok(true)) => Missing::Refused(format!(
+                "`{from}` names submodule commit `{object}`, which only the submodule holds"
+            )),
+            Some(Err(err)) => Missing::Unverified(format!(
+                "could not read whether `{from}` is a submodule: {}",
+                err.detail()
+            )),
+            _ => Missing::Unverified(format!(
+                "could not read whether `{from}` names a commit: this repository lacks `{object}`"
+            )),
         }
     }
 
@@ -263,6 +293,11 @@ fn read(from: &str) -> Text<'_> {
 /// git's own split of `<rev>:<path>` (`object-name.c`): only an `@{` or `^{`
 /// opens a brace, so a `:` inside one is the revision's.
 fn has_path_colon(from: &str) -> bool {
+    path_split(from).is_some()
+}
+
+/// The revision and path either side of git's split, when there is one.
+fn path_split(from: &str) -> Option<(&str, &str)> {
     let bytes = from.as_bytes();
     let mut depth = 0_usize;
     let mut at = 0;
@@ -273,12 +308,12 @@ fn has_path_colon(from: &str) -> bool {
                 at += 1;
             }
             b'}' if depth > 0 => depth -= 1,
-            b':' if depth == 0 => return true,
+            b':' if depth == 0 => return Some((&from[..at], &from[at + 1..])),
             _ => {}
         }
         at += 1;
     }
-    false
+    None
 }
 
 fn kind<'f>(name: &'f str, remotes: &'f [String]) -> Typed<'f> {
@@ -1138,6 +1173,103 @@ mod tests {
             .require()
             .expect_err("unread");
         assert_eq!(err.exit_code(), 2, "{err}");
+    }
+
+    #[test]
+    fn only_a_submodule_s_commit_this_repository_lacks_is_refused() {
+        let lacked = || Reply::failed(128, "fatal: Not a valid object name subsha^{}");
+        let gitlink = Git::answering([
+            ("rev-parse --verify", Reply::said("subsha")),
+            ("cat-file -t", lacked()),
+            (
+                "ls-tree (entry)",
+                Reply::said("160000 commit subsha\tvendor/sub\0"),
+            ),
+        ]);
+        let err = BaseRef::new(&gitlink, Some("HEAD:vendor/sub"))
+            .require()
+            .expect_err("a gitlink");
+        assert_eq!(err.exit_code(), 1, "{err}");
+        assert_eq!(
+            err.to_string(),
+            "no base ref to diff from (`HEAD:vendor/sub` names submodule commit `subsha`, which only the submodule holds)"
+        );
+
+        // A partial clone lacks a blob, or a commit, that a fetch supplies.
+        let blob = Git::answering([
+            ("rev-parse --verify", Reply::said("blobsha")),
+            ("cat-file -t", lacked()),
+            (
+                "ls-tree (entry)",
+                Reply::said("100644 blob blobsha\tsrc/main.rs\0"),
+            ),
+        ]);
+        let err = BaseRef::new(&blob, Some("HEAD:src/main.rs"))
+            .require()
+            .expect_err("a missing blob");
+        assert_eq!(err.exit_code(), 2, "{err}");
+        let commit = Git::answering([
+            ("rev-parse --verify", Reply::said("tipsha")),
+            ("cat-file -t", lacked()),
+        ]);
+        let err = BaseRef::new(&commit, Some("HEAD"))
+            .require()
+            .expect_err("a missing commit");
+        assert_eq!(err.exit_code(), 2, "{err}");
+        assert_eq!(commit.asked(), ["rev-parse --verify", "cat-file -t"]);
+
+        let broken = Git::answering([
+            ("rev-parse --verify", Reply::said("subsha")),
+            (
+                "cat-file -t",
+                Reply::failed(128, "fatal: unable to read subsha"),
+            ),
+        ]);
+        let err = BaseRef::new(&broken, Some("HEAD:vendor/sub"))
+            .require()
+            .expect_err("unread");
+        assert_eq!(err.exit_code(), 2, "{err}");
+    }
+
+    /// `--quiet` turns a reflog entry past the log's end into a silent 128,
+    /// the shape of a failed read; git's loud answer tells them apart.
+    #[test]
+    fn a_reflog_entry_past_the_end_is_refused_by_git_s_own_reason() {
+        for (reason, code, detail) in [
+            (
+                Reply::failed(128, "fatal: log for 'HEAD' only has 2 entries"),
+                1,
+                "git has no `HEAD@{9}`: log for 'HEAD' only has 2 entries",
+            ),
+            (
+                Reply::failed(128, "fatal: log for refs/heads/main is empty"),
+                1,
+                "git has no `HEAD@{9}`: log for refs/heads/main is empty",
+            ),
+            (
+                Reply::failed(128, "fatal: bad object HEAD"),
+                2,
+                "could not read whether git has `HEAD@{9}`",
+            ),
+        ] {
+            let git = Git::answering([
+                ("rev-parse --verify", Reply::exactly(Some(128), b"", b"")),
+                ("rev-parse --verify (reason)", reason),
+            ]);
+            let err = BaseRef::new(&git, Some("HEAD@{9}"))
+                .require()
+                .expect_err(detail);
+            assert_eq!(err.exit_code(), code, "{err}");
+            assert!(err.to_string().contains(detail), "{err}");
+        }
+
+        // Only a reflog selector is asked again.
+        let git = Git::answering([("rev-parse --verify", Reply::exactly(Some(128), b"", b""))]);
+        let err = BaseRef::new(&git, Some("main"))
+            .require()
+            .expect_err("unread");
+        assert_eq!(err.exit_code(), 2, "{err}");
+        assert_eq!(git.asked(), ["rev-parse --verify"]);
     }
 
     /// Whether `HEAD` is on the base: a typed ref by its branch name, local or
