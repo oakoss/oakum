@@ -826,6 +826,11 @@ fn the_default_base_is_resolved_once() {
             "{command}:\n{argv}"
         );
         assert_eq!(
+            count("symbolic-ref --quiet refs/remotes/origin/HEAD"),
+            1,
+            "{command}:\n{argv}"
+        );
+        assert_eq!(
             count(&format!(
                 "rev-parse --verify --quiet --end-of-options {base}"
             )),

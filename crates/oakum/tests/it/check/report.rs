@@ -179,6 +179,36 @@ fn origin_head_names_the_default_base() {
     );
 }
 
+/// An `origin/HEAD` whose target is gone still exits 0, so the target is
+/// checked before it is used.
+#[test]
+fn a_dangling_origin_head_falls_back() {
+    let root = temp_git_repo("scope-dangling-origin-head");
+    write_pinned_config(&root, BINARY_VERSION, "");
+    cargo_package(&root, "demo", "0.1.0");
+    commit(&root, "init");
+    git(&root, &["tag", "v0.1.0"]);
+    let fork = head_sha(&root);
+    git(&root, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    git(
+        &root,
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/gone",
+        ],
+    );
+    git(&root, &["branch", "-m", "somewhere-else"]);
+    fs::write(root.join("notes.txt"), "x\n").expect("write");
+    commit(&root, "chore: notes");
+
+    let (_, stdout, _) = oakum_output(&root, &["check"]);
+    assert!(
+        stdout.contains(&format!("diffing `{fork}...HEAD`")),
+        "{stdout}"
+    );
+}
+
 /// Without `origin/HEAD`, as `actions/checkout` leaves a clone, a repository
 /// whose default branch is `master` is diffed from `origin/master`.
 #[test]
