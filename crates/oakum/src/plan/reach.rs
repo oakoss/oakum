@@ -8,7 +8,7 @@
 use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
 use alloc::vec::Vec;
 
-use super::workspace::{Package, PackageId, Workspace};
+use super::workspace::{Package, PackageId, UnreadManifests, Workspace};
 
 /// Where a set of changed packages lands.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -26,12 +26,15 @@ pub struct Reach {
 /// packages `managed` rejects, stopping at the first one it accepts. A direct
 /// change beats a path; among paths the shortest wins, then the lowest read
 /// nearest first.
-#[must_use]
+///
+/// # Errors
+///
+/// The walk leaves an npm change in a workspace with [`UnreadManifests`].
 pub fn reach<'a>(
     workspace: &Workspace,
     changed: impl IntoIterator<Item = &'a PackageId>,
     managed: impl Fn(&Package) -> bool,
-) -> Reach {
+) -> Result<Reach, UnreadManifests> {
     let mut out = Reach::default();
     for id in changed {
         match workspace.get(id) {
@@ -48,7 +51,7 @@ pub fn reach<'a>(
         let mut queue = VecDeque::from([id.clone()]);
         while let Some(at) = queue.pop_front() {
             let next_depth = depth[&at] + 1;
-            for (next, dependent) in workspace.runtime_dependent_nodes(&at) {
+            for (next, dependent) in workspace.runtime_dependent_nodes(&at)? {
                 if dependent.is_some_and(&managed) {
                     hits.entry(next).or_insert(next_depth);
                 } else if !depth.contains_key(&next) {
@@ -65,7 +68,7 @@ pub fn reach<'a>(
             keep_best(&mut out.managed, hit, path);
         }
     }
-    out
+    Ok(out)
 }
 
 /// The lowest of the shortest paths down from `hit`, nearest first: at each
@@ -115,12 +118,20 @@ mod tests {
 
     use semver::Version;
 
-    use super::reach;
+    use super::Reach;
     use crate::plan::workspace::{
         CargoKind, DeclaredRange, Dependency, DependencyKind, Ecosystem, Package, PackageId,
-        PassThrough, ResolvesDependenciesAt, Workspace,
+        PassThrough, ResolvesDependenciesAt, UnreadManifests, Workspace,
     };
     use crate::plan::Bounds;
+
+    fn reach<'a>(
+        workspace: &Workspace,
+        changed: impl IntoIterator<Item = &'a PackageId>,
+        managed: impl Fn(&Package) -> bool,
+    ) -> Reach {
+        super::reach(workspace, changed, managed).expect("every manifest read")
+    }
 
     fn id(name: &str) -> PackageId {
         PackageId::new(Ecosystem::Cargo, name)
@@ -214,6 +225,32 @@ mod tests {
         assert!(reach(&ws, [&npm("lib")], managed_set(&[]))
             .stranded
             .contains(&npm("lib")));
+    }
+
+    /// A project whose manifest oakum cannot read may take any npm node, so
+    /// only a walk that asks for no npm dependents can finish.
+    #[test]
+    fn a_walk_up_from_npm_cannot_finish_past_an_unread_manifest() {
+        let unread = || vec![alloc::string::String::from("glue/package.yaml")];
+        let ws = npm_workspace(&["cli", "lib"]).with_unread_manifests(unread());
+        assert_eq!(
+            super::reach(&ws, [&npm("lib")], managed_set(&["cli"])),
+            Err(UnreadManifests { paths: unread() })
+        );
+        assert_eq!(
+            super::reach(&ws, [&npm("cli")], managed_set(&["cli"]))
+                .map(|got| got.managed.into_keys().collect::<Vec<_>>()),
+            Ok(vec![npm("cli")])
+        );
+        let cargo = workspace(vec![
+            package(
+                "app",
+                vec![on("store", DependencyKind::cargo(CargoKind::Normal))],
+            ),
+            package("store", vec![]),
+        ])
+        .with_unread_manifests(unread());
+        assert!(super::reach(&cargo, [&id("store")], managed_set(&["app"])).is_ok());
     }
 
     #[test]

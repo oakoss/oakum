@@ -49,6 +49,8 @@ pub struct PnpmRoot {
     /// Every project pnpm reports, the root and unversioned ones included.
     pub(super) projects: Vec<String>,
     pub(super) pass_through: Vec<super::PassThrough>,
+    /// Project manifests oakum does not parse, repository-relative.
+    pub(super) unread: Vec<String>,
 }
 
 /// The adapter axis (ADR-0012): what writes a package's manifest and

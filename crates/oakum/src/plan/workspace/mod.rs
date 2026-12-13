@@ -27,7 +27,7 @@ pub use manager::{
     CargoRoot, LockFile, PackageManager, PnpmRoot, Reading, VersionPaths, WorkspaceFile,
     WorkspaceFileKind,
 };
-pub use pass_through::PassThrough;
+pub use pass_through::{PassThrough, UnreadManifests};
 pub use range::{DeclaredRange, RangeProtocol, Tracking};
 
 /// The registry namespace within which a package name is unique.

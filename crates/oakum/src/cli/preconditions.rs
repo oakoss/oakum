@@ -1664,7 +1664,7 @@ fn coverage_refusals(
         Err(err) => (
             Vec::new(),
             Some(format!(
-                "the working tree could not be read, so this run looked only at commits: {}",
+                "the working tree could not be checked, so this run looked only at commits: {}",
                 err.detail()
             )),
         ),

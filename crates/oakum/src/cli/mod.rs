@@ -437,6 +437,22 @@ impl From<std::io::Error> for CliError {
     }
 }
 
+impl From<oakum::plan::UnreadManifests> for CliError {
+    fn from(unread: oakum::plan::UnreadManifests) -> Self {
+        let named: Vec<String> = unread
+            .paths
+            .iter()
+            .map(|path| format!("`{path}`"))
+            .collect();
+        Self::unverified(format!(
+            "unverified: oakum does not read {}, so it cannot follow a change past {}; a `package.json` in {} lets it",
+            named.join(", "),
+            if named.len() == 1 { "that project" } else { "those projects" },
+            if named.len() == 1 { "its place" } else { "their place" },
+        ))
+    }
+}
+
 impl From<github::Error> for CliError {
     fn from(err: github::Error) -> Self {
         match err {

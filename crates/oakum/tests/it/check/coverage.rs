@@ -1142,7 +1142,7 @@ fn an_unfollowable_root_lock_link_the_diff_does_not_name_refuses_nothing() {
         let (code, stdout, stderr) = oakum_exit(&root, &["check", "--strict", "--from", "HEAD~1"]);
         assert_eq!(code, Some(0), "absolute={absolute}: {stdout}{stderr}");
         assert!(
-            !stderr.contains("the working tree could not be read"),
+            !stderr.contains("the working tree could not be checked"),
             "absolute={absolute}: {stderr}"
         );
     }
@@ -2997,9 +2997,10 @@ fn a_lock_entry_reaches_through_a_link_or_an_alias_to_a_project_with_no_version(
     }
 }
 
-#[test]
-fn a_lock_change_reaches_the_bin_past_a_project_with_no_version() {
-    let root = temp_git_repo("lock-past-unversioned");
+/// `cli` (a bin) > `glue` (unversioned, `glue_manifest` as file and text) >
+/// `mid` (tagged) > `lib` (unversioned) > `is-odd`, which HEAD moves in the lock.
+fn lock_past_unversioned(label: &str, glue_manifest: (&str, &str)) -> Fixture {
+    let root = temp_git_repo(label);
     write_pinned_config(&root, BINARY_VERSION, "dependency-updates = \"release\"\n");
     fs::write(
         root.join("package.json"),
@@ -3014,25 +3015,32 @@ fn a_lock_change_reaches_the_bin_past_a_project_with_no_version() {
     for (name, manifest) in [
         (
             "cli",
-            r#"{"name":"cli","version":"1.0.0","bin":{"cli":"index.js"},"dependencies":{"glue":"workspace:*"}}"#,
+            (
+                "package.json",
+                r#"{"name":"cli","version":"1.0.0","bin":{"cli":"index.js"},"dependencies":{"glue":"workspace:*"}}"#,
+            ),
         ),
-        (
-            "glue",
-            r#"{"name":"glue","private":true,"dependencies":{"mid":"workspace:*"}}"#,
-        ),
+        ("glue", glue_manifest),
         (
             "mid",
-            r#"{"name":"mid","version":"1.0.0","dependencies":{"lib":"workspace:*"}}"#,
+            (
+                "package.json",
+                r#"{"name":"mid","version":"1.0.0","dependencies":{"lib":"workspace:*"}}"#,
+            ),
         ),
         (
             "lib",
-            r#"{"name":"lib","private":true,"dependencies":{"is-odd":"^3.0.0"}}"#,
+            (
+                "package.json",
+                r#"{"name":"lib","private":true,"dependencies":{"is-odd":"^3.0.0"}}"#,
+            ),
         ),
     ] {
+        let (file, text) = manifest;
         fs::create_dir_all(root.join("packages").join(name)).expect("project");
         fs::write(
-            root.join("packages").join(name).join("package.json"),
-            format!("{manifest}\n"),
+            root.join("packages").join(name).join(file),
+            format!("{text}\n"),
         )
         .expect("manifest");
     }
@@ -3051,7 +3059,18 @@ fn a_lock_change_reaches_the_bin_past_a_project_with_no_version() {
     git(&root, &["tag", "mid/v1.0.0"]);
     fs::write(root.join("pnpm-lock.yaml"), lock.replace("3.0.1", "3.0.2")).expect("lock");
     commit(&root, "fix(deps): refresh the lock");
+    root
+}
 
+#[test]
+fn a_lock_change_reaches_the_bin_past_a_project_with_no_version() {
+    let root = lock_past_unversioned(
+        "lock-past-unversioned",
+        (
+            "package.json",
+            r#"{"name":"glue","private":true,"dependencies":{"mid":"workspace:*"}}"#,
+        ),
+    );
     covered_by_update(
         &root,
         "HEAD~1",
@@ -3063,6 +3082,69 @@ fn a_lock_change_reaches_the_bin_past_a_project_with_no_version() {
         stdout.contains("cli (npm) 1.0.0 -> 1.0.1"),
         "{stdout}{stderr}"
     );
+}
+
+/// pnpm lists a `package.json5` or `package.yaml` project with no name or
+/// version, so its edges are unknown: a walk that must cross it cannot finish,
+/// and one that starts at a managed package never asks.
+#[test]
+fn a_walk_past_a_manifest_oakum_does_not_read_is_unverified() {
+    for (file, text) in [
+        (
+            "package.yaml",
+            "name: glue\nprivate: true\ndependencies:\n  mid: workspace:*",
+        ),
+        (
+            "package.json5",
+            "{name: 'glue', private: true, dependencies: {mid: 'workspace:*'}}",
+        ),
+    ] {
+        let root = lock_past_unversioned(&format!("lock-past-{file}"), (file, text));
+        let named = format!("oakum does not read `packages/glue/{file}`");
+        for args in [
+            &["check", "--strict", "--from", "HEAD~1"][..],
+            &["status"],
+            &["version"],
+        ] {
+            let (code, stdout, stderr) = oakum_exit(&root, args);
+            assert_eq!(code, Some(2), "{args:?}\n{stdout}{stderr}");
+            assert!(
+                stderr.contains(&named) || stdout.contains(&named),
+                "{args:?}\n{stdout}{stderr}"
+            );
+        }
+        let moved = fs::read_to_string(root.join("pnpm-lock.yaml")).expect("lock");
+        git(&root, &["reset", "--hard", "HEAD~1"]);
+        // The scope names a managed package; the lock change still walks.
+        fs::write(root.join("pnpm-lock.yaml"), &moved).expect("lock");
+        commit(&root, "fix(cli): refresh the lock");
+        let (code, stdout, stderr) =
+            oakum_exit(&root, &["generate", "--from", "HEAD~1", "--dry-run"]);
+        assert_eq!(code, Some(2), "{file} generate\n{stdout}{stderr}");
+        assert!(stderr.contains(&named), "{file} generate\n{stderr}");
+        git(&root, &["reset", "--hard", "HEAD~1"]);
+
+        fs::write(root.join("packages/cli/index.js"), "x\n").expect("source");
+        support::repo_files::write_changeset(&root, "cli", "patch");
+        commit(&root, "fix(cli): a change of its own");
+        let lock = fs::read_to_string(root.join("pnpm-lock.yaml")).expect("lock");
+        fs::write(root.join("pnpm-lock.yaml"), &moved).expect("lock");
+        let (code, stdout, stderr) = oakum_exit(&root, &["check", "--strict", "--from", "HEAD~1"]);
+        assert_eq!(code, Some(0), "{file} uncommitted\n{stdout}{stderr}");
+        assert!(
+            stderr.contains("the working tree could not be checked") && stderr.contains(&named),
+            "{file} uncommitted\n{stderr}"
+        );
+        fs::write(root.join("pnpm-lock.yaml"), lock).expect("lock");
+        for args in [
+            &["check", "--strict", "--from", "HEAD~1"][..],
+            &["status"],
+            &["version"],
+        ] {
+            let (code, stdout, stderr) = oakum_exit(&root, args);
+            assert_eq!(code, Some(0), "{file} {args:?}\n{stdout}{stderr}");
+        }
+    }
 }
 
 /// Nothing releases an unversioned project's declarations, so a dependency it

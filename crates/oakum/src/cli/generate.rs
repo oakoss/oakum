@@ -277,7 +277,7 @@ pub(super) fn commit_intents(
         }
         let (packages, level, summary, unresolved_scope) = attributed(intent, &by_paths);
         let names_nothing = packages.is_empty() && !by_paths.touched;
-        let reached = oakum::plan::reach(workspace, &packages, &keep);
+        let reached = oakum::plan::reach(workspace, &packages, &keep).map_err(CliError::from)?;
         let kept: BTreeSet<PackageId> = reached
             .managed
             .into_keys()
@@ -296,7 +296,9 @@ pub(super) fn commit_intents(
             unread_paths.push((commit.hash.clone(), err.detail()));
         }
         if level.is_release() {
-            let by_intent = oakum::plan::reach(workspace, &by_paths.intent, &keep).managed;
+            let by_intent = oakum::plan::reach(workspace, &by_paths.intent, &keep)
+                .map_err(CliError::from)?
+                .managed;
             let touched = match unread {
                 Some(err) => Err(err),
                 None => Ok(by_intent.into_keys().collect()),
@@ -378,7 +380,7 @@ fn read_paths(
         dependency_updates::commit_reach(git, workspace, &commit.hash, &files, keep)
     });
     match (reach, intent) {
-        (Ok(reach), _) => Ok((reach, None)),
+        (Ok(reach), _) => Ok((reach?, None)),
         (Err(err), MessageIntent::Scoped { package, .. }) => Ok((
             CommitReach {
                 intent: BTreeSet::from([package.clone()]),

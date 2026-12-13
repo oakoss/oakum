@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use oakum::manifest::{RootChanges, RootFile, RootReason};
-use oakum::plan::{Ecosystem, Package, PackageId, PackageManager, Workspace};
+use oakum::plan::{Ecosystem, Package, PackageId, PackageManager, UnreadManifests, Workspace};
 use oakum::state::Through;
 
 use super::dependency_updates::Ask;
@@ -94,7 +94,7 @@ impl RootReach {
         workspace: &Workspace,
         managed: impl Fn(&Package) -> bool,
         ask: impl Fn(&PackageId, &Reason<'_>) -> Ask,
-    ) -> BTreeMap<PackageId, Ask> {
+    ) -> Result<BTreeMap<PackageId, Ask>, UnreadManifests> {
         let mut out: BTreeMap<PackageId, Ask> = BTreeMap::new();
         let mut add = |id: PackageId, asked: Ask| {
             let at = out.entry(id).or_insert(Ask::Nothing);
@@ -113,7 +113,7 @@ impl RootReach {
             );
             if reasons.iter().any(|reason| reason.file == RootFile::Lock) {
                 let asked = strongest(id, &mut std::iter::once(Reason::Locked));
-                for build in builds_above(workspace, id, &managed) {
+                for build in builds_above(workspace, id, &managed)? {
                     add(build, asked);
                 }
             }
@@ -129,7 +129,7 @@ impl RootReach {
         }
         for (origin, reasons) in &self.locked {
             let asked = strongest(origin, &mut reasons.iter().map(|_| Reason::Locked));
-            for id in built_into(workspace, origin, &managed) {
+            for id in built_into(workspace, origin, &managed)? {
                 add(id, asked);
             }
         }
@@ -138,7 +138,7 @@ impl RootReach {
                 add(package.id().clone(), Ask::Intent);
             }
         }
-        out
+        Ok(out)
     }
 
     /// Each lockfile row or entry a change reached a package through:
@@ -186,10 +186,10 @@ impl RootReach {
         &self,
         workspace: &Workspace,
         managed: impl Fn(&Package) -> bool,
-    ) -> BTreeMap<PackageId, Vec<Through>> {
+    ) -> Result<BTreeMap<PackageId, Vec<Through>>, UnreadManifests> {
         let mut out: BTreeMap<PackageId, BTreeSet<Through>> = BTreeMap::new();
         for (origin, reasons) in &self.pnpm {
-            for hit in oakum::plan::reach(workspace, [origin], &managed)
+            for hit in oakum::plan::reach(workspace, [origin], &managed)?
                 .managed
                 .into_keys()
             {
@@ -197,24 +197,24 @@ impl RootReach {
             }
         }
         for (origin, entries) in &self.locked {
-            for hit in built_into(workspace, origin, &managed) {
+            for hit in built_into(workspace, origin, &managed)? {
                 out.entry(hit)
                     .or_default()
                     .extend(entries.iter().map(LockedEntry::through));
             }
         }
         let Some(paths) = &self.paths else {
-            return out
+            return Ok(out
                 .into_iter()
                 .map(|(id, through)| (id, through.into_iter().collect()))
-                .collect();
+                .collect());
         };
         let through = |reason: &RootReason| Through {
             file: paths.path(reason.file).to_owned(),
             name: reason.name.clone(),
         };
         for (origin, reasons) in &self.changes.members {
-            for hit in oakum::plan::reach(workspace, [origin], &managed)
+            for hit in oakum::plan::reach(workspace, [origin], &managed)?
                 .managed
                 .into_keys()
             {
@@ -229,7 +229,7 @@ impl RootReach {
                     .map(through)
             };
             if locked().next().is_some() {
-                for hit in builds_above(workspace, origin, &managed) {
+                for hit in builds_above(workspace, origin, &managed)? {
                     out.entry(hit).or_default().extend(locked());
                 }
             }
@@ -241,9 +241,10 @@ impl RootReach {
                     .extend(self.changes.everywhere.iter().map(through));
             }
         }
-        out.into_iter()
+        Ok(out
+            .into_iter()
             .map(|(id, through)| (id, through.into_iter().collect()))
-            .collect()
+            .collect())
     }
 }
 
@@ -264,7 +265,7 @@ fn built_into(
     workspace: &Workspace,
     origin: &PackageId,
     managed: impl Fn(&Package) -> bool,
-) -> BTreeSet<PackageId> {
+) -> Result<BTreeSet<PackageId>, UnreadManifests> {
     let mut seen = BTreeSet::from([origin.clone()]);
     let mut queue = std::collections::VecDeque::from([origin.clone()]);
     let mut out = BTreeSet::new();
@@ -274,13 +275,13 @@ fn built_into(
                 out.insert(at.clone());
             }
         }
-        for (dependent, _) in workspace.runtime_dependent_nodes(&at) {
+        for (dependent, _) in workspace.runtime_dependent_nodes(&at)? {
             if seen.insert(dependent.clone()) {
                 queue.push_back(dependent);
             }
         }
     }
-    out
+    Ok(out)
 }
 
 /// The builds [`built_into`] finds above a member a `Cargo.lock` row reached
@@ -289,12 +290,12 @@ fn builds_above(
     workspace: &Workspace,
     member: &PackageId,
     managed: impl Fn(&Package) -> bool,
-) -> BTreeSet<PackageId> {
-    let reached = oakum::plan::reach(workspace, [member], &managed).managed;
-    built_into(workspace, member, &managed)
+) -> Result<BTreeSet<PackageId>, UnreadManifests> {
+    let reached = oakum::plan::reach(workspace, [member], &managed)?.managed;
+    Ok(built_into(workspace, member, &managed)?
         .into_iter()
         .filter(|id| !reached.contains_key(id))
-        .collect()
+        .collect())
 }
 
 /// The managed packages a lock hit on `origin` reaches, each with the
@@ -305,11 +306,11 @@ pub(super) fn lock_targets(
     workspace: &Workspace,
     origin: &PackageId,
     managed: impl Fn(&Package) -> bool,
-) -> BTreeMap<PackageId, Option<PackageId>> {
+) -> Result<BTreeMap<PackageId, Option<PackageId>>, UnreadManifests> {
     let mut out: BTreeMap<PackageId, Option<PackageId>> = BTreeMap::new();
     match origin.ecosystem {
         Ecosystem::Cargo => {
-            let reached: Vec<PackageId> = oakum::plan::reach(workspace, [origin], &managed)
+            let reached: Vec<PackageId> = oakum::plan::reach(workspace, [origin], &managed)?
                 .managed
                 .into_keys()
                 .collect();
@@ -317,20 +318,20 @@ pub(super) fn lock_targets(
                 out.insert(library.clone(), None);
             }
             for library in &reached {
-                for build in built_into(workspace, library, &managed) {
+                for build in built_into(workspace, library, &managed)? {
                     out.entry(build).or_insert_with(|| Some(library.clone()));
                 }
             }
         }
         Ecosystem::Npm => {
             let origin_managed = workspace.get(origin).is_some_and(&managed);
-            for build in built_into(workspace, origin, &managed) {
+            for build in built_into(workspace, origin, &managed)? {
                 let via = (build != *origin && origin_managed).then(|| origin.clone());
                 out.insert(build, via);
             }
         }
     }
-    out
+    Ok(out)
 }
 
 /// Whether `changed` lists a root file a comparison reads, or a root file is a

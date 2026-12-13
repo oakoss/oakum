@@ -155,12 +155,14 @@ pub(super) fn render_summary(state: &ReleaseState, next: Option<&NextStep>) -> S
     // what a reviewer reads, and stderr does not travel into a step
     // summary or a pull-request body.
     if state.coverage() == CoverageLook::Failed {
-        out.push_str(
-            "\nCoverage was not checked: git could not diff this tree, so an empty uncovered list is not a clean result.\n",
-        );
+        out.push_str(COVERAGE_NOT_CHECKED);
     }
     out
 }
+
+/// A git diff it could not take is one cause; a manifest oakum does not read
+/// is another, so this names none.
+const COVERAGE_NOT_CHECKED: &str = "\nCoverage was not checked, so an empty uncovered list is not a clean result; the run's `unverified:` line says why.\n";
 
 const AWAITING_TAG: &str = "no commits are planned for it until `oakum release` tags the release";
 
@@ -443,9 +445,7 @@ pub(super) fn render_comment(state: &ReleaseState, next: Option<&NextStep>) -> O
         );
     }
     if state.coverage() == CoverageLook::Failed {
-        out.push_str(
-            "\nCoverage was not checked: git could not diff this tree, so an empty uncovered list is not a clean result.\n",
-        );
+        out.push_str(COVERAGE_NOT_CHECKED);
     }
     (out.trim_end() != PR_PLAN_MARKER).then_some(out)
 }
@@ -473,7 +473,7 @@ mod renders {
     };
     use semver::Version;
 
-    use super::{NextStep, PR_PLAN_MARKER};
+    use super::{NextStep, COVERAGE_NOT_CHECKED, PR_PLAN_MARKER};
 
     fn render_summary(state: &ReleaseState) -> String {
         super::render_summary(state, None)
@@ -911,10 +911,10 @@ mod renders {
     fn a_failed_coverage_look_is_named_in_both_renders() {
         let failed = empty_state(RenderTarget::Comment, CoverageOutcome::Failed);
         let body = render_comment(&failed).expect("a failed look is worth saying");
-        assert!(body.contains("Coverage was not checked"), "{body}");
+        assert!(body.contains(COVERAGE_NOT_CHECKED), "{body}");
         assert!(
             render_summary(&empty_state(RenderTarget::Summary, CoverageOutcome::Failed))
-                .contains("Coverage was not checked")
+                .contains(COVERAGE_NOT_CHECKED)
         );
     }
 
