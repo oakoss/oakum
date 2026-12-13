@@ -993,8 +993,19 @@ fn a_from_naming_no_ref_is_refused_in_every_config() {
         write_config(&root, config);
         let summary = root.join("summary.md");
         // A full sha git lacks reads as present to `rev-parse --verify`
-        // unless it is looked up.
-        for missing in ["no-such-ref", ABSENT_SHA] {
+        // unless it is looked up; a fetch could supply it, so it is unverified.
+        for (missing, code, line) in [
+            (
+                "no-such-ref",
+                1,
+                "error: no base ref to diff from (git has no `no-such-ref`)".to_owned(),
+            ),
+            (
+                ABSENT_SHA,
+                2,
+                format!("unverified: no base ref to diff from (git has no commit `{ABSENT_SHA}`)"),
+            ),
+        ] {
             let output = bin(&root)
                 .args(["ci", "pr-status", "--from", missing])
                 .env_remove("GITHUB_TOKEN")
@@ -1005,17 +1016,12 @@ fn a_from_naming_no_ref_is_refused_in_every_config() {
                 .output()
                 .expect("oakum ci pr-status");
             let stderr = String::from_utf8_lossy(&output.stderr);
-            assert_eq!(output.status.code(), Some(1), "{label} {missing}: {stderr}");
-            assert!(
-                stderr.contains(&format!(
-                    "no base ref to diff from (git has no `{missing}`)"
-                )),
+            assert_eq!(
+                output.status.code(),
+                Some(code),
                 "{label} {missing}: {stderr}"
             );
-            assert!(
-                !stderr.contains("unverified"),
-                "{label} {missing}: {stderr}"
-            );
+            assert!(stderr.contains(&line), "{label} {missing}: {stderr}");
             assert!(
                 output.stdout.is_empty(),
                 "{label} {missing}: no plan on a refusal"
@@ -1030,6 +1036,72 @@ fn a_from_naming_no_ref_is_refused_in_every_config() {
 
 /// A full object id no object in this repository has.
 const ABSENT_SHA: &str = "0123456789abcdef0123456789abcdef01234567";
+
+/// No default base is a look a fetch could let run: unverified, and the
+/// comment marked stale with the reason. `status` alone reports it and exits 0.
+#[test]
+fn no_default_base_emits_the_failure_marker_unverified() {
+    let root = planned_repo("emit-no-default-base");
+    write_config(&root, "pr-status = \"comment\"\n");
+    git(&root, &["branch", "-m", "trunk"]);
+    let out = root.join("comment-out");
+    let output = bin(&root)
+        .args([
+            "ci",
+            "pr-status",
+            "--emit-comment",
+            out.to_str().expect("utf-8 path"),
+        ])
+        .env_remove("GITHUB_TOKEN")
+        .env_remove("GH_TOKEN")
+        .env("GITHUB_REPOSITORY", "oakoss/oakum")
+        .env("GITHUB_EVENT_PATH", event_path(&root, 4))
+        .output()
+        .expect("oakum ci pr-status");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    let failed = fs::read_to_string(out.join("oakum-pr-comment.failed"))
+        .unwrap_or_else(|err| panic!("no failure marker ({err}): {stderr}"));
+    assert!(
+        failed.contains("could not find a default base ref"),
+        "{failed}"
+    );
+}
+
+/// A missing `--from` marks the comment stale in either outcome, with the
+/// reason the run stopped.
+#[test]
+fn a_missing_from_emits_the_failure_marker_in_either_outcome() {
+    let root = planned_repo("emit-missing-from");
+    write_config(&root, "pr-status = \"comment\"\n");
+    for (missing, code) in [("no-such-ref", 1), (ABSENT_SHA, 2)] {
+        let out = root.join(format!("comment-out-{code}"));
+        let output = bin(&root)
+            .args([
+                "ci",
+                "pr-status",
+                "--from",
+                missing,
+                "--emit-comment",
+                out.to_str().expect("utf-8 path"),
+            ])
+            .env_remove("GITHUB_TOKEN")
+            .env_remove("GH_TOKEN")
+            .env("GITHUB_REPOSITORY", "oakoss/oakum")
+            .env("GITHUB_EVENT_PATH", event_path(&root, 4))
+            .output()
+            .expect("oakum ci pr-status");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(code), "{missing}: {stderr}");
+        let failed = fs::read_to_string(out.join("oakum-pr-comment.failed"))
+            .unwrap_or_else(|err| panic!("{missing}: no failure marker ({err}): {stderr}"));
+        assert!(
+            failed.contains("no base ref to diff from"),
+            "{missing}: {failed}"
+        );
+        assert!(!out.join("oakum-pr-comment.md").exists(), "{missing}");
+    }
+}
 
 /// The lookup that catches an absent full sha is only for a full sha: on
 /// `:/<message>` it would join the search pattern and refuse a ref git has.
@@ -1080,7 +1152,9 @@ fn a_from_that_is_an_option_or_a_range_is_no_ref() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert_eq!(output.status.code(), Some(1), "{from}: {stderr}");
         assert!(
-            stderr.contains(&format!("no base ref to diff from (git has no `{from}`)")),
+            stderr.contains(&format!(
+                "no base ref to diff from (`{from}` is a range or an option, not one ref)"
+            )),
             "{from}: {stderr}"
         );
         assert!(!stderr.contains("rev-parse"), "{from}: {stderr}");

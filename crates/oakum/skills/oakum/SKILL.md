@@ -42,6 +42,8 @@ Commit the bump file on the same branch as the change: a pull request sees only 
 
 Run `oakum check --strict`, as the workflow CI runs it does. It fails on anything `oakum version` would refuse and on any changed package no bump file covers; plain `oakum check` reports uncovered packages but still exits 0. `oakum check --strict --explain` also shows each bump and whether each dependent cascades and why.
 
+When the ref in `oakum check --from <ref>`, or any command's, is one git lacks, the command exits 1 for a range, an option or an unknown name (fix the ref), and 2 for a remote's branch or a commit not fetched yet, or any ref a shallow clone lacks (run the fetch the message names). No default base also exits 2: name one with `oakum check --from <ref>`.
+
 An exit of 0 means each changed package is covered, not that its level still fits: a breaking commit added after a `patch` bump file still passes. After adding commits, check the level against them again. The warning about a bump file not in `HEAD` also exits 0.
 
 For a machine-readable view, read `oakum status --json`. Its exit code stays 0 even when the plan cannot be versioned, so read the document:

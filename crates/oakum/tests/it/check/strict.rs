@@ -458,7 +458,10 @@ fn with_no_base_ref_neither_gated_look_is_announced_as_reporting() {
     cargo_package(&root, "demo", "0.1.0");
     commit(&root, "init");
 
-    let (_, stdout, stderr) = oakum_exit(&root, &["check", "--from", "no-such-ref"]);
+    // A commit git lacks is a base a fetch could supply, so the looks report
+    // rather than the run refusing.
+    let absent = "0123456789abcdef0123456789abcdef01234567";
+    let (_, stdout, stderr) = oakum_exit(&root, &["check", "--from", absent]);
     let said = format!("{stdout}{stderr}");
     assert!(
         said.contains("coverage and notes cannot run without a base ref"),
@@ -473,10 +476,8 @@ fn with_no_base_ref_neither_gated_look_is_announced_as_reporting() {
     // does not: an empty list here could not distinguish this run from one
     // where `--strict` was never passed, and each look's own row already
     // carries `unverified`.
-    let (_, document, stderr) = oakum_exit(
-        &root,
-        &["check", "--strict", "--from", "no-such-ref", "--json"],
-    );
+    let (_, document, stderr) =
+        oakum_exit(&root, &["check", "--strict", "--from", absent, "--json"]);
     let parsed = crate::support::output_schema::check_report_beside(&document, &stderr);
     assert_eq!(
         parsed["scope"]["gating"],

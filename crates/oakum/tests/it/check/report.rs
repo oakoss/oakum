@@ -179,6 +179,85 @@ fn origin_head_names_the_default_base() {
     );
 }
 
+/// A remote's branch git has not fetched is a look that could not run, and
+/// the fetch the message names is one that supplies it.
+#[test]
+fn a_missing_remote_ref_names_the_fetch_that_supplies_it() {
+    let root = temp_git_repo("scope-unfetched-remote-ref");
+    write_pinned_config(&root, BINARY_VERSION, "");
+    cargo_package(&root, "demo", "0.1.0");
+    commit(&root, "init");
+    git(&root, &["tag", "v0.1.0"]);
+    support::fixture::add_bare_origin(&root);
+    git(&root, &["push", "-q", "origin", "HEAD:refs/heads/release"]);
+    git(&root, &["update-ref", "-d", "refs/remotes/origin/release"]);
+
+    let refspec = "+refs/heads/release:refs/remotes/origin/release";
+    let fetch = format!("git fetch origin '{refspec}'");
+    for command in ["check", "status"] {
+        let (code, _, stderr) = oakum_exit(&root, &[command, "--from", "origin/release"]);
+        assert_eq!(code, Some(2), "{command}: {stderr}");
+        assert!(
+            stderr.contains(&format!("`{fetch}` fetches it")),
+            "{command}: {stderr}"
+        );
+    }
+
+    git(&root, &["fetch", "origin", refspec]);
+    let (code, stdout, stderr) = oakum_exit(&root, &["check", "--from", "origin/release"]);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(
+        stdout.contains("diffing `origin/release...HEAD`"),
+        "{stdout}"
+    );
+
+    // A local name that is only a remote's branch refuses, naming the branch.
+    let (code, _, stderr) = oakum_exit(&root, &["check", "--from", "release"]);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(
+        stderr.contains("git has no `release`; did you mean `origin/release`?"),
+        "{stderr}"
+    );
+}
+
+/// A depth-1 clone without tags lacks the tag a `--from` names; a full fetch
+/// supplies it, so it is a look that could not run. Unix: the clone URL is a
+/// `file://` path.
+#[cfg(unix)]
+#[test]
+fn a_shallow_clone_missing_the_from_names_the_full_fetch() {
+    let root = temp_git_repo("scope-shallow-from");
+    write_pinned_config(&root, BINARY_VERSION, "");
+    cargo_package(&root, "demo", "0.1.0");
+    commit(&root, "init");
+    git(&root, &["tag", "v0.1.0"]);
+    fs::write(root.join("notes.txt"), "x\n").expect("write");
+    commit(&root, "chore: notes");
+    let clone = sibling(&root, "shallow-clone");
+    let url = format!("file://{}", root.display());
+    git(
+        &root,
+        &[
+            "clone",
+            "-q",
+            "--depth",
+            "1",
+            "--no-tags",
+            &url,
+            clone.to_str().expect("utf-8"),
+        ],
+    );
+
+    let (code, _, stderr) = oakum_exit(&clone, &["status", "--from", "v0.1.0"]);
+    assert_eq!(code, Some(2), "{stderr}");
+    assert!(
+        stderr.contains(
+            "git has no `v0.1.0` in this shallow clone; `git fetch --unshallow --tags` fetches the history and tags it lacks"
+        ),
+        "{stderr}"
+    );
+}
+
 /// An `origin/HEAD` whose target is gone still exits 0, so the target is
 /// checked before it is used.
 #[test]
@@ -269,38 +348,36 @@ fn an_unresolvable_explicit_from_is_not_announced_as_a_base() {
     commit(&root, "init");
     git(&root, &["tag", "v0.1.0"]);
 
-    let (ok, stdout, _) = oakum_output(&root, &["check", "--from", "no-such-ref-xyz"]);
-    assert!(!ok, "an unresolvable base must not pass: {stdout}");
-    assert!(stdout.contains("no base ref to diff from"), "{stdout}");
-    assert!(stdout.contains("no-such-ref-xyz"), "{stdout}");
-    assert!(
-        !stdout.contains("diffing `no-such-ref-xyz"),
-        "an unconfirmed ref must not be announced as the base: {stdout}"
-    );
-    // A base git does not have is a look that could not happen, not a check
-    // that failed — ADR-0034's whole point, and a shallow CI checkout is the
-    // realistic way to hit it.
-    let (code, _, stderr) = oakum_exit(&root, &["check", "--from", "no-such-ref-xyz"]);
-    assert_eq!(code, Some(2), "{stderr}");
-    assert!(stderr.contains("unverified: git has no"), "{stderr}");
-
-    // An option or a range names no single commit, and is said so rather
-    // than quoted in git's own output.
-    for from in ["--all", "HEAD..HEAD"] {
+    // A name no fetch can supply refuses before any look, in check's words
+    // rather than git's; an option or a range names no single commit.
+    for (from, detail) in [
+        (
+            "no-such-ref-xyz",
+            String::from("git has no `no-such-ref-xyz`"),
+        ),
+        (
+            "--all",
+            String::from("`--all` is a range or an option, not one ref"),
+        ),
+        (
+            "HEAD..HEAD",
+            String::from("`HEAD..HEAD` is a range or an option, not one ref"),
+        ),
+    ] {
         let (code, stdout, stderr) = oakum_exit(&root, &["check", &format!("--from={from}")]);
-        assert_eq!(code, Some(2), "{from}: {stderr}");
+        assert_eq!(code, Some(1), "{from}: {stderr}");
         assert!(
-            stdout.contains("no base ref to diff from"),
-            "{from}: {stdout}"
-        );
-        assert!(
-            stderr.contains(&format!("git has no `{from}`")),
+            stderr.contains(&format!("error: no base ref to diff from ({detail})")),
             "{from}: {stderr}"
         );
+        assert!(!stdout.contains("diffing"), "{from}: {stdout}");
         assert!(!stderr.contains("rev-parse"), "{from}: {stderr}");
     }
 
-    // `rev-parse --verify` echoes a full sha it does not have.
+    // A commit a fetch could supply is a look that could not happen, not a
+    // check that failed (ADR-0034): a CI checkout that never fetched the pull
+    // request's base is the realistic way to hit it. `rev-parse --verify`
+    // echoes a full sha it does not have.
     let absent = "0123456789abcdef0123456789abcdef01234567";
     let (code, stdout, stderr) = oakum_exit(&root, &["check", "--from", absent]);
     assert_eq!(code, Some(2), "{stderr}");
@@ -628,7 +705,11 @@ fn a_sibling_refusal_does_not_discard_a_look_that_answered() {
     git(&root, &["tag", "v0.1.0"]);
 
     for refusing in [
-        vec!["check", "--from", "no-such-ref-xyz"],
+        vec![
+            "check",
+            "--from",
+            "0123456789abcdef0123456789abcdef01234567",
+        ],
         vec!["check", "--remote"],
     ] {
         let (code, _, stderr) = oakum_exit(&root, &refusing);

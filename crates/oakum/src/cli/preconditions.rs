@@ -154,6 +154,7 @@ pub(super) fn run(args: &CheckArgs) -> Result<(), CliError> {
     let config = load_config(&repo)?;
     require_config(&config)?;
     let invocation = Invocation::open(&repo, &config, &git, args.from.as_deref())?;
+    invocation.base().refuse_unfetchable()?;
     // Before any look, so the runs that refuse describe themselves too.
     let plan = LookPlan::check(
         Gate::of(args.strict),

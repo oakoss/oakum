@@ -507,7 +507,9 @@ fn a_from_that_is_an_option_or_a_range_is_no_ref() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert_eq!(output.status.code(), Some(1), "{from}: {stderr}");
         assert!(
-            stderr.contains(&format!("no base ref to diff from (git has no `{from}`)")),
+            stderr.contains(&format!(
+                "no base ref to diff from (`{from}` is a range or an option, not one ref)"
+            )),
             "{from}: {stderr}"
         );
         assert!(!stderr.contains("rev-parse"), "{from}: {stderr}");

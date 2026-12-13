@@ -940,29 +940,39 @@ fn a_from_shaped_like_a_git_option_writes_no_file() {
 }
 
 /// Where the plan reads `--from`, a ref git lacks is named rather than left
-/// to git's usage error, each in the outcome that read had: commits read for
-/// intent refuse, dependency updates whose diff cannot be read are unverified.
+/// to git's usage error, in one outcome whichever read needs it: a name no
+/// fetch supplies refuses, a commit a fetch could supply is unverified.
 #[test]
 fn a_from_naming_no_ref_is_named_where_the_plan_reads_it() {
-    for (config, code) in [
-        ("change-files = false\nconventional-commits = true\n", 1),
-        ("dependency-updates = \"release\"\n", 2),
+    let absent = "0123456789abcdef0123456789abcdef01234567";
+    for config in [
+        "change-files = false\nconventional-commits = true\n",
+        "dependency-updates = \"release\"\n",
     ] {
         let root = temp_repo("from-missing");
         write_config(&root, config);
         cargo_package(&root, "demo", "0.1.0");
         support::fixture::commit(&root, "chore: demo");
 
-        let output = oakum(&root)
-            .args(["version", "--from", "no-such-ref"])
-            .output()
-            .expect("run");
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert_eq!(output.status.code(), Some(code), "{config}: {stderr}");
-        assert!(
-            stderr.contains("no base ref to diff from (git has no `no-such-ref`)"),
-            "{config}: {stderr}"
-        );
+        for (from, code, detail) in [
+            ("no-such-ref", 1, String::from("git has no `no-such-ref`")),
+            (absent, 2, format!("git has no commit `{absent}`")),
+        ] {
+            let output = oakum(&root)
+                .args(["version", "--from", from])
+                .output()
+                .expect("run");
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(
+                output.status.code(),
+                Some(code),
+                "{config} {from}: {stderr}"
+            );
+            assert!(
+                stderr.contains(&format!("no base ref to diff from ({detail})")),
+                "{config} {from}: {stderr}"
+            );
+        }
     }
 }
 
