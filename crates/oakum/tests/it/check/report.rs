@@ -193,7 +193,7 @@ fn a_missing_remote_ref_names_the_fetch_that_supplies_it() {
     git(&root, &["update-ref", "-d", "refs/remotes/origin/release"]);
 
     let refspec = "+refs/heads/release:refs/remotes/origin/release";
-    let fetch = format!("git fetch origin '{refspec}'");
+    let fetch = format!("git fetch origin {refspec}");
     for command in ["check", "status"] {
         let (code, _, stderr) = oakum_exit(&root, &[command, "--from", "origin/release"]);
         assert_eq!(code, Some(2), "{command}: {stderr}");
@@ -202,8 +202,30 @@ fn a_missing_remote_ref_names_the_fetch_that_supplies_it() {
             "{command}: {stderr}"
         );
     }
+    // The branch under a revision is what a fetch supplies.
+    let (code, _, stderr) = oakum_exit(&root, &["status", "--from", "origin/release^"]);
+    assert_eq!(code, Some(2), "{stderr}");
+    assert!(
+        stderr.contains(&format!("`{fetch}` fetches it")),
+        "{stderr}"
+    );
 
     git(&root, &["fetch", "origin", refspec]);
+    // Fetched, the branch may be stale: fetching it again may supply the
+    // revision, so it is still a look that could not run.
+    let (code, _, stderr) = oakum_exit(&root, &["status", "--from", "origin/release~1"]);
+    assert_eq!(code, Some(2), "{stderr}");
+    assert!(
+        stderr.contains(&format!("`{fetch}` fetches it")),
+        "{stderr}"
+    );
+    // The suggestion keeps the revision a local name carried.
+    let (code, _, stderr) = oakum_exit(&root, &["status", "--from", "release~1"]);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(
+        stderr.contains("did you mean `origin/release~1`?"),
+        "{stderr}"
+    );
     let (code, stdout, stderr) = oakum_exit(&root, &["check", "--from", "origin/release"]);
     assert_eq!(code, Some(0), "{stderr}");
     assert!(
