@@ -388,6 +388,15 @@ pub(in crate::cli) enum Op<'a> {
     ObjectType {
         object: &'a str,
     },
+    /// Under `--quiet` a reflog entry past the log's end exits 128 silently.
+    RevisionReason {
+        reference: &'a str,
+    },
+    /// One tree entry under a revision as typed, with its mode.
+    PathEntry {
+        revision: &'a str,
+        path: &'a str,
+    },
     /// Read from the commit itself, so a parent the repository lacks is
     /// still listed; a root lists none.
     Parents {
@@ -982,6 +991,28 @@ impl<'a> Op<'a> {
                 operand: named(object),
                 input: None,
             },
+            Self::RevisionReason { reference } => OpShape {
+                argv: owned(&["rev-parse", "--verify", "--end-of-options", reference]),
+                spec: Spec::ACT,
+                name: "rev-parse --verify (reason)",
+                contact: None,
+                operand: named(reference),
+                input: None,
+            },
+            Self::PathEntry { revision, path } => OpShape {
+                argv: vec![
+                    String::from("ls-tree"),
+                    String::from("-z"),
+                    revision.to_owned(),
+                    String::from("--"),
+                    format!(":(literal){path}"),
+                ],
+                spec: Spec::LOOK,
+                name: "ls-tree (entry)",
+                contact: None,
+                operand: Some(format!("{revision}:{path}")),
+                input: None,
+            },
             Self::Parents { commit } => OpShape {
                 argv: vec![String::from("rev-parse"), format!("{}^@", commit.as_str())],
                 spec: Spec::LOOK,
@@ -1523,7 +1554,7 @@ mod tests {
     /// How many operations `Op` declares. The table below states one row for
     /// each, so a new variant cannot compile into the table without its axes,
     /// and `every_variant_is_listed_in_every` ties the count back to the enum.
-    const OPERATIONS: usize = 52;
+    const OPERATIONS: usize = 54;
 
     type Row = (
         Op<'static>,
@@ -1745,6 +1776,27 @@ mod tests {
                 Action,
                 None,
                 Always,
+                None,
+                false,
+            ),
+            (
+                Op::RevisionReason {
+                    reference: "HEAD@{9}",
+                },
+                Action,
+                None,
+                Sometimes,
+                None,
+                false,
+            ),
+            (
+                Op::PathEntry {
+                    revision: "HEAD",
+                    path: "vendor/sub",
+                },
+                Verification,
+                None,
+                Sometimes,
                 None,
                 false,
             ),

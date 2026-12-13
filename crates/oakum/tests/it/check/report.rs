@@ -273,6 +273,48 @@ fn a_from_naming_a_file_or_tree_is_refused() {
     }
 }
 
+/// git looked these up and found nothing, though `--quiet` hides why for the
+/// reflog and the submodule's commit lives in another repository.
+#[test]
+fn a_from_git_looked_up_and_found_nothing_is_refused() {
+    let sub = temp_git_repo("scope-from-submodule-source");
+    fs::write(sub.join("s"), "s\n").expect("write");
+    commit(&sub, "sub");
+    let root = temp_git_repo("scope-from-found-nothing");
+    write_pinned_config(&root, BINARY_VERSION, "");
+    cargo_package(&root, "demo", "0.1.0");
+    commit(&root, "init");
+    let url = sub.to_str().expect("utf-8 path");
+    git(
+        &root,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            url,
+            "vendor/sub",
+        ],
+    );
+    commit(&root, "add sub");
+
+    for (from, reason) in [
+        (
+            "HEAD@{999}",
+            "git has no `HEAD@{999}`: log for 'HEAD' only has",
+        ),
+        ("HEAD:vendor/sub", "names submodule commit `"),
+    ] {
+        for command in ["check", "status"] {
+            let (code, _, stderr) = oakum_exit(&root, &[command, "--from", from]);
+            assert_eq!(code, Some(1), "{command} {from}: {stderr}");
+            assert!(stderr.contains(reason), "{command} {from}: {stderr}");
+        }
+    }
+    let (code, _, stderr) = oakum_exit(&root, &["check", "--from", "HEAD@{1}"]);
+    assert_eq!(code, Some(0), "{stderr}");
+}
+
 /// A depth-1 clone without tags lacks the tag a `--from` names; a full fetch
 /// supplies it, so it is a look that could not run. Unix: the clone URL is a
 /// `file://` path.
