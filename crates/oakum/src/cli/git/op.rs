@@ -383,6 +383,11 @@ pub(in crate::cli) enum Op<'a> {
     RefExists {
         reference: &'a str,
     },
+    /// `rev-parse --verify --quiet <id>^{commit}` on a blob fails aloud;
+    /// this answers `blob` with exit 0 (measured, git 2.56).
+    ObjectType {
+        object: &'a str,
+    },
     /// Read from the commit itself, so a parent the repository lacks is
     /// still listed; a root lists none.
     Parents {
@@ -965,6 +970,18 @@ impl<'a> Op<'a> {
                 operand: named(reference),
                 input: None,
             },
+            Self::ObjectType { object } => OpShape {
+                argv: vec![
+                    String::from("cat-file"),
+                    String::from("-t"),
+                    format!("{object}^{{}}"),
+                ],
+                spec: Spec::ANSWERING_ACT,
+                name: "cat-file -t",
+                contact: None,
+                operand: named(object),
+                input: None,
+            },
             Self::Parents { commit } => OpShape {
                 argv: vec![String::from("rev-parse"), format!("{}^@", commit.as_str())],
                 spec: Spec::LOOK,
@@ -1506,7 +1523,7 @@ mod tests {
     /// How many operations `Op` declares. The table below states one row for
     /// each, so a new variant cannot compile into the table without its axes,
     /// and `every_variant_is_listed_in_every` ties the count back to the enum.
-    const OPERATIONS: usize = 51;
+    const OPERATIONS: usize = 52;
 
     type Row = (
         Op<'static>,
@@ -1717,6 +1734,14 @@ mod tests {
                 Op::RefExists {
                     reference: "refs/tags/v1.0.0",
                 },
+                Action,
+                None,
+                Always,
+                None,
+                false,
+            ),
+            (
+                Op::ObjectType { object: "v1.0.0" },
                 Action,
                 None,
                 Always,

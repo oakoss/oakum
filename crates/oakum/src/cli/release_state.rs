@@ -28,19 +28,14 @@ use super::verdict::verdict_line;
 use super::CliError;
 
 /// The pending intent, for a command about to plan. A missing base is named
-/// before the intent is read, in the outcome that read gives: dependency
-/// updates read it first and cannot be verified without it.
+/// before the intent is read, for the reads that need one.
 pub(super) fn planning_intent<'i>(
     invocation: &'i Invocation<'_>,
 ) -> Result<&'i PlanIntent, CliError> {
-    let base = invocation.base();
-    if invocation.config.dependency_updates() == DependencyUpdates::Release {
-        base.require().map_err(|err| match err.exit_code() {
-            2 => err,
-            _ => CliError::unverified(format!("unverified: {err}")),
-        })?;
-    } else if invocation.config.plan_intent_source()? == PlanIntentSource::CommitsOnly {
-        base.require()?;
+    if invocation.config.dependency_updates() == DependencyUpdates::Release
+        || invocation.config.plan_intent_source()? == PlanIntentSource::CommitsOnly
+    {
+        invocation.base().require()?;
     }
     invocation.intent()
 }
@@ -89,8 +84,8 @@ pub(super) enum CoverageMode {
     Reported,
 }
 
-/// A missing base refuses here, before discovery, so `status` and `ci
-/// pr-status` exit 1 where [`planning_intent`] would say unverified.
+/// A missing `--from` stops here, before discovery, in the outcome
+/// [`BaseRef::require`] gives it.
 pub(super) fn open_for_state<'a>(
     repo: &'a repository::Repository,
     config: &'a LoadedConfig,

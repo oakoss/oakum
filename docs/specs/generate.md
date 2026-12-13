@@ -38,7 +38,7 @@ That role is fixed by [ADR-0029](../decisions/0029-plan-from-one-intent-artifact
 
 | Flag | Effect | Status |
 |---|---|---|
-| `--from <ref>` | Exclusive git base for the scan (`from..HEAD`). Default: try the ref `origin/HEAD` points at when it is under `refs/remotes/origin/` or `refs/heads/` (passing over any other with a note), then `refs/remotes/origin/main`, `refs/remotes/origin/master`, `refs/heads/main` and `refs/heads/master`; for the first ref that exists, use `merge-base(ref, HEAD)` when that succeeds, otherwise the ref itself (do not fall through to later candidates). If none exist, refuse and name `--from` | settled |
+| `--from <ref>` | Exclusive git base for the scan (`from..HEAD`). Default: try the ref `origin/HEAD` points at when it is under `refs/remotes/origin/` or `refs/heads/` (passing over any other with a note), then `refs/remotes/origin/main`, `refs/remotes/origin/master`, `refs/heads/main` and `refs/heads/master`; for the first ref that exists, use `merge-base(ref, HEAD)` when that succeeds, otherwise the ref itself (do not fall through to later candidates). If none exist, report it unverified (exit 2) and name `--from`. A `--from` git lacks exits 1 when it is a range, an option, a revision git cannot read, or a name whose remote-tracking branch exists (naming it), and, outside a shallow clone, any other name that is no remote's branch or steps past the history of a local name or full commit id git has; it exits 2 with the fetch to run when it is a remote's branch, a full commit id git lacks, or, in a shallow clone, any other ref. A `--from` naming a file or tree (`main:package.json`) exits 1 | settled |
 | `--dry-run` | Print the bump-file body to stdout; write nothing | settled |
 | `--name <slug>` | Filename stem, slugified; defaults to a generated name (same rule as `add`) | settled |
 
@@ -93,7 +93,7 @@ The file uses the same writer as `oakum add`: intersection grammar for release l
 ## Edge cases
 
 - **Either mechanism off** — refuse; do not write. Commits-only plan input is a different path ([specs/bump-files.md](./bump-files.md) / ADR-0029).
-- **No default base ref** — refuse and require `--from`.
+- **No default base ref** — unverified (exit 2); name `--from`.
 - **Default base exists but has no merge-base with HEAD** — use that ref as the exclusive base; do not try the next candidate.
 - **Ambiguous conventional scope** — on a releasing commit, refuse naming the scope; do not guess an ecosystem.
 - **Merge commits** — skipped for path attribution so merging `main` into a feature branch does not credit base-only paths.

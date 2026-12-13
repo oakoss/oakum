@@ -1291,7 +1291,7 @@ impl Git {
         let shape = op.shape();
         let reply = self.answered(&shape, Reads::Text)?;
         if !reply.succeeded() {
-            if reply.said_no() {
+            if reply.said_no() || (shape.spec.verify() && reply.declined_quietly()) {
                 return Ok(None);
             }
             return Err(self.failed(&shape, &reply));

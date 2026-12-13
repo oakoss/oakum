@@ -2,6 +2,7 @@
 //! base found once per [`Git`].
 
 use super::git::{Git, Op};
+use super::tags::{is_shallow, shell_quote};
 use super::version::MergeInto;
 use super::CliError;
 
@@ -17,18 +18,55 @@ impl<'a> BaseRef<'a> {
         Self { git, explicit }
     }
 
-    /// A `--from` git does not have, refused in `check`'s words before any
-    /// look reads it.
+    /// A `--from` git does not have, before any look reads it, in the outcome
+    /// [`Missing`] gives it.
     pub(super) fn require(&self) -> Result<(), CliError> {
-        let Some(from) = self.explicit else {
-            return Ok(());
-        };
-        if names_a_ref(self.git, from)? {
-            return Ok(());
+        match self.missing() {
+            None => Ok(()),
+            Some(missing) => Err(missing.into_error()),
         }
-        Err(CliError::new(format!(
-            "no base ref to diff from (git has no `{from}`)"
-        )))
+    }
+
+    /// [`Self::require`] for a run that reports a base it could not read as
+    /// a look that did not run: only the `--from` no fetch can supply stops it.
+    pub(super) fn refuse_unfetchable(&self) -> Result<(), CliError> {
+        match self.missing() {
+            Some(missing @ Missing::Refused(_)) => Err(missing.into_error()),
+            _ => Ok(()),
+        }
+    }
+
+    /// A read that fails on the way is a look that did not finish.
+    fn missing(&self) -> Option<Missing> {
+        let from = self.explicit?;
+        match object_of(self.git, from) {
+            Ok(Some(object)) => self.not_a_commit(from, &object),
+            Ok(None) => Some(Missing::of(self.git, from).unwrap_or_else(|err| {
+                Missing::Unverified(format!(
+                    "git has no `{from}`, and reading what would supply it failed: {}",
+                    err.detail()
+                ))
+            })),
+            Err(err) => Some(Missing::Unverified(format!(
+                "could not read whether git has `{from}`: {}",
+                err.detail()
+            ))),
+        }
+    }
+
+    /// `rev-parse --verify` accepts a path's blob or tree as present; reading
+    /// the resolved id, not the text, keeps a `:/search` pattern intact.
+    fn not_a_commit(&self, from: &str, object: &str) -> Option<Missing> {
+        match self.git.line(Op::ObjectType { object }) {
+            Ok(kind) if kind == "commit" => None,
+            Ok(kind) => Some(Missing::Refused(format!(
+                "`{from}` names a {kind}, not a commit"
+            ))),
+            Err(err) => Some(Missing::Unverified(format!(
+                "could not read whether `{from}` names a commit: {}",
+                err.detail()
+            ))),
+        }
     }
 
     /// The `--from` as typed, or the default base.
@@ -49,13 +87,9 @@ impl<'a> BaseRef<'a> {
         let base = self.resolve().map_err(|err| err.detail())?;
         // A default base is a merge-base or a ref git has already verified; only
         // one the user typed can be missing.
-        if self.explicit.is_none() {
-            return Ok(base);
-        }
-        match names_a_ref(self.git, &base) {
-            Ok(true) => Ok(base),
-            Ok(false) => Err(format!("git has no `{base}`")),
-            Err(err) => Err(err.detail()),
+        match self.missing() {
+            None => Ok(base),
+            Some(Missing::Refused(detail) | Missing::Unverified(detail)) => Err(detail),
         }
     }
 
@@ -110,8 +144,7 @@ const FALLBACK_BASES: [(&str, &str); 4] = [
 
 /// Conditional: `set-head -a` fails until the default branch is fetched, which
 /// a narrow fetch refspec never does (git 2.56).
-const SET_HEAD: &str =
-    "`git remote set-head origin -a` repoints it once origin's default branch is fetched";
+const SET_HEAD: &str = "`git remote set-head origin -a` points `origin/HEAD` at origin's default branch once that branch is fetched";
 
 fn default_base(git: &Git) -> Result<DefaultBase, CliError> {
     // git cannot rewrite an unparseable `origin/HEAD` (git 2.56).
@@ -153,11 +186,16 @@ fn default_base(git: &Git) -> Result<DefaultBase, CliError> {
             branch: branch.to_owned(),
         });
     }
-    Err(CliError::new(match remote_head.as_deref() {
+    // A fetch can supply a default base, so not finding one is a look that
+    // could not run.
+    Err(CliError::unverified(match remote_head.as_deref() {
         Some(target) => format!(
             "could not find a default base ref: {}, and no fallback exists; pass `--from <ref>` ({SET_HEAD})",
             passed_over(target)
         ),
+        None if git.remote_names()?.iter().any(|remote| remote == "origin") => {
+            format!("could not find a default base ref; pass `--from <ref>` ({SET_HEAD})")
+        }
         None => String::from("could not find a default base ref; pass `--from <ref>`"),
     }))
 }
@@ -174,16 +212,267 @@ fn merge_base(git: &Git, tip: &str) -> Result<Option<String>, CliError> {
     git.optional_text(Op::MergeBase { tip })
 }
 
+/// A typed `--from` git lacks.
+enum Missing {
+    /// No fetch could supply it.
+    Refused(String),
+    /// A fetch could supply it, or a read failed on the way.
+    Unverified(String),
+}
+
+/// What the ref under a `--from`'s steps names; [`Missing::of`] asks git the
+/// rest.
+#[derive(Debug, PartialEq, Eq)]
+enum Typed<'f> {
+    RemoteBranch {
+        name: &'f str,
+        remote: &'f str,
+        branch: &'f str,
+    },
+    ObjectId(&'f str),
+    Name(&'f str),
+}
+
+/// What the text alone says, decided before any git read so no failed read
+/// can stand in for it. The `~` and `^` steps are cut here alone.
+#[derive(Debug, PartialEq, Eq)]
+enum Text<'f> {
+    /// No ref name holds `..` or starts with `-`.
+    NotOneRef,
+    BadSuffix,
+    /// `:/search` or `<rev>:<path>`, whose `~` and `^` may be the pattern's.
+    Path,
+    Ref(&'f str),
+}
+
+fn read(from: &str) -> Text<'_> {
+    if from.contains("..") || from.starts_with('-') {
+        return Text::NotOneRef;
+    }
+    if has_path_colon(from) {
+        return Text::Path;
+    }
+    let name = from.split(['~', '^']).next().unwrap_or(from);
+    if is_revision_suffix(&from[name.len()..]) {
+        Text::Ref(name)
+    } else {
+        Text::BadSuffix
+    }
+}
+
+/// git's own split of `<rev>:<path>` (`object-name.c`): only an `@{` or `^{`
+/// opens a brace, so a `:` inside one is the revision's.
+fn has_path_colon(from: &str) -> bool {
+    let bytes = from.as_bytes();
+    let mut depth = 0_usize;
+    let mut at = 0;
+    while at < bytes.len() {
+        match bytes[at] {
+            b'@' | b'^' if bytes.get(at + 1) == Some(&b'{') => {
+                depth += 1;
+                at += 1;
+            }
+            b'}' if depth > 0 => depth -= 1,
+            b':' if depth == 0 => return true,
+            _ => {}
+        }
+        at += 1;
+    }
+    false
+}
+
+fn kind<'f>(name: &'f str, remotes: &'f [String]) -> Typed<'f> {
+    // git makes no branch `HEAD`.
+    if let Some((remote, branch)) = remote_branch(remotes, name).filter(|(_, b)| *b != "HEAD") {
+        return Typed::RemoteBranch {
+            name,
+            remote,
+            branch,
+        };
+    }
+    if is_object_id(name) {
+        return Typed::ObjectId(name);
+    }
+    Typed::Name(name)
+}
+
+impl Missing {
+    fn of(git: &Git, from: &str) -> Result<Self, CliError> {
+        let name = match read(from) {
+            Text::NotOneRef => {
+                return Ok(Self::Refused(format!(
+                    "`{from}` is a range or an option, not one ref"
+                )))
+            }
+            Text::BadSuffix => {
+                return Ok(Self::Refused(format!(
+                    "`{from}` is no revision git can read"
+                )))
+            }
+            Text::Path => None,
+            Text::Ref(name) => Some(name),
+        };
+        let remotes = git.remote_names()?;
+        Ok(
+            match name.map_or(Typed::Name(from), |name| kind(name, &remotes)) {
+                Typed::RemoteBranch {
+                    name,
+                    remote,
+                    branch,
+                } => {
+                    // A name check-ref-format refuses makes a refspec git rejects.
+                    if !git.predicate(Op::ValidRefName { reference: branch })? {
+                        return Self::named(git, from, name, &remotes);
+                    }
+                    let tracking = format!("refs/remotes/{remote}/{branch}");
+                    // A fetched branch may be stale, so fetching it can still
+                    // supply its revisions, except history past a shallow edge.
+                    if is_shallow(git)?
+                        && git.predicate(Op::RefExists {
+                            reference: &tracking,
+                        })?
+                    {
+                        Self::shallow(from)
+                    } else {
+                        Self::Unverified(format!(
+                            "git has no `{from}`; if `{remote}` has `{branch}`, `{}` fetches it",
+                            fetch_branch(remote, branch)
+                        ))
+                    }
+                }
+                // A commit git has lacks history, not the commit.
+                Typed::ObjectId(id) if names_a_ref(git, id)? => {
+                    if is_shallow(git)? {
+                        Self::shallow(from)
+                    } else {
+                        Self::Refused(format!("git has no `{from}`"))
+                    }
+                }
+                Typed::ObjectId(id) => {
+                    Self::Unverified(if remotes.iter().any(|remote| remote == "origin") {
+                        format!(
+                        "git has no commit `{from}`; if `origin` has it, `git fetch origin {id}` fetches it"
+                    )
+                    } else {
+                        format!("git has no commit `{from}`")
+                    })
+                }
+                Typed::Name(name) => return Self::named(git, from, name, &remotes),
+            },
+        )
+    }
+
+    /// A name only a remote has is a typo, shallow clone or not; a name git
+    /// has is missing only the history its steps reach.
+    fn named(git: &Git, from: &str, name: &str, remotes: &[String]) -> Result<Self, CliError> {
+        let has_name = name != from && names_a_ref(git, name)?;
+        for remote in remotes.iter().filter(|_| !has_name) {
+            let tracking = format!("refs/remotes/{remote}/{name}");
+            if git.predicate(Op::RefExists {
+                reference: &tracking,
+            })? {
+                return Ok(Self::Refused(format!(
+                    "git has no `{from}`; did you mean `{remote}/{from}`?"
+                )));
+            }
+        }
+        Ok(if is_shallow(git)? {
+            Self::shallow(from)
+        } else {
+            Self::Refused(format!("git has no `{from}`"))
+        })
+    }
+
+    fn shallow(from: &str) -> Self {
+        Self::Unverified(format!(
+            "git has no `{from}` in this shallow clone; `git fetch --unshallow --tags` fetches the history and tags it lacks"
+        ))
+    }
+
+    fn into_error(self) -> CliError {
+        match self {
+            Self::Refused(detail) => CliError::new(format!("no base ref to diff from ({detail})")),
+            Self::Unverified(detail) => {
+                CliError::unverified(format!("no base ref to diff from ({detail})"))
+            }
+        }
+    }
+}
+
+/// `~N`, `^N` and `^{…}` steps, any number of them; no ref name holds `~` or
+/// `^`, so anything else after one is no revision a fetch could make readable.
+fn is_revision_suffix(suffix: &str) -> bool {
+    let bytes = suffix.as_bytes();
+    let len = bytes.len();
+    // `steps[i]`: whether `suffix[i..]` is a run of steps, each tail decided
+    // once from the end. A `/regex` may hold `}`, so any `}` may close a brace.
+    let mut steps = vec![false; len + 1];
+    steps[len] = true;
+    for at in (0..len).rev() {
+        steps[at] = match bytes[at] {
+            b'^' if bytes.get(at + 1) == Some(&b'{') => {
+                (at + 2..len).any(|end| bytes[end] == b'}' && steps[end + 1])
+            }
+            b'~' | b'^' => {
+                let digits = bytes[at + 1..]
+                    .iter()
+                    .take_while(|byte| byte.is_ascii_digit())
+                    .count();
+                steps[at + 1 + digits]
+            }
+            _ => false,
+        };
+    }
+    steps[0]
+}
+
+/// Creates `<remote>/<branch>` in a single-branch or shallow clone too (git
+/// 2.56). Quoted only for a name that needs it: cmd.exe keeps the quotes.
+fn fetch_branch(remote: &str, branch: &str) -> String {
+    let refspec = format!("+refs/heads/{branch}:refs/remotes/{remote}/{branch}");
+    let refspec = if shell_quote(remote) == remote && shell_quote(branch) == branch {
+        refspec
+    } else {
+        shell_quote(&refspec)
+    };
+    format!("git fetch {} {refspec}", shell_quote(remote))
+}
+
+/// The configured remote and branch a `<remote>/<branch>` names, by the longest
+/// remote, since a remote's name can hold a `/`.
+fn remote_branch<'f>(remotes: &'f [String], from: &'f str) -> Option<(&'f str, &'f str)> {
+    let name = from.strip_prefix("refs/remotes/").unwrap_or(from);
+    remotes
+        .iter()
+        .filter_map(|remote| {
+            let branch = name.strip_prefix(remote.as_str())?.strip_prefix('/')?;
+            (!branch.is_empty()).then_some((remote.as_str(), branch))
+        })
+        .max_by_key(|(remote, _)| remote.len())
+}
+
 /// Whether git has the `--from` a user typed.
 fn names_a_ref(git: &Git, from: &str) -> Result<bool, CliError> {
-    // `rev-parse --verify` echoes a full object id without looking it up;
-    // `^{object}` does. Only for an id: after `:/` it would join the pattern.
-    let lookup = if is_object_id(from) {
+    git.predicate(Op::RefExists {
+        reference: &lookup(from),
+    })
+}
+
+/// The object id the `--from` a user typed names, if git has it.
+fn object_of(git: &Git, from: &str) -> Result<Option<String>, CliError> {
+    git.optional_text(Op::RefExists {
+        reference: &lookup(from),
+    })
+}
+
+/// `rev-parse --verify` echoes a full object id without looking it up;
+/// `^{object}` does. Only for an id: after `:/` it would join the pattern.
+fn lookup(from: &str) -> String {
+    if is_object_id(from) {
         format!("{from}^{{object}}")
     } else {
         from.to_owned()
-    };
-    git.predicate(Op::RefExists { reference: &lookup })
+    }
 }
 
 /// A full SHA-1 or SHA-256 object id.
@@ -245,7 +534,7 @@ mod tests {
         let develop = "refs/remotes/origin/develop";
         let main = "refs/remotes/origin/main";
         let set_head =
-            "(`git remote set-head origin -a` repoints it once origin's default branch is fetched)";
+            "(`git remote set-head origin -a` points `origin/HEAD` at origin's default branch once that branch is fetched)";
         let gone = format!("`origin/HEAD` names `refs/remotes/origin/gone`, which git lacks; using `{main}` {set_head}");
         let tag = format!("`origin/HEAD` names `refs/tags/v1`, outside `refs/remotes/origin/` and `refs/heads/`; using `{main}` {set_head}");
         for (remote_head, missing, expected, note) in [
@@ -270,29 +559,42 @@ mod tests {
     /// A passed-over `origin/HEAD` is named when nothing stands in for it.
     #[test]
     fn no_default_base_is_refused() {
-        let repair = "pass `--from <ref>` (`git remote set-head origin -a` repoints it once origin's default branch is fetched)";
-        for (remote_head, missing, expected) in [
+        let repair = "pass `--from <ref>` (`git remote set-head origin -a` points `origin/HEAD` at origin's default branch once that branch is fetched)";
+        for (remote_head, remotes, missing, expected) in [
             (
                 Reply::absent(),
+                "",
                 4,
                 String::from("could not find a default base ref; pass `--from <ref>`"),
             ),
             (
+                Reply::absent(),
+                "origin",
+                4,
+                format!("could not find a default base ref; {repair}"),
+            ),
+            (
                 Reply::said("refs/remotes/origin/gone"),
+                "origin",
                 5,
                 format!("could not find a default base ref: `origin/HEAD` names `refs/remotes/origin/gone`, which git lacks, and no fallback exists; {repair}"),
             ),
             (
                 Reply::said("refs/tags/v1"),
+                "origin",
                 4,
                 format!("could not find a default base ref: `origin/HEAD` names `refs/tags/v1`, outside `refs/remotes/origin/` and `refs/heads/`, and no fallback exists; {repair}"),
             ),
         ] {
-            let mut script = vec![("symbolic-ref origin/HEAD", remote_head)];
+            let mut script = vec![
+                ("symbolic-ref origin/HEAD", remote_head),
+                ("remote", Reply::said(remotes)),
+            ];
             script.extend((0..missing).map(|_| ("rev-parse --verify", Reply::absent())));
             let git = Git::answering(script);
             let err = BaseRef::new(&git, None).resolve().expect_err("none");
             assert_eq!(err.to_string(), expected);
+            assert_eq!(err.exit_code(), 2, "{expected}");
             assert!(git.said().is_empty(), "{:?}", git.said());
         }
     }
@@ -343,19 +645,14 @@ mod tests {
 
     #[test]
     fn only_a_typed_ref_git_lacks_is_refused() {
-        let absent = Git::answering([("rev-parse --verify", Reply::absent())]);
-        let err = BaseRef::new(&absent, Some("no-such-ref"))
-            .require()
-            .expect_err("refused");
-        assert_eq!(
-            err.to_string(),
-            "no base ref to diff from (git has no `no-such-ref`)"
-        );
-
-        let present = Git::answering([("rev-parse --verify", Reply::said("tipsha"))]);
+        let present = Git::answering([
+            ("rev-parse --verify", Reply::said("tipsha")),
+            ("cat-file -t", Reply::said("commit")),
+        ]);
         BaseRef::new(&present, Some("main"))
             .require()
             .expect("present");
+        assert_eq!(present.asked(), ["rev-parse --verify", "cat-file -t"]);
 
         let untyped = Git::answering([]);
         BaseRef::new(&untyped, None)
@@ -364,19 +661,483 @@ mod tests {
         assert!(untyped.asked().is_empty(), "{:?}", untyped.asked());
     }
 
+    /// One `--from` git lacks, and how the repository answers about it.
+    struct Row {
+        from: &'static str,
+        remotes: &'static str,
+        /// Whether `check-ref-format` accepts what follows `<remote>/`.
+        branch_name: bool,
+        shallow: bool,
+        tracking: fn() -> Reply,
+        code: i32,
+        detail: String,
+    }
+
+    fn row(from: &'static str, remotes: &'static str, code: i32, detail: String) -> Row {
+        Row {
+            from,
+            remotes,
+            branch_name: true,
+            shallow: false,
+            tracking: Reply::absent,
+            code,
+            detail,
+        }
+    }
+
+    fn classification_rows() -> Vec<Row> {
+        let sha = "0123456789abcdef0123456789abcdef01234567";
+        let fetch_nope = "`git fetch origin +refs/heads/nope:refs/remotes/origin/nope` fetches it";
+        let not_one_ref = |from: &str| format!("`{from}` is a range or an option, not one ref");
+        vec![
+            row("HEAD~1..HEAD", "origin", 1, not_one_ref("HEAD~1..HEAD")),
+            row("--all", "origin", 1, not_one_ref("--all")),
+            row(
+                "origin/main~oops",
+                "origin",
+                1,
+                String::from("`origin/main~oops` is no revision git can read"),
+            ),
+            row(
+                "origin/nope",
+                "origin",
+                2,
+                format!("git has no `origin/nope`; if `origin` has `nope`, {fetch_nope}"),
+            ),
+            // Fetching a branch a shallow clone never fetched brings its history.
+            Row {
+                shallow: true,
+                ..row(
+                    "origin/nope",
+                    "origin",
+                    2,
+                    format!("git has no `origin/nope`; if `origin` has `nope`, {fetch_nope}"),
+                )
+            },
+            row(
+                "team/fork/nope",
+                "origin\nteam\nteam/fork",
+                2,
+                String::from("git has no `team/fork/nope`; if `team/fork` has `nope`, `git fetch team/fork +refs/heads/nope:refs/remotes/team/fork/nope` fetches it"),
+            ),
+            row(
+                "origin/a$b",
+                "origin",
+                2,
+                String::from("git has no `origin/a$b`; if `origin` has `a$b`, `git fetch origin '+refs/heads/a$b:refs/remotes/origin/a$b'` fetches it"),
+            ),
+            row(
+                "origin/main~1",
+                "origin",
+                2,
+                String::from("git has no `origin/main~1`; if `origin` has `main`, `git fetch origin +refs/heads/main:refs/remotes/origin/main` fetches it"),
+            ),
+            Row {
+                branch_name: false,
+                ..row("origin/x.lock", "origin", 1, String::from("git has no `origin/x.lock`"))
+            },
+            row("origin/HEAD", "origin", 1, String::from("git has no `origin/HEAD`")),
+            row(
+                sha,
+                "origin",
+                2,
+                format!("git has no commit `{sha}`; if `origin` has it, `git fetch origin {sha}` fetches it"),
+            ),
+            row(sha, "", 2, format!("git has no commit `{sha}`")),
+            row(
+                "0123456789abcdef0123456789abcdef01234567~1",
+                "origin",
+                2,
+                format!("git has no commit `{sha}~1`; if `origin` has it, `git fetch origin {sha}` fetches it"),
+            ),
+            row("nope", "origin", 1, String::from("git has no `nope`")),
+            Row {
+                shallow: true,
+                ..row(
+                    "v0.1.0",
+                    "origin",
+                    2,
+                    String::from("git has no `v0.1.0` in this shallow clone; `git fetch --unshallow --tags` fetches the history and tags it lacks"),
+                )
+            },
+            Row {
+                tracking: || Reply::said("tipsha"),
+                ..row(
+                    "release",
+                    "origin",
+                    1,
+                    String::from("git has no `release`; did you mean `origin/release`?"),
+                )
+            },
+            // A name only a remote has is a typo, shallow clone or not.
+            Row {
+                shallow: true,
+                tracking: || Reply::said("tipsha"),
+                ..row(
+                    "release",
+                    "origin",
+                    1,
+                    String::from("git has no `release`; did you mean `origin/release`?"),
+                )
+            },
+            row("upstream/x", "origin", 1, String::from("git has no `upstream/x`")),
+        ]
+    }
+
+    #[test]
+    fn a_missing_from_is_classified_by_what_would_supply_it() {
+        for Row {
+            from,
+            remotes,
+            branch_name,
+            shallow,
+            tracking,
+            code,
+            detail,
+        } in classification_rows()
+        {
+            let format_reply = || {
+                if branch_name {
+                    Reply::said("")
+                } else {
+                    Reply::absent()
+                }
+            };
+            // Once for `require`, once for `refuse_unfetchable`; the shallow
+            // answer is read once per `Git`.
+            let git = Git::answering([
+                ("rev-parse --verify", Reply::absent()),
+                ("remote", Reply::said(remotes)),
+                ("check-ref-format", format_reply()),
+                (
+                    "rev-parse --is-shallow-repository",
+                    Reply::said(if shallow { "true" } else { "false" }),
+                ),
+                ("rev-parse --verify", tracking()),
+                ("rev-parse --verify", Reply::absent()),
+                ("remote", Reply::said(remotes)),
+                ("check-ref-format", format_reply()),
+                ("rev-parse --verify", tracking()),
+            ]);
+            let base = BaseRef::new(&git, Some(from));
+            let err = base.require().expect_err(from);
+            assert_eq!(err.exit_code(), code, "{from}: {err}");
+            assert_eq!(
+                err.to_string(),
+                format!("no base ref to diff from ({detail})"),
+                "{from}"
+            );
+            let refused = base.refuse_unfetchable();
+            assert_eq!(refused.is_err(), code == 1, "{from}");
+        }
+    }
+
+    /// What each `--from` names, from its text and the remotes alone.
+    #[test]
+    fn a_from_is_read_from_its_text_alone() {
+        use super::{read, Text};
+        for (from, text) in [
+            ("HEAD~1..HEAD", Text::NotOneRef),
+            ("origin/a..origin/b", Text::NotOneRef),
+            ("--all", Text::NotOneRef),
+            ("origin/main~oops", Text::BadSuffix),
+            ("origin/main", Text::Ref("origin/main")),
+            ("origin/main~1", Text::Ref("origin/main")),
+            ("origin/main^{commit}", Text::Ref("origin/main")),
+            ("release~1", Text::Ref("release")),
+            ("origin/main:path", Text::Path),
+            (":/a~c", Text::Path),
+            ("main:pa~th", Text::Path),
+            ("main~1:path", Text::Path),
+            ("origin/main^{/new:feature}", Text::Ref("origin/main")),
+            ("origin/main^{/a:b}~1", Text::Ref("origin/main")),
+            ("origin/main^{/x}:a}", Text::Path),
+            ("main^{/x{y}:p", Text::Path),
+            ("main^{/a}b}", Text::Ref("main")),
+            (
+                "main@{2026-12-01 10:00}",
+                Text::Ref("main@{2026-12-01 10:00}"),
+            ),
+        ] {
+            assert_eq!(read(from), text, "{from}");
+        }
+    }
+
+    #[test]
+    fn a_ref_is_named_by_the_configured_remotes() {
+        use super::{kind, Typed};
+        let sha = "0123456789abcdef0123456789abcdef01234567";
+        let remotes = [
+            String::from("origin"),
+            String::from("team"),
+            String::from("team/fork"),
+        ];
+        let remote = |name, remote, branch| Typed::RemoteBranch {
+            name,
+            remote,
+            branch,
+        };
+        for (name, typed) in [
+            ("origin/main", remote("origin/main", "origin", "main")),
+            (
+                "refs/remotes/origin/main",
+                remote("refs/remotes/origin/main", "origin", "main"),
+            ),
+            ("team/fork/x", remote("team/fork/x", "team/fork", "x")),
+            ("origin/HEAD", Typed::Name("origin/HEAD")),
+            ("origin/", Typed::Name("origin/")),
+            ("upstream/x", Typed::Name("upstream/x")),
+            (sha, Typed::ObjectId(sha)),
+            ("0123456", Typed::Name("0123456")),
+        ] {
+            assert_eq!(kind(name, &remotes), typed, "{name}");
+        }
+    }
+
+    /// A commit git has lacks history a fetch of it cannot bring, unless a
+    /// shallow edge cut it off.
+    #[test]
+    fn a_revision_past_a_commit_git_has_is_history_not_the_commit() {
+        let sha = "0123456789abcdef0123456789abcdef01234567";
+        for (shallow, code, detail) in [
+            ("false", 1, format!("git has no `{sha}~5000`")),
+            (
+                "true",
+                2,
+                format!("git has no `{sha}~5000` in this shallow clone; `git fetch --unshallow --tags` fetches the history and tags it lacks"),
+            ),
+        ] {
+            let git = Git::answering([
+                ("rev-parse --verify", Reply::absent()),
+                ("remote", Reply::said("origin")),
+                ("rev-parse --verify", Reply::said(sha)),
+                ("rev-parse --is-shallow-repository", Reply::said(shallow)),
+            ]);
+            let err = BaseRef::new(&git, Some(&format!("{sha}~5000")))
+                .require()
+                .expect_err(shallow);
+            assert_eq!(err.exit_code(), code, "{shallow}: {err}");
+            assert_eq!(err.to_string(), format!("no base ref to diff from ({detail})"));
+        }
+    }
+
+    /// A refusal the text alone decides asks git nothing past whether the ref
+    /// exists, so a failed later read cannot stand in for it.
+    #[test]
+    fn a_refusal_from_the_text_reads_nothing_else() {
+        for from in ["a..b", "--all", "main~oops"] {
+            let git = Git::answering([("rev-parse --verify", Reply::absent())]);
+            let err = BaseRef::new(&git, Some(from)).require().expect_err(from);
+            assert_eq!(err.exit_code(), 1, "{from}: {err}");
+            assert_eq!(
+                git.asked(),
+                vec![String::from("rev-parse --verify")],
+                "{from}"
+            );
+        }
+    }
+
+    /// The suffixes git 2.56 reads as revisions, and the ones it refuses.
+    #[test]
+    fn a_revision_suffix_is_what_git_reads() {
+        for suffix in [
+            "",
+            "~",
+            "~1",
+            "^",
+            "^^",
+            "~2^",
+            "^1",
+            "^0",
+            "^{commit}",
+            "^{}",
+            "^{/fix 2}",
+            "^{commit}~1",
+            "^{/a}b}",
+            "^{/a}b}~1",
+            "^{tree}",
+        ] {
+            assert!(super::is_revision_suffix(suffix), "{suffix}");
+        }
+        for suffix in ["~oops", "^x", "^{commit", "~1x", "~-1"] {
+            assert!(!super::is_revision_suffix(suffix), "{suffix}");
+        }
+        // A nested search takes 2^n steps on n of these.
+        let braces = "^{}".repeat(64);
+        assert!(super::is_revision_suffix(&braces));
+        assert!(!super::is_revision_suffix(&format!("{braces}x")));
+    }
+
+    /// A revision on a branch already fetched: the branch may be stale, so
+    /// fetching it may supply the revision, unless a shallow edge cuts it off.
+    #[test]
+    fn a_revision_on_a_fetched_branch_names_the_fetch_that_can_supply_it() {
+        for (shallow, code, detail) in [
+            (
+                "false",
+                2,
+                "git has no `origin/main~9`; if `origin` has `main`, `git fetch origin +refs/heads/main:refs/remotes/origin/main` fetches it",
+            ),
+            (
+                "true",
+                2,
+                "git has no `origin/main~9` in this shallow clone; `git fetch --unshallow --tags` fetches the history and tags it lacks",
+            ),
+        ] {
+            let git = Git::answering([
+                ("rev-parse --verify", Reply::absent()),
+                ("remote", Reply::said("origin")),
+                ("check-ref-format", Reply::said("")),
+                ("rev-parse --verify", Reply::said("tipsha")),
+                ("rev-parse --verify", Reply::absent()),
+                ("rev-parse --is-shallow-repository", Reply::said(shallow)),
+            ]);
+            let err = BaseRef::new(&git, Some("origin/main~9"))
+                .require()
+                .expect_err(shallow);
+            assert_eq!(err.exit_code(), code, "{shallow}: {err}");
+            assert_eq!(
+                err.to_string(),
+                format!("no base ref to diff from ({detail})")
+            );
+        }
+    }
+
+    /// `main~1` in a depth-1 clone that has `main` and `origin/main` lacks
+    /// history, not a correct name.
+    #[test]
+    fn a_revision_on_a_name_git_has_is_missing_history_not_a_typo() {
+        for (shallow, name, code, detail) in [
+            (
+                "true",
+                Reply::said("tipsha"),
+                2,
+                "git has no `main~1` in this shallow clone; `git fetch --unshallow --tags` fetches the history and tags it lacks",
+            ),
+            ("false", Reply::said("tipsha"), 1, "git has no `main~1`"),
+            (
+                "true",
+                Reply::absent(),
+                1,
+                "git has no `main~1`; did you mean `origin/main~1`?",
+            ),
+        ] {
+            let git = Git::answering([
+                ("rev-parse --verify", Reply::absent()),
+                ("remote", Reply::said("origin")),
+                ("rev-parse --verify", name),
+                ("rev-parse --verify", Reply::said("tipsha")),
+                ("rev-parse --is-shallow-repository", Reply::said(shallow)),
+            ]);
+            let err = BaseRef::new(&git, Some("main~1"))
+                .require()
+                .expect_err(shallow);
+            assert_eq!(err.exit_code(), code, "{shallow}: {err}");
+            assert_eq!(
+                err.to_string(),
+                format!("no base ref to diff from ({detail})")
+            );
+        }
+    }
+
+    /// A read that fails while deciding what would supply a missing `--from`
+    /// leaves the look unfinished: unverified, never a refusal.
+    #[test]
+    fn a_failed_read_while_classifying_is_unverified() {
+        let failed = || Reply::failed(128, "fatal: injected");
+        for (from, script) in [
+            (
+                "origin/nope",
+                vec![
+                    ("rev-parse --verify", Reply::absent()),
+                    ("remote", Reply::said("origin")),
+                    ("check-ref-format", failed()),
+                ],
+            ),
+            (
+                "release",
+                vec![
+                    ("rev-parse --verify", Reply::absent()),
+                    ("remote", Reply::said("origin")),
+                    ("rev-parse --verify", failed()),
+                ],
+            ),
+            (
+                "nope",
+                vec![
+                    ("rev-parse --verify", Reply::absent()),
+                    ("remote", Reply::said("")),
+                    ("rev-parse --is-shallow-repository", failed()),
+                ],
+            ),
+        ] {
+            let git = Git::answering(script);
+            let err = BaseRef::new(&git, Some(from)).require().expect_err(from);
+            assert_eq!(err.exit_code(), 2, "{from}: {err}");
+            assert!(
+                err.to_string().starts_with(&format!(
+                    "no base ref to diff from (git has no `{from}`, and reading what would supply it failed: "
+                )),
+                "{from}: {err}"
+            );
+        }
+
+        let git = Git::answering([("rev-parse --verify", failed())]);
+        let base = BaseRef::new(&git, Some("nope"));
+        let err = base.require().expect_err("unread");
+        assert_eq!(err.exit_code(), 2, "{err}");
+        assert!(
+            err.to_string()
+                .starts_with("no base ref to diff from (could not read whether git has `nope`: "),
+            "{err}"
+        );
+    }
+
     #[test]
     fn a_confirmed_base_names_a_typed_ref_git_lacks() {
-        let absent = Git::answering([("rev-parse --verify", Reply::absent())]);
+        let absent = Git::answering([
+            ("rev-parse --verify", Reply::absent()),
+            ("remote", Reply::said("")),
+            ("rev-parse --is-shallow-repository", Reply::said("false")),
+        ]);
         assert_eq!(
             BaseRef::new(&absent, Some("gone")).confirmed(),
             Err(String::from("git has no `gone`"))
         );
 
-        let present = Git::answering([("rev-parse --verify", Reply::said("tipsha"))]);
+        let present = Git::answering([
+            ("rev-parse --verify", Reply::said("tipsha")),
+            ("cat-file -t", Reply::said("commit")),
+        ]);
         assert_eq!(
             BaseRef::new(&present, Some("v1.0.0")).confirmed(),
             Ok(String::from("v1.0.0"))
         );
+    }
+
+    #[test]
+    fn a_base_that_names_a_file_or_tree_is_refused() {
+        let blob = Git::answering([
+            ("rev-parse --verify", Reply::said("blobsha")),
+            ("cat-file -t", Reply::said("blob")),
+        ]);
+        let err = BaseRef::new(&blob, Some("main:package.json"))
+            .require()
+            .expect_err("a blob");
+        assert_eq!(err.exit_code(), 1, "{err}");
+        assert_eq!(
+            err.to_string(),
+            "no base ref to diff from (`main:package.json` names a blob, not a commit)"
+        );
+
+        let unread = Git::scripted([
+            ("rev-parse --verify", Scripted::Says(Reply::said("blobsha"))),
+            ("cat-file -t", Scripted::NoAnswer),
+        ]);
+        let err = BaseRef::new(&unread, Some("main:package.json"))
+            .require()
+            .expect_err("unread");
+        assert_eq!(err.exit_code(), 2, "{err}");
     }
 
     /// Whether `HEAD` is on the base: a typed ref by its branch name, local or

@@ -228,6 +228,28 @@ fn a_root_commit_adding_the_cargo_files_reads_them_as_new() {
     assert!(stdout.contains("demo: minor"), "{stdout}");
 }
 
+/// No default base is a look a fetch could let run, so it reads as `check`
+/// reads it: unverified.
+#[test]
+fn no_default_base_is_unverified() {
+    let root = temp_git_repo("no-default-base");
+    cargo_package(&root, "demo", "0.1.0");
+    git(&root, &["add", "."]);
+    git(&root, &["commit", "-m", "chore: initial"]);
+    git(&root, &["branch", "-m", "trunk"]);
+
+    let output = oakum(&root)
+        .args(["generate", "--dry-run"])
+        .output()
+        .expect("run");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert!(
+        stderr.contains("unverified: could not find a default base ref; pass `--from <ref>`"),
+        "{stderr}"
+    );
+}
+
 /// A `--from` git has not got, or that is an option or a range, is refused as
 /// no base ref rather than pasted into a range git then rejects.
 #[test]
@@ -238,7 +260,17 @@ fn a_from_that_names_no_commit_is_no_base_ref() {
     git(&root, &["commit", "-m", "chore: initial"]);
     git(&root, &["commit", "--allow-empty", "-m", "fix(demo): bug"]);
 
-    for from in ["no-such-ref", "--all", "HEAD~1..HEAD"] {
+    for (from, detail) in [
+        ("no-such-ref", String::from("git has no `no-such-ref`")),
+        (
+            "--all",
+            String::from("`--all` is a range or an option, not one ref"),
+        ),
+        (
+            "HEAD~1..HEAD",
+            String::from("`HEAD~1..HEAD` is a range or an option, not one ref"),
+        ),
+    ] {
         let output = oakum(&root)
             .args(["generate", &format!("--from={from}"), "--dry-run"])
             .output()
@@ -246,7 +278,7 @@ fn a_from_that_names_no_commit_is_no_base_ref() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert_eq!(output.status.code(), Some(1), "{from}: {stderr}");
         assert!(
-            stderr.contains(&format!("no base ref to diff from (git has no `{from}`)")),
+            stderr.contains(&format!("no base ref to diff from ({detail})")),
             "{from}: {stderr}"
         );
         assert!(!stderr.contains("git log"), "{from}: {stderr}");
