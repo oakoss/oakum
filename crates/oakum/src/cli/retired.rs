@@ -3,12 +3,14 @@
 //! over yet (okm-16ak).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 
 use oakum::plan::{Ecosystem, Package, PackageId, Workspace};
 use oakum::state::RetiredPackage;
 use oakum::tags::{absent_package_tag, prefixed_package};
 use semver::Version;
 
+use super::fs::{dangling_link, read_regular, Found};
 use super::git::{Commit, Git, Op};
 use super::tags::CommitTags;
 use super::CliError;
@@ -29,7 +31,11 @@ pub(super) fn without_retired(
     tag_managed: &BTreeSet<PackageId>,
     groups: Vec<CommitTags>,
 ) -> Result<Retirement, CliError> {
-    let (tags, packages) = retired_tags(git, workspace, tag_managed, &groups)?;
+    let Retired {
+        tags,
+        packages,
+        lost,
+    } = retired_tags(git, workspace, tag_managed, &groups)?;
     let groups = if tags.is_empty() {
         groups
     } else {
@@ -38,7 +44,11 @@ pub(super) fn without_retired(
             .filter_map(|group| group.without(&tags))
             .collect()
     };
-    Ok(Retirement { groups, packages })
+    Ok(Retirement {
+        groups,
+        packages,
+        lost,
+    })
 }
 
 /// The tags left to attribute, and the packages whose tags were set aside.
@@ -46,6 +56,9 @@ pub(super) fn without_retired(
 pub(super) struct Retirement {
     pub(super) groups: Vec<CommitTags>,
     pub(super) packages: Vec<RetiredPackage>,
+    /// Absent packages whose manifest is now a link to nowhere, as `check`
+    /// refuses them: tags set aside, but not listed as retired.
+    pub(super) lost: Vec<String>,
 }
 
 /// Each absent name's tags with the version each states, and the commit of its
@@ -57,15 +70,23 @@ struct Absent<'a> {
     tags: Vec<(&'a str, Version)>,
 }
 
+/// The tags set aside, and what [`Retirement`] says of their packages.
+#[derive(Default)]
+struct Retired {
+    tags: BTreeSet<String>,
+    packages: Vec<RetiredPackage>,
+    lost: Vec<String>,
+}
+
 fn retired_tags(
     git: &Git,
     workspace: &Workspace,
     tag_managed: &BTreeSet<PackageId>,
     groups: &[CommitTags],
-) -> Result<(BTreeSet<String>, Vec<RetiredPackage>), CliError> {
+) -> Result<Retired, CliError> {
     let absent = absent_names(groups, workspace);
     if absent.is_empty() {
-        return Ok((BTreeSet::new(), Vec::new()));
+        return Ok(Retired::default());
     }
     let tagged: BTreeSet<PackageId> = groups
         .iter()
@@ -78,6 +99,7 @@ fn retired_tags(
         .collect();
     let mut retired = BTreeMap::new();
     let mut packages = Vec::new();
+    let mut lost_manifests = Vec::new();
     for (name, found) in absent {
         let commit = Commit::from_tag_listing(found.commit)?;
         if let Some(heir) = renamed_to(git, &heirs, &name, &commit)? {
@@ -88,12 +110,15 @@ fn retired_tags(
                 commit.as_str(),
             )));
         }
-        if let Some(ecosystem) = declared(git, &name, &commit)? {
-            packages.push(RetiredPackage::new(
-                PackageId::new(ecosystem, &name),
-                found.newest,
-                found.tag.to_owned(),
-            ));
+        if let Some(declared) = declared(git, &name, &commit)? {
+            match lost(git, &name, &declared.manifests, found.tag) {
+                Some(lost) => lost_manifests.push(lost),
+                None => packages.push(RetiredPackage::new(
+                    PackageId::new(declared.ecosystem, &name),
+                    found.newest,
+                    found.tag.to_owned(),
+                )),
+            }
             retired.extend(
                 found
                     .tags
@@ -103,7 +128,11 @@ fn retired_tags(
         }
     }
     RetiredPackage::canonical(&mut packages);
-    Ok((refusing_bare_twins(groups, retired)?, packages))
+    Ok(Retired {
+        tags: refusing_bare_twins(groups, retired)?,
+        packages,
+        lost: lost_manifests,
+    })
 }
 
 /// Tags naming no workspace package, by name, each with its highest version's
@@ -169,14 +198,51 @@ fn renamed_to<'a>(
     Ok(None)
 }
 
-/// The ecosystem of a manifest at `commit` that declared `name`, if any. A tag
-/// no manifest explains is not a removed package's, so the leftover look keeps
-/// it.
-fn declared(git: &Git, name: &str, commit: &Commit) -> Result<Option<Ecosystem>, CliError> {
+/// Why `name`, absent from the workspace, may not be gone: the manifest that
+/// last declared it is now a link to nowhere, which discovery skips.
+///
+/// # Errors
+///
+/// A tag's commit or a manifest at it that cannot be read.
+pub(super) fn lost_manifest(
+    git: &Git,
+    workspace: &Workspace,
+    groups: &[CommitTags],
+    name: &str,
+) -> Result<Option<String>, CliError> {
+    let Some(found) = absent_names(groups, workspace).remove(name) else {
+        return Ok(None);
+    };
+    let commit = Commit::from_tag_listing(found.commit)?;
+    Ok(declared(git, name, &commit)?
+        .and_then(|declared| lost(git, name, &declared.manifests, found.tag)))
+}
+
+/// The first of `manifests` the working tree has as a link to nowhere.
+fn lost(git: &Git, name: &str, manifests: &[String], tag: &str) -> Option<String> {
+    let dir = git.tree_dir()?;
+    let (path, target) = manifests.iter().find_map(|manifest| {
+        let path = Path::new(manifest);
+        match read_regular(dir, path) {
+            Ok(Found::Dangling(target)) => Some((path, target)),
+            _ => None,
+        }
+    })?;
+    Some(format!(
+        "{}, so `{name}`, last released as `{tag}`, would read as removed from the workspace; point the link at its manifest, or remove the link if `{name}` is gone",
+        dangling_link(path, target.as_deref())
+    ))
+}
+
+/// The ecosystem and path of a manifest at `commit` that declared `name`, if
+/// any. A tag no manifest explains is not a removed package's, so the leftover
+/// look keeps it.
+fn declared(git: &Git, name: &str, commit: &Commit) -> Result<Option<Declared>, CliError> {
     let Some(hits) = git.matched_paths(Op::ManifestsNaming { commit, name })? else {
         return Ok(None);
     };
     let prefix = format!("{}:", commit.as_str());
+    let mut declared: Option<Declared> = None;
     for hit in &hits {
         let path = hit.strip_prefix(&prefix).unwrap_or(hit);
         let file = path.rsplit_once('/').map_or(path, |(_, file)| file);
@@ -188,10 +254,23 @@ fn declared(git: &Git, name: &str, commit: &Commit) -> Result<Option<Ecosystem>,
         };
         let text = git.text(Op::BlobText { commit, path })?;
         if declared_name(file, &text).as_deref() == Some(name) {
-            return Ok(Some(ecosystem));
+            declared
+                .get_or_insert(Declared {
+                    ecosystem,
+                    manifests: Vec::new(),
+                })
+                .manifests
+                .push(path.to_owned());
         }
     }
-    Ok(None)
+    Ok(declared)
+}
+
+/// The first declaring manifest's ecosystem, and every manifest that declared
+/// the name: an example or fixture may declare it beside the member.
+struct Declared {
+    ecosystem: Ecosystem,
+    manifests: Vec<String>,
 }
 
 fn unreadable(name: &str, path: &str, commit: &Commit, why: &str) -> CliError {

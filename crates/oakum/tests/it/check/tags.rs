@@ -901,20 +901,189 @@ fn a_tag_that_would_not_read_back_is_not_offered() {
     assert!(!stderr.contains("git tag"), "{stderr}");
 }
 
-/// A link to nowhere is a changelog oakum looked for and could not resolve,
-/// not one that was never there.
+/// pnpm skips a member whose manifest is a link to nowhere, so a released
+/// package that only lost its manifest would read as removed: refused, naming
+/// the link, where a removed one stays history.
 #[cfg(unix)]
 #[test]
-fn a_dangling_changelog_symlink_on_a_placeholder_is_unverified() {
+fn a_released_member_whose_manifest_dangles_is_not_retired() {
+    let pnpm_pair = |label: &str| {
+        let root = temp_git_repo(label);
+        write_pinned_config(&root, BINARY_VERSION, "");
+        fs::write(
+            root.join("package.json"),
+            "{\"name\":\"root\",\"private\":true}\n",
+        )
+        .expect("root");
+        fs::write(
+            root.join("pnpm-workspace.yaml"),
+            "packages:\n  - 'packages/*'\n",
+        )
+        .expect("workspace");
+        for name in ["a", "b"] {
+            fs::create_dir_all(root.join("packages").join(name)).expect("dir");
+            fs::write(
+                root.join("packages").join(name).join("package.json"),
+                format!("{{\"name\":\"{name}\",\"version\":\"1.0.0\"}}\n"),
+            )
+            .expect("manifest");
+        }
+        commit(&root, "init");
+        for tag in ["a@1.0.0", "b@1.0.0"] {
+            git(&root, &["tag", "-a", tag, "-m", tag]);
+        }
+        root
+    };
+    let lost = "`packages/b/package.json` is a symlink to `nowhere.json`, which does not exist, so `b`, last released as `b@1.0.0`, would read as removed";
+
+    let removed = pnpm_pair("member-removed");
+    fs::remove_dir_all(removed.join("packages/b")).expect("remove b");
+    commit(&removed, "remove b");
+    let (code, _, stderr) = oakum_exit(&removed, &["check"]);
+    assert_eq!(code, Some(0), "{stderr}");
+
+    let root = pnpm_pair("member-dangling");
+    fs::remove_file(root.join("packages/b/package.json")).expect("unlink");
+    std::os::unix::fs::symlink("nowhere.json", root.join("packages/b/package.json")).expect("link");
+    commit(&root, "lose b's manifest");
+    let (code, _, stderr) = oakum_exit(&root, &["check"]);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(stderr.contains(lost), "{stderr}");
+
+    // Releasing `a` alone needs nothing of `b`'s; only `check` names it.
+    fs::write(root.join(".changeset/a.md"), "---\na: patch\n---\nfix\n").expect("bump");
+    commit(&root, "bump a");
+    for (command, expected) in [("version", 0), ("status", 0), ("check", 1)] {
+        let (code, _, stderr) = oakum_exit(&root, &[command]);
+        assert_eq!(code, Some(expected), "{command}: {stderr}");
+        assert_eq!(
+            stderr.contains(lost),
+            command == "check",
+            "{command}: {stderr}"
+        );
+    }
+
+    let root = pnpm_pair("member-dangling-bumped");
+    fs::remove_file(root.join("packages/b/package.json")).expect("unlink");
+    std::os::unix::fs::symlink("nowhere.json", root.join("packages/b/package.json")).expect("link");
+    fs::write(root.join(".changeset/fix.md"), "---\nb: patch\n---\nfix\n").expect("bump");
+    commit(&root, "lose b's manifest, bump b");
+    for command in ["version", "status", "check"] {
+        let (code, _, stderr) = oakum_exit(&root, &[command]);
+        assert_eq!(code, Some(1), "{command}: {stderr}");
+        assert!(stderr.contains(lost), "{command}: {stderr}");
+    }
+}
+
+/// An example that declares the same name beside the member, and sorts first,
+/// does not hide the member's lost manifest.
+#[cfg(unix)]
+#[test]
+fn a_lost_manifest_is_found_past_an_example_declaring_the_name() {
+    let root = temp_git_repo("member-dangling-beside-example");
+    write_pinned_config(&root, BINARY_VERSION, "");
+    fs::write(
+        root.join("package.json"),
+        "{\"name\":\"root\",\"private\":true}\n",
+    )
+    .expect("root");
+    fs::write(
+        root.join("pnpm-workspace.yaml"),
+        "packages:\n  - 'packages/*'\n",
+    )
+    .expect("workspace");
+    for (dir, name) in [
+        ("examples/b", "b"),
+        ("packages/a", "a"),
+        ("packages/b", "b"),
+    ] {
+        fs::create_dir_all(root.join(dir)).expect("dir");
+        fs::write(
+            root.join(dir).join("package.json"),
+            format!("{{\"name\":\"{name}\",\"version\":\"1.0.0\"}}\n"),
+        )
+        .expect("manifest");
+    }
+    commit(&root, "init");
+    for tag in ["a@1.0.0", "b@1.0.0"] {
+        git(&root, &["tag", "-a", tag, "-m", tag]);
+    }
+    fs::remove_file(root.join("packages/b/package.json")).expect("unlink");
+    std::os::unix::fs::symlink("nowhere.json", root.join("packages/b/package.json")).expect("link");
+    commit(&root, "lose b's manifest");
+
+    let (code, _, stderr) = oakum_exit(&root, &["check"]);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(
+        stderr.contains("`packages/b/package.json` is a symlink to `nowhere.json`"),
+        "{stderr}"
+    );
+}
+
+/// A lost manifest is one finding among the tags look's, not one that hides
+/// the rest: `b` moved and renamed `c` still owes its first tag.
+#[cfg(unix)]
+#[test]
+fn a_lost_manifest_leaves_the_other_tag_findings_named() {
+    let root = temp_git_repo("member-renamed-elsewhere");
+    write_pinned_config(&root, BINARY_VERSION, "");
+    fs::write(
+        root.join("package.json"),
+        "{\"name\":\"root\",\"private\":true}\n",
+    )
+    .expect("root");
+    fs::write(
+        root.join("pnpm-workspace.yaml"),
+        "packages:\n  - 'packages/*'\n",
+    )
+    .expect("workspace");
+    fs::create_dir_all(root.join("packages/b")).expect("dir");
+    fs::write(
+        root.join("packages/b/package.json"),
+        "{\"name\":\"b\",\"version\":\"1.0.0\"}\n",
+    )
+    .expect("manifest");
+    commit(&root, "init");
+    git(&root, &["tag", "-a", "b@1.0.0", "-m", "b@1.0.0"]);
+    fs::create_dir_all(root.join("packages/c")).expect("dir");
+    fs::write(
+        root.join("packages/c/package.json"),
+        "{\"name\":\"c\",\"version\":\"1.0.0\"}\n",
+    )
+    .expect("manifest");
+    fs::remove_file(root.join("packages/b/package.json")).expect("unlink");
+    std::os::unix::fs::symlink("nowhere.json", root.join("packages/b/package.json")).expect("link");
+    commit(&root, "move b to c");
+
+    let (code, _, stderr) = oakum_exit(&root, &["check"]);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(
+        stderr.contains("`packages/b/package.json` is a symlink to `nowhere.json`"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("never released"), "{stderr}");
+}
+
+/// A link to nowhere holds no section, as an absent changelog holds none; the
+/// tags look reads a placeholder no plan releases the same way for both.
+#[cfg(unix)]
+#[test]
+fn a_dangling_changelog_on_a_placeholder_reads_as_absent() {
+    let absent = temp_git_repo("absent-changelog");
+    write_pinned_config(&absent, BINARY_VERSION, "");
+    cargo_package(&absent, "demo", "0.1.0");
+    commit(&absent, "init");
+    let (absent_code, absent_tags, _) = tags_row(&absent);
+
     let root = temp_git_repo("dangling-changelog");
     write_pinned_config(&root, BINARY_VERSION, "");
     cargo_package(&root, "demo", "0.1.0");
     std::os::unix::fs::symlink("docs/CHANGES.md", root.join("CHANGELOG.md")).expect("symlink");
     commit(&root, "init");
     let (code, tags, stderr) = tags_row(&root);
-    assert_eq!(code, Some(2), "{stderr}");
-    assert_eq!(tags["outcome"], "unverified", "{tags}");
-    assert!(tags.to_string().contains("symlink"), "{tags}");
+    assert_eq!(code, absent_code, "{stderr}");
+    assert_eq!(tags["outcome"], absent_tags["outcome"], "{tags}");
+    assert!(!tags.to_string().contains("symlink"), "{tags}");
 }
 
 /// The tags look confirms the root it reads tags under before its first git

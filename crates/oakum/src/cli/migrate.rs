@@ -22,7 +22,7 @@ use super::migrate_compare::{compare_plans, plan_fingerprint, PlanFingerprint};
 use super::workspace::try_discover_workspace;
 
 use super::binary_version;
-use super::changelog::foreign_changelogs;
+use super::changelog::{dangling_changelogs, foreign_changelogs};
 use super::config::{read_config_source, LoadedConfig};
 use super::detect_tools;
 use super::fs::{read_text, report_stray_staging, write_file_via_rename};
@@ -436,9 +436,10 @@ fn foreign_changelog_reports(
         return Ok(Vec::new());
     };
     let config = LoadedConfig::from_parsed(repo, oakum::config::OakumConfig::defaults(), "")?;
-    Ok(foreign_changelogs(repo.dir(), workspace, |package| {
-        config.version_managed(package)
-    })?)
+    let managed = |package: &oakum::plan::Package| config.version_managed(package);
+    let mut reports = foreign_changelogs(repo.dir(), workspace, managed)?;
+    reports.extend(dangling_changelogs(repo.dir(), workspace, managed)?);
+    Ok(reports)
 }
 
 /// `body` with single-quoted frontmatter keys written double-quoted, which

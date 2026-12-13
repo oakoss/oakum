@@ -20,7 +20,7 @@ use semver::Version;
 use serde::Serialize;
 
 use super::config::LoadedConfig;
-use super::fs::{read_resolved_text, repo_path_display};
+use super::fs::{dangling_link, read_resolved, read_resolved_text, repo_path_display, Found};
 use super::git::Git;
 use super::markdown::{indent_columns, Hidden};
 use super::refusals::{Refusals, Stop};
@@ -398,17 +398,12 @@ pub(super) fn has_version_section(
     owner: Owner,
 ) -> Result<bool, CliError> {
     let path = changelog_path(package);
-    let Some(text) = read_resolved_text(dir, &path)? else {
-        // Absent means no section; a link to nowhere means the look failed.
-        if dir.symlink_metadata(&path).is_ok() {
-            return Err(CliError::unverified(format!(
-                "unverified: `{}` is a symlink whose target does not exist",
-                repo_path_display(&path)
-            )));
-        }
-        return Ok(false);
-    };
-    section_or_refusal(&path, &text, owner, package.version())
+    match read_resolved(dir, &path)? {
+        Found::Text(text) => section_or_refusal(&path, &text, owner, package.version()),
+        // A link to nowhere holds no section either; the write `version`
+        // plans is where it is refused.
+        Found::Absent | Found::Dangling(_) => Ok(false),
+    }
 }
 
 /// Whether the changelog has a section, read as [`version_section`] reads
@@ -1077,38 +1072,52 @@ pub(super) fn foreign_changelogs(
     workspace: &Workspace,
     managed: impl Fn(&Package) -> bool,
 ) -> Result<Vec<String>, Box<dyn std::error::Error>> {
-    let mut seen = BTreeSet::new();
     let mut reports = Vec::new();
-    for package in workspace.packages().filter(|package| managed(package)) {
-        let path = changelog_path(package);
-        if !seen.insert(path.clone()) {
-            continue;
-        }
-        match read_text(dir, &path)? {
-            Some(text) => {
-                if let Some(refusal) = splice_refusal(&text) {
-                    reports.push(format!("{}; {}", refusal.reason(&path), refusal.fix()));
-                }
+    for path in changelog_paths(workspace, managed) {
+        // A link to nowhere is refused by the write `version` plans, and only
+        // for a package it releases; absent is one it will create.
+        if let Some(text) = read_text(dir, &path)? {
+            if let Some(refusal) = splice_refusal(&text) {
+                reports.push(format!("{}; {}", refusal.reason(&path), refusal.fix()));
             }
-            // Absent is a changelog `version` will create; a link to nowhere is
-            // one it cannot write.
-            None => match dir.symlink_metadata(&path) {
-                Ok(_) => reports.push(format!(
-                    "{} is a symlink whose target does not exist; point it at a file, or remove it",
-                    repo_path_display(&path)
-                )),
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-                Err(err) => {
-                    return Err(std::io::Error::new(
-                        err.kind(),
-                        format!("failed to inspect {}: {err}", repo_path_display(&path)),
-                    )
-                    .into());
-                }
-            },
         }
     }
     Ok(reports)
+}
+
+/// The changelogs of `managed` packages that are links to nowhere, each as
+/// `reason; fix`: what `migrate` leaves for the next release to trip on.
+///
+/// # Errors
+///
+/// A changelog that cannot be read.
+pub(super) fn dangling_changelogs(
+    dir: &Dir,
+    workspace: &Workspace,
+    managed: impl Fn(&Package) -> bool,
+) -> Result<Vec<String>, CliError> {
+    let mut reports = Vec::new();
+    for path in changelog_paths(workspace, managed) {
+        if let Found::Dangling(target) = read_resolved(dir, &path)? {
+            reports.push(format!(
+                "{}; point it at a file, or remove it",
+                dangling_link(&path, target.as_deref())
+            ));
+        }
+    }
+    Ok(reports)
+}
+
+/// Each `managed` package's changelog once: packages sharing a directory
+/// share the file.
+fn changelog_paths(workspace: &Workspace, managed: impl Fn(&Package) -> bool) -> Vec<PathBuf> {
+    let mut seen = BTreeSet::new();
+    workspace
+        .packages()
+        .filter(|package| managed(package))
+        .map(changelog_path)
+        .filter(|path| seen.insert(path.clone()))
+        .collect()
 }
 
 fn starts_with_title(text: &str) -> bool {

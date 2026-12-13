@@ -3431,11 +3431,12 @@ fn every_status_field_the_skill_names_is_in_the_document() {
 #[test]
 fn status_is_unverified_when_planning_cannot_read() {
     let (root, pkg) = plugin_repo("blocked-unread", &[], PLUGIN_VERSION_KEY);
-    std::os::unix::fs::symlink("gone.json", pkg.join(".claude-plugin/plugin.json")).expect("link");
+    std::os::unix::fs::symlink("plugin.json", pkg.join(".claude-plugin/plugin.json"))
+        .expect("loop");
     let (code, stdout, stderr) = support::fixture::oakum_exit(&pkg, &["status", "--json"]);
     assert_eq!(code, Some(2), "{stderr}");
     assert!(
-        stderr.contains("symlink whose target does not exist"),
+        stderr.contains("Too many levels of symbolic links"),
         "{stderr}"
     );
     assert!(stdout.is_empty(), "{stdout}");
@@ -3505,21 +3506,72 @@ fn one_missing_extra_file_is_one_refusal() {
     );
 }
 
-/// A link to nowhere where an extra file should be is a read that failed,
-/// not a file to report missing.
+/// A bump file naming a package the workspace lacks stays that refusal when
+/// the history that might explain the absence cannot be read.
 #[cfg(unix)]
 #[test]
-fn a_dangling_extra_file_link_is_not_missing() {
+fn an_unknown_package_is_refused_when_history_is_unread() {
+    let source = untagged_workspace("unknown-shallow-source", &[("alpha", "0.1.0", "", None)]);
+    fs::write(
+        source.join(".changeset/typo.md"),
+        "---\nnot-a-package: patch\n---\nfix\n",
+    )
+    .expect("bump");
+    support::fixture::commit(&source, "bump file");
+    let parent = support::fixture::plain_repo("version", "unknown-shallow");
+    let url = format!("file://{}", source.display());
+    support::fixture::git(&parent, &["clone", "-q", "--depth", "1", &url, "clone"]);
+    let clone = parent.join("clone");
+
+    for command in ["status", "version"] {
+        let (code, _, stderr) = support::fixture::oakum_exit(&clone, &[command]);
+        assert_eq!(code, Some(1), "{command}: {stderr}");
+        assert!(
+            stderr.contains(
+                "bump file `typo.md` names package `not-a-package`, which is not in the workspace"
+            ),
+            "{command}: {stderr}"
+        );
+    }
+}
+
+/// A bump file that is a link to nowhere is named as one, with its target,
+/// not as a file that disappeared mid-read.
+#[cfg(unix)]
+#[test]
+fn a_dangling_bump_file_names_its_target() {
+    let root = temp_repo("dangling-bump-file");
+    cargo_package(&root, "demo", "0.1.0");
+    std::os::unix::fs::symlink("gone.md", root.join(".changeset/fix.md")).expect("link");
+    let named = "`.changeset/fix.md` is a symlink to `gone.md`, which does not exist";
+    for command in ["version", "check", "status"] {
+        let (code, stdout, stderr) = support::fixture::oakum_exit(&root, &[command]);
+        let said = format!("{stdout}{stderr}");
+        assert_eq!(code, Some(1), "{command}: {said}");
+        assert!(said.contains(named), "{command}: {said}");
+        assert!(!said.contains("disappeared"), "{command}: {said}");
+    }
+}
+
+/// A link to nowhere where an extra file should be is refused as one, naming
+/// its target, rather than reported missing or as a look that did not finish.
+#[cfg(unix)]
+#[test]
+fn a_dangling_extra_file_link_is_refused_as_one() {
     let (_root, pkg) = plugin_repo("refused-dangling-extra", &[], PLUGIN_VERSION_KEY);
     std::os::unix::fs::symlink("gone.json", pkg.join(".claude-plugin/plugin.json")).expect("link");
-    let output = oakum(&pkg).arg("version").output().expect("run");
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(output.status.code(), Some(1), "{stderr}");
-    assert!(
-        stderr.contains("plugin.json is a symlink whose target does not exist"),
-        "{stderr}"
-    );
-    assert!(!stderr.contains("is missing"), "{stderr}");
+    let named = "plugin.json` is a symlink to `gone.json`, which does not exist";
+    for (command, expected) in [("version", 1), ("check", 1), ("status", 0)] {
+        let (code, stdout, stderr) = support::fixture::oakum_exit(&pkg, &[command]);
+        let said = format!("{stdout}{stderr}");
+        assert_eq!(code, Some(expected), "{command}: {said}");
+        assert!(said.contains(named), "{command}: {said}");
+        assert!(!said.contains("is missing"), "{command}: {said}");
+        assert!(
+            !said.contains("unverified: extra-files"),
+            "{command}: {said}"
+        );
+    }
 }
 
 /// Each package's changelog entry is refused in the same run.
@@ -5455,7 +5507,7 @@ fn unreadable_tags_name_an_unread_placeholder_changelog_too() {
         "hand-set-shallow-placeholder-source",
         &[("alpha", "0.1.1", "", None), ("beta", "0.1.0", "", None)],
     );
-    std::os::unix::fs::symlink("missing.md", source.join("beta/CHANGELOG.md")).expect("symlink");
+    std::os::unix::fs::symlink("CHANGELOG.md", source.join("beta/CHANGELOG.md")).expect("loop");
     bump(&source, "all.md", &["alpha", "beta"]);
     support::fixture::commit(&source, "bump file");
     let parent = support::fixture::plain_repo("version", "hand-set-shallow-placeholder");
@@ -5468,30 +5520,29 @@ fn unreadable_tags_name_an_unread_placeholder_changelog_too() {
     assert_eq!(code, Some(2), "{stderr}");
     assert!(
         stderr.contains(
-            "unverified: shallow clone; fetch full history before reading tags\n  also unverified: `beta/CHANGELOG.md` is a symlink whose target does not exist"
+            "unverified: shallow clone; fetch full history before reading tags\n  also unverified: failed to read `beta/CHANGELOG.md`: Too many levels of symbolic links"
         ),
         "{stderr}"
     );
 }
 
-/// A dangling changelog link is unreadable for both reads of a placeholder.
+/// A dangling placeholder changelog holds no earlier release, as an absent one
+/// holds none, so the plan is blocked only at the write `version` refuses.
 #[cfg(unix)]
 #[test]
-fn a_dangling_placeholder_changelog_leaves_the_plan_unverified() {
+fn a_dangling_placeholder_changelog_is_refused_at_its_write() {
     let root = untagged_repo("hand-set-placeholder-dangling", "0.1.0", None);
     support::fixture::git(&root, &["tag", "v0.0.1"]);
     std::os::unix::fs::symlink("missing.md", root.join("CHANGELOG.md")).expect("symlink");
+    let named = "`CHANGELOG.md` is a symlink to `missing.md`, which does not exist";
 
     let (code, stdout, stderr) = support::fixture::oakum_exit(&root, &["status", "--json"]);
-    assert_eq!(code, Some(2), "{stderr}");
-    assert!(
-        stderr.contains("symlink whose target does not exist"),
-        "{stderr}"
-    );
-    assert!(stdout.is_empty(), "{stdout}");
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(stdout.contains(named), "{stdout}");
 
     let (code, _, stderr) = support::fixture::oakum_exit(&root, &["version"]);
-    assert_eq!(code, Some(2), "{stderr}");
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(stderr.contains(named), "{stderr}");
 }
 
 /// A placeholder changelog that was read, and that `version` refuses for
@@ -5576,8 +5627,8 @@ fn a_package_that_is_not_tag_managed_is_bumped() {
 }
 
 /// A changelog symlink oakum cannot use is named as one: a dangling one, which
-/// leaves the plan unverified, one that leads out of the repository, and an
-/// absolute one, which cap-std refuses even when it names a file inside.
+/// is refused, one that leads out of the repository, and an absolute one,
+/// which cap-std refuses even when it names a file inside.
 #[cfg(unix)]
 #[test]
 fn a_changelog_symlink_oakum_cannot_use_is_named() {
@@ -5589,9 +5640,9 @@ fn a_changelog_symlink_oakum_cannot_use_is_named() {
     symlink("missing.md", root.join("CHANGELOG.md")).unwrap();
     write_patch_changeset(&root, "demo");
     let (code, _, stderr) = support::fixture::oakum_exit(&root, &["version"]);
-    assert_eq!(code, Some(2), "{stderr}");
+    assert_eq!(code, Some(1), "{stderr}");
     assert!(
-        stderr.contains("`CHANGELOG.md` is a symlink whose target does not exist"),
+        stderr.contains("`CHANGELOG.md` is a symlink to `missing.md`, which does not exist"),
         "{stderr}"
     );
 

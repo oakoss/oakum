@@ -5,7 +5,7 @@ use std::io;
 use std::path::Path;
 
 use clap::Args;
-use oakum::changeset::{is_bump_file_name, load_bump_files, MalformedBumpFile};
+use oakum::changeset::{is_bump_file_name, load_bump_files, MalformedBumpFile, UnknownReason};
 use oakum::config::DependencyUpdates;
 use oakum::plan::{BumpFile, BumpLevel, DependencyUpdate, Package, PackageId, Workspace};
 use oakum::state::{ReleaseState, ReleasingCommit, UnresolvedScope};
@@ -20,7 +20,7 @@ use super::config::{
 };
 use super::coverage::Standing;
 use super::deliver_out;
-use super::fs::{repo_path_display, resolve_capability_path};
+use super::fs::{dangling_link, repo_path_display, resolve_capability_path};
 use super::generate::{commit_intents, CommitIntents, CommitRanges, CommitTypes};
 use super::git::Git;
 use super::repository::{self, Repository};
@@ -302,7 +302,9 @@ fn load_intent(
     };
     match config.plan_intent_source()? {
         PlanIntentSource::ChangeFiles => Ok(PlanIntent {
-            files: load_change_files(repo, workspace)?,
+            files: load_change_files(repo, workspace, |name| {
+                history.lost_manifest(git, workspace, name)
+            })?,
             updates,
             commit_types: None,
             dropped: DroppedIntent {
@@ -481,7 +483,13 @@ fn ranges_since(
     Ok((CommitRanges::new(bases), awaiting_tag))
 }
 
-fn load_change_files(repo: &Repository, workspace: &Workspace) -> Result<Vec<BumpFile>, CliError> {
+/// `lost` says why a package a bump file names, absent from the workspace,
+/// may only have lost its manifest.
+fn load_change_files(
+    repo: &Repository,
+    workspace: &Workspace,
+    lost: impl Fn(&str) -> Result<Option<String>, CliError>,
+) -> Result<Vec<BumpFile>, CliError> {
     let dir = repo.dir();
     match dir.symlink_metadata(".changeset") {
         Ok(_) => {}
@@ -519,6 +527,16 @@ fn load_change_files(repo: &Repository, workspace: &Workspace) -> Result<Vec<Bum
         match dir.metadata(&relative) {
             Ok(meta) if meta.is_file() => {}
             Ok(_) => continue,
+            // Listed, so present: a link to nowhere, not a file gone mid-read.
+            Err(err)
+                if err.kind() == io::ErrorKind::NotFound
+                    && dir.symlink_metadata(&relative).is_ok() =>
+            {
+                return Err(CliError::new(dangling_link(
+                    &relative,
+                    dir.read_link(&relative).ok().as_deref(),
+                )));
+            }
             Err(err) if err.kind() == io::ErrorKind::NotFound => {
                 return Err(CliError::new(format!(
                     "failed to read `{}`: file disappeared",
@@ -548,7 +566,21 @@ fn load_change_files(repo: &Repository, workspace: &Workspace) -> Result<Vec<Bum
             .map(|(name, body)| (name.as_str(), body.as_str())),
         workspace,
     )
-    .map_err(|err| CliError::new(err.to_string()))?;
+    .map_err(|err| {
+        if err.unknown.reason != UnknownReason::Missing {
+            return CliError::new(err.to_string());
+        }
+        // The refusal stands whatever the lookup finds; it only adds a cause.
+        match lost(&err.unknown.name) {
+            Ok(Some(lost)) => CliError::new(format!("{err}; also {lost}")),
+            Ok(None) => CliError::new(err.to_string()),
+            Err(unread) => CliError::new(format!(
+                "{err}; also could not read whether `{}` only lost its manifest: {}",
+                err.unknown.name,
+                unread.detail()
+            )),
+        }
+    })?;
 
     refuse_malformed(&loaded.malformed)?;
     Ok(loaded.files)

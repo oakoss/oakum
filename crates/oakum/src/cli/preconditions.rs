@@ -10,7 +10,7 @@ use clap::Args;
 
 use oakum::plan::aggregate::BumpFile;
 use oakum::plan::{Package, PackageId, PackageManager, Reading, Workspace};
-use oakum::state::{BlockedReason, ChangedPackage, HandSet, RetiredPackage};
+use oakum::state::{ChangedPackage, HandSet, RetiredPackage};
 use oakum::tags::{Behind, Drift, Untagged};
 use semver::Version;
 use serde::Serialize;
@@ -598,6 +598,17 @@ fn remote_look(lookback: u32) -> Look {
     }
 }
 
+/// `check`'s alone: a run releasing another package does not need the manifest.
+fn lost_manifests(invocation: &Invocation) -> Result<Vec<Refusal>, CliError> {
+    Ok(invocation
+        .history
+        .retirement(invocation.git, &invocation.workspace, invocation.config)?
+        .lost
+        .iter()
+        .map(|lost| Refusal::bare(CliError::new(lost.clone())))
+        .collect())
+}
+
 /// Pending tags are a finding like the others and compete with them on that
 /// footing; the detail travels with the refusal, one block.
 fn look_tags_and_pending(
@@ -621,6 +632,7 @@ fn look_tags_and_pending(
         .into_iter()
         .chain(refuse_if_behind(&tags))
         .chain(unread)
+        .chain(lost_manifests(context.invocation)?)
         .collect();
     let report = LookReport {
         retired: Some(tags.retired.clone()),
@@ -960,24 +972,8 @@ fn evaluate_version(context: &LookContext<'_>) -> LookReport {
             .into_iter()
             .collect(),
     );
-    match look.stopped {
-        // The changelogs look already names every changelog `version` cannot
-        // append to; this look points there rather than naming it twice, and a
-        // read it gave up on names only that one.
-        Some((Some(BlockedReason::Changelog), _))
-            if changelog::foreign_changelogs(
-                context.invocation.repo.dir(),
-                &context.invocation.workspace,
-                |package| context.invocation.config.version_managed(package),
-            )
-            .is_ok_and(|reports| !reports.is_empty()) =>
-        {
-            report.refusals.push(Refusal::bare(CliError::unverified(
-                "unverified: `oakum version`'s planning stopped at a changelog, so nothing past it was read; the changelogs look names the ones it cannot append to",
-            )));
-        }
-        Some((_, stop)) => report.refusals.push(Refusal::bare(stop)),
-        None => {}
+    if let Some((_, stop)) = look.stopped {
+        report.refusals.push(Refusal::bare(stop));
     }
     if !look.lifted.is_empty() {
         report.lines = std::iter::once(format!(

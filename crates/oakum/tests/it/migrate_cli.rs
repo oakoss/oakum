@@ -909,7 +909,9 @@ fn a_dangling_symlink_at_a_source_config_is_reported_not_read_as_absent() {
     let output = migrate(&root);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains("is a symlink whose target does not exist"),
+        stderr.contains(
+            "`.changeset/config.json` is a symlink to `./nope.json`, which does not exist"
+        ),
         "names what it found rather than treating it as absent: {stderr}"
     );
 }
@@ -4687,7 +4689,7 @@ fn a_dangling_changelog_symlink_is_a_remaining_step() {
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
         stdout.contains(
-            "- CHANGELOG.md is a symlink whose target does not exist; point it at a file, or remove it"
+            "- `CHANGELOG.md` is a symlink to `docs/CHANGELOG.md`, which does not exist; point it at a file, or remove it"
         ),
         "{stdout}"
     );

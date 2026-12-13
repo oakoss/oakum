@@ -490,7 +490,7 @@ pub(super) fn write_file_exclusive(dir: &Dir, target: &Path, body: &str) -> io::
                     .metadata(target)
                     .is_err_and(|err| err.kind() == io::ErrorKind::NotFound);
             let message = if dangling {
-                format!("`{shown}` is a symlink whose target does not exist")
+                dangling_link(target, dir.read_link(target).ok().as_deref())
             } else {
                 format!("failed to create `{shown}`: {err}")
             };
@@ -525,14 +525,51 @@ pub(super) enum ReadFailure {
     Read(io::Error),
 }
 
-/// The text at `path`, or `None` when nothing opens there: an absent file or a
-/// dangling symlink, which each reader treats by its own policy. The open is
+/// What [`read_regular`] found where nothing failed. A dangling symlink opens
+/// as `NotFound`, as an absent file does, and the two mean opposite things:
+/// one is a file that was never there, the other one oakum could not resolve.
+pub(super) enum Found {
+    Text(String),
+    Absent,
+    /// The link's target as it is spelled, when it can be read.
+    Dangling(Option<PathBuf>),
+}
+
+impl Found {
+    /// The text, with absent and dangling alike `None`.
+    pub(super) fn text(self) -> Option<String> {
+        match self {
+            Self::Text(text) => Some(text),
+            Self::Absent | Self::Dangling(_) => None,
+        }
+    }
+}
+
+/// How every reader names a symlink to nothing: the link, and where it points.
+pub(super) fn dangling_link(path: &Path, target: Option<&Path>) -> String {
+    let shown = repo_path_display(path);
+    match target {
+        Some(target) => format!(
+            "`{shown}` is a symlink to `{}`, which does not exist",
+            target.display()
+        ),
+        None => format!("`{shown}` is a symlink whose target does not exist"),
+    }
+}
+
+/// The text at `path`, or what stands there instead. The open is
 /// non-blocking and the file type is checked after it, so a FIFO swapped in
 /// mid-look cannot stall the read.
-pub(super) fn read_regular(dir: &Dir, path: &Path) -> Result<Option<String>, ReadFailure> {
+pub(super) fn read_regular(dir: &Dir, path: &Path) -> Result<Found, ReadFailure> {
     let mut file = match open_read_only(dir, path) {
         Ok(file) => file,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            return Ok(if dir.symlink_metadata(path).is_ok() {
+                Found::Dangling(dir.read_link(path).ok())
+            } else {
+                Found::Absent
+            });
+        }
         Err(err) => return Err(ReadFailure::Open(err)),
     };
     if !file.metadata().map_err(ReadFailure::Inspect)?.is_file() {
@@ -540,7 +577,7 @@ pub(super) fn read_regular(dir: &Dir, path: &Path) -> Result<Option<String>, Rea
     }
     let mut text = String::new();
     file.read_to_string(&mut text).map_err(ReadFailure::Read)?;
-    Ok(Some(text))
+    Ok(Found::Text(text))
 }
 
 /// The text at `path`, or `None` when it is absent.
@@ -552,13 +589,10 @@ pub(super) fn read_regular(dir: &Dir, path: &Path) -> Result<Option<String>, Rea
 pub(super) fn read_text(dir: &Dir, path: &str) -> Result<Option<String>, CliError> {
     let failed = CliError::new;
     match read_regular(dir, Path::new(path)) {
-        // A broken symlink opens as NotFound, as an absent file does, and
-        // the two mean opposite things: one is a config that was never there,
-        // the other is one oakum looked for and could not resolve.
-        Ok(None) if dir.symlink_metadata(path).is_ok() => Err(failed(format!(
-            "`{path}` is a symlink whose target does not exist"
-        ))),
-        Ok(text) => Ok(text),
+        Ok(Found::Dangling(target)) => {
+            Err(failed(dangling_link(Path::new(path), target.as_deref())))
+        }
+        Ok(found) => Ok(found.text()),
         Err(ReadFailure::Open(err)) => Err(failed(format!("failed to open `{path}`: {err}"))),
         Err(ReadFailure::Inspect(err)) => Err(failed(format!("failed to inspect `{path}`: {err}"))),
         Err(ReadFailure::NotRegular) => Err(failed(format!("`{path}` is not a regular file"))),
@@ -566,10 +600,14 @@ pub(super) fn read_text(dir: &Dir, path: &str) -> Result<Option<String>, CliErro
     }
 }
 
-/// The text at `path`, or `None` when nothing resolves there. Unlike
-/// [`read_text`], a dangling symlink reads as absent; a FIFO is still refused
-/// rather than read. Every failure is `unverified`: the look did not happen.
+/// [`read_resolved`] with a dangling symlink read as absent.
 pub(super) fn read_resolved_text(dir: &Dir, path: &Path) -> Result<Option<String>, CliError> {
+    read_resolved(dir, path).map(Found::text)
+}
+
+/// What resolves at `path`; a FIFO is refused rather than read. Every
+/// failure is `unverified`: the look did not happen.
+pub(super) fn read_resolved(dir: &Dir, path: &Path) -> Result<Found, CliError> {
     let unreadable = |err: io::Error| {
         let detail = outside_repository_message(dir, path, &err)
             .unwrap_or_else(|| format!("failed to read `{}`: {err}", repo_path_display(path)));
@@ -864,7 +902,7 @@ mod tests {
             .to_string();
         assert_eq!(
             dangling,
-            "`dangling.md` is a symlink whose target does not exist"
+            "`dangling.md` is a symlink to `gone.md`, which does not exist"
         );
     }
 

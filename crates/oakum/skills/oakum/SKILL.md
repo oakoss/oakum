@@ -52,6 +52,8 @@ For a machine-readable view, read `oakum status --json`. Its exit code stays 0 e
 - `.uncovered[]`: changed packages no bump file covers.
 - `.packages[]`: the planned releases, as `.packages[].name`, `.packages[].from`, `.packages[].to`, and `.packages[].bump`.
 
+A symlink to a file that does not exist, where `oakum version` needs a file (a released package's `CHANGELOG.md`, a declared extra file, or a bump file), is a problem to fix: `version` and `check` exit 1 naming the link and its target, and `status` lists it under `.blocked[]` (a bump file's exits 1 in `status` too). Point the link at a file or remove it. A dangling `CHANGELOG.md` of a package the plan does not release is no finding. A released pnpm package whose `package.json` became a dangling link is refused (`check` exit 1, and `version` and `status` too when a bump file names it), not read as removed. At a changelog or extra file, a symlink loop, a link out of the repository, or a permission error is a read that could not finish (exit 2), except that `version` exits 1 on an extra file; a bump file oakum cannot read exits 1 whatever the cause.
+
 ## Set up and upgrade
 
 To adopt oakum, run `oakum init` and do each `next:` step it prints, including pinning oakum's version (without a pin, `oakum check` and the release commands, such as `oakum add`, `oakum generate`, and `oakum version`, exit 2). Add the workflow it prints (`oakum workflow` prints it again), commit, and run `oakum check --strict`. To come from another release tool, run `oakum migrate` and work through the steps it lists under `remaining`.
