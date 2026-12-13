@@ -490,7 +490,7 @@ pub(super) fn write_file_exclusive(dir: &Dir, target: &Path, body: &str) -> io::
                     .metadata(target)
                     .is_err_and(|err| err.kind() == io::ErrorKind::NotFound);
             let message = if dangling {
-                format!("`{shown}` is a symlink whose target does not exist")
+                dangling_link(target, dir.read_link(target).ok().as_deref())
             } else {
                 format!("failed to create `{shown}`: {err}")
             };
@@ -531,7 +531,8 @@ pub(super) enum ReadFailure {
 pub(super) enum Found {
     Text(String),
     Absent,
-    Dangling,
+    /// The link's target as it is spelled, when it can be read.
+    Dangling(Option<PathBuf>),
 }
 
 impl Found {
@@ -539,8 +540,20 @@ impl Found {
     pub(super) fn text(self) -> Option<String> {
         match self {
             Self::Text(text) => Some(text),
-            Self::Absent | Self::Dangling => None,
+            Self::Absent | Self::Dangling(_) => None,
         }
+    }
+}
+
+/// How every reader names a symlink to nothing: the link, and where it points.
+pub(super) fn dangling_link(path: &Path, target: Option<&Path>) -> String {
+    let shown = repo_path_display(path);
+    match target {
+        Some(target) => format!(
+            "`{shown}` is a symlink to `{}`, which does not exist",
+            target.display()
+        ),
+        None => format!("`{shown}` is a symlink whose target does not exist"),
     }
 }
 
@@ -552,7 +565,7 @@ pub(super) fn read_regular(dir: &Dir, path: &Path) -> Result<Found, ReadFailure>
         Ok(file) => file,
         Err(err) if err.kind() == io::ErrorKind::NotFound => {
             return Ok(if dir.symlink_metadata(path).is_ok() {
-                Found::Dangling
+                Found::Dangling(dir.read_link(path).ok())
             } else {
                 Found::Absent
             });
@@ -576,9 +589,9 @@ pub(super) fn read_regular(dir: &Dir, path: &Path) -> Result<Found, ReadFailure>
 pub(super) fn read_text(dir: &Dir, path: &str) -> Result<Option<String>, CliError> {
     let failed = CliError::new;
     match read_regular(dir, Path::new(path)) {
-        Ok(Found::Dangling) => Err(failed(format!(
-            "`{path}` is a symlink whose target does not exist"
-        ))),
+        Ok(Found::Dangling(target)) => {
+            Err(failed(dangling_link(Path::new(path), target.as_deref())))
+        }
         Ok(found) => Ok(found.text()),
         Err(ReadFailure::Open(err)) => Err(failed(format!("failed to open `{path}`: {err}"))),
         Err(ReadFailure::Inspect(err)) => Err(failed(format!("failed to inspect `{path}`: {err}"))),
@@ -889,7 +902,7 @@ mod tests {
             .to_string();
         assert_eq!(
             dangling,
-            "`dangling.md` is a symlink whose target does not exist"
+            "`dangling.md` is a symlink to `gone.md`, which does not exist"
         );
     }
 

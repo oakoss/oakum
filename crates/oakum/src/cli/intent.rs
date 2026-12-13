@@ -20,7 +20,7 @@ use super::config::{
 };
 use super::coverage::Standing;
 use super::deliver_out;
-use super::fs::{repo_path_display, resolve_capability_path};
+use super::fs::{dangling_link, repo_path_display, resolve_capability_path};
 use super::generate::{commit_intents, CommitIntents, CommitRanges, CommitTypes};
 use super::git::Git;
 use super::repository::{self, Repository};
@@ -519,6 +519,16 @@ fn load_change_files(repo: &Repository, workspace: &Workspace) -> Result<Vec<Bum
         match dir.metadata(&relative) {
             Ok(meta) if meta.is_file() => {}
             Ok(_) => continue,
+            // Listed, so present: a link to nowhere, not a file gone mid-read.
+            Err(err)
+                if err.kind() == io::ErrorKind::NotFound
+                    && dir.symlink_metadata(&relative).is_ok() =>
+            {
+                return Err(CliError::new(dangling_link(
+                    &relative,
+                    dir.read_link(&relative).ok().as_deref(),
+                )));
+            }
             Err(err) if err.kind() == io::ErrorKind::NotFound => {
                 return Err(CliError::new(format!(
                     "failed to read `{}`: file disappeared",

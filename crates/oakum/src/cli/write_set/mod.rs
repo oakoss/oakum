@@ -11,9 +11,9 @@ use cap_std::fs::Dir;
 
 use super::consume::{create_consume_marker, mark_rolled_back};
 use super::fs::{
-    link_staging_dir, link_target, outside_repository_message, own_staging_files, read_regular,
-    repo_path_display, stage_aside, write_file_exclusive, write_file_via_rename, write_landing,
-    Found, Landing, ReadFailure, ReplacedLink,
+    dangling_link, link_staging_dir, link_target, outside_repository_message, own_staging_files,
+    read_regular, repo_path_display, stage_aside, write_file_exclusive, write_file_via_rename,
+    write_landing, Found, Landing, ReadFailure, ReplacedLink,
 };
 use super::printable::Printable;
 use super::CliError;
@@ -179,16 +179,17 @@ fn read_found(dir: &Dir, path: &Path) -> Result<Found, Box<dyn std::error::Error
 }
 
 /// [`read_text`] for a file `version` would write: there, a link to nowhere
-/// is a read that failed, not an absent file to create.
+/// is not an absent file to create but one it looked for and did not find,
+/// so planning keeps it as a refusal, as it does a missing extra-file.
 pub(super) fn read_planned(
     dir: &Dir,
     path: &Path,
 ) -> Result<Option<String>, Box<dyn std::error::Error>> {
     match read_found(dir, path)? {
-        Found::Dangling => Err(io::Error::other(format!(
-            "{} is a symlink whose target does not exist",
-            repo_path_display(path)
-        ))
+        Found::Dangling(target) => Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            dangling_link(path, target.as_deref()),
+        )
         .into()),
         found => Ok(found.text()),
     }

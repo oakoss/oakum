@@ -28,10 +28,11 @@ fn a_changesets_changelog_title_is_unverified_and_names_the_fix() {
 }
 
 /// A changelog that is a link to nowhere is one `version` cannot write, not
-/// one it will create.
+/// one it will create: a refusal naming the link and its target, in every
+/// command and once in each.
 #[cfg(unix)]
 #[test]
-fn a_dangling_changelog_symlink_is_unverified() {
+fn a_dangling_changelog_symlink_is_refused() {
     let root = temp_git_repo("changelog-dangling");
     cargo_package(&root, "demo", "0.1.0");
     std::os::unix::fs::symlink("docs/CHANGELOG.md", root.join("CHANGELOG.md")).expect("link");
@@ -44,31 +45,16 @@ fn a_dangling_changelog_symlink_is_unverified() {
     commit(&root, "init");
     git(&root, &["tag", "v0.1.0"]);
 
-    let (code, _, stderr) = oakum_exit(&root, &["check"]);
-    assert_eq!(code, Some(2), "{stderr}");
-    assert!(
-        stderr.contains(
-            "CHANGELOG.md is a symlink whose target does not exist; point it at a file, or remove it"
-        ),
-        "{stderr}"
-    );
-    assert!(
-        stderr.contains("unverified: 1 changelog(s) `oakum version` would refuse to append to"),
-        "{stderr}"
-    );
-    assert_eq!(
-        stderr
-            .matches("is a symlink whose target does not exist")
-            .count(),
-        1,
-        "the version look stops on the same link: {stderr}"
-    );
-    let (code, _, stderr) = oakum_exit(&root, &["version"]);
-    assert_eq!(code, Some(2), "version cannot write through it: {stderr}");
-    assert!(
-        stderr.contains("`CHANGELOG.md` is a symlink whose target does not exist"),
-        "{stderr}"
-    );
+    let named = "`CHANGELOG.md` is a symlink to `docs/CHANGELOG.md`, which does not exist";
+    for (command, expected) in [("check", 1), ("version", 1), ("status", 0)] {
+        let (code, stdout, stderr) = oakum_exit(&root, &[command]);
+        let said = format!("{stdout}{stderr}");
+        assert_eq!(code, Some(expected), "{command}: {said}");
+        assert_eq!(said.matches(named).count(), 1, "{command}: {said}");
+        assert!(!said.contains("unverified"), "{command}: {said}");
+    }
+    let (_, stdout, _) = oakum_exit(&root, &["status"]);
+    assert!(stdout.contains("Blocked"), "{stdout}");
 }
 
 /// The lockfile is planned before the changelog, so its refusal is found
@@ -95,11 +81,11 @@ fn a_stop_keeps_the_refusals_found_before_it() {
     assert!(stderr.contains(refusal), "{stderr}");
 }
 
-/// The changelogs look gives up at `aaa`'s unreadable changelog, so only
-/// the version look names `bbb`'s.
+/// `aaa`'s unreadable changelog leaves the changelogs look unverified;
+/// `bbb`'s dangling one is still refused, since a refusal decides the run.
 #[cfg(unix)]
 #[test]
-fn a_changelog_stop_the_changelogs_look_never_reached_is_named() {
+fn a_dangling_changelog_beside_an_unreadable_one_is_refused() {
     let root = temp_git_repo("changelog-stop-unreached");
     fs::write(
         root.join("Cargo.toml"),
@@ -129,17 +115,22 @@ fn a_changelog_stop_the_changelogs_look_never_reached_is_named() {
     git(&root, &["tag", "bbb@0.1.0"]);
 
     let (code, _, stderr) = oakum_exit(&root, &["check"]);
-    assert_eq!(code, Some(2), "{stderr}");
+    assert_eq!(code, Some(1), "{stderr}");
     assert!(
-        stderr.contains("bbb/CHANGELOG.md is a symlink whose target does not exist"),
+        stderr.contains("`bbb/CHANGELOG.md` is a symlink to `gone.md`, which does not exist"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("aaa/CHANGELOG.md is not a regular file"),
         "{stderr}"
     );
 }
 
-/// Two packages sharing one changelog get one report for it, not two.
+/// A dangling changelog no package is released into is no finding; once both
+/// packages sharing it are, it is one refusal, not two.
 #[cfg(unix)]
 #[test]
-fn a_shared_dangling_changelog_is_reported_once() {
+fn a_shared_dangling_changelog_is_refused_once_when_released() {
     let root = temp_git_repo("changelog-dangling-shared");
     cargo_package(&root, "demo", "0.1.0");
     fs::write(
@@ -151,19 +142,10 @@ fn a_shared_dangling_changelog_is_reported_once() {
     write_pinned_config(&root, BINARY_VERSION, "");
     commit(&root, "init");
 
+    let named = "`CHANGELOG.md` is a symlink to `docs/CHANGELOG.md`, which does not exist";
     let (code, _, stderr) = oakum_exit(&root, &["check"]);
-    assert_eq!(code, Some(2), "{stderr}");
-    assert!(
-        stderr.contains("unverified: 1 changelog(s) `oakum version` would refuse to append to"),
-        "{stderr}"
-    );
-    assert_eq!(
-        stderr
-            .matches("CHANGELOG.md is a symlink whose target does not exist")
-            .count(),
-        1,
-        "{stderr}"
-    );
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(!stderr.contains("symlink"), "{stderr}");
 
     fs::write(
         root.join(".changeset/both.md"),
@@ -171,16 +153,11 @@ fn a_shared_dangling_changelog_is_reported_once() {
     )
     .expect("bump");
     commit(&root, "bump");
-    for args in [&["status", "--json"][..], &["version"][..]] {
-        let (code, _, stderr) = oakum_exit(&root, args);
-        assert_eq!(code, Some(2), "{args:?}: {stderr}");
-        assert_eq!(
-            stderr
-                .matches("CHANGELOG.md` is a symlink whose target does not exist")
-                .count(),
-            1,
-            "{args:?}: {stderr}"
-        );
+    for (command, expected) in [("check", 1), ("version", 1), ("status", 0)] {
+        let (code, stdout, stderr) = oakum_exit(&root, &[command]);
+        let said = format!("{stdout}{stderr}");
+        assert_eq!(code, Some(expected), "{command}: {said}");
+        assert_eq!(said.matches(named).count(), 1, "{command}: {said}");
     }
 }
 
@@ -835,18 +812,18 @@ fn a_stop_after_a_stand_in_still_names_the_stand_in() {
     assert!(json.contains("rendered with stand-ins"), "{json}");
 }
 
-/// The changelogs look names a changelog `version` cannot append to and
-/// decides the run; the version look, whose planning stopped there, reads
-/// unverified too rather than as a look that finished, and says so once.
+/// A changelog no look can read stops planning there; the version look reads
+/// unverified rather than as a look that finished, with the entries it
+/// rendered before the stop.
 #[cfg(unix)]
 #[test]
-fn a_stop_the_changelogs_look_names_leaves_the_version_look_unverified() {
+fn a_changelog_stop_leaves_the_version_look_unverified() {
     let root = templated("entry-stop-named", Some(PR_NUMBER_TEMPLATE), None);
     git(
         &root,
         &["remote", "add", "origin", "git@github.com:acme/demo.git"],
     );
-    std::os::unix::fs::symlink("missing.md", root.join("CHANGELOG.md")).expect("symlink");
+    std::os::unix::fs::symlink("CHANGELOG.md", root.join("CHANGELOG.md")).expect("loop");
     commit(&root, "config");
     fs::write(
         root.join(".changeset/fix.md"),
@@ -870,27 +847,17 @@ fn a_stop_the_changelogs_look_names_leaves_the_version_look_unverified() {
             .cloned()
             .unwrap_or_else(|| panic!("no {look} row: {document}"))
     };
-    assert_eq!(
-        row("changelogs")["refusals"][0]["deciding"],
-        true,
-        "{document}"
-    );
     let version = row("version");
     assert_eq!(version["outcome"], "unverified", "{document}");
-    assert_eq!(version["refusals"][0]["deciding"], false, "{document}");
+    assert!(
+        version
+            .to_string()
+            .contains("Too many levels of symbolic links"),
+        "{version}"
+    );
     assert!(
         version.to_string().contains("rendered with stand-ins"),
         "{version}"
-    );
-
-    let (code, stderr) = without_github_repository(&root, &["check", "--from", "HEAD~1"]);
-    assert_eq!(code, Some(2), "{stderr}");
-    assert_eq!(
-        stderr
-            .matches("is a symlink whose target does not exist")
-            .count(),
-        1,
-        "{stderr}"
     );
 }
 

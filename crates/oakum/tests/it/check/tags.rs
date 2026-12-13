@@ -901,20 +901,26 @@ fn a_tag_that_would_not_read_back_is_not_offered() {
     assert!(!stderr.contains("git tag"), "{stderr}");
 }
 
-/// A link to nowhere is a changelog oakum looked for and could not resolve,
-/// not one that was never there.
+/// A link to nowhere holds no section, as an absent changelog holds none; the
+/// tags look reads a placeholder no plan releases the same way for both.
 #[cfg(unix)]
 #[test]
-fn a_dangling_changelog_symlink_on_a_placeholder_is_unverified() {
+fn a_dangling_changelog_on_a_placeholder_reads_as_absent() {
+    let absent = temp_git_repo("absent-changelog");
+    write_pinned_config(&absent, BINARY_VERSION, "");
+    cargo_package(&absent, "demo", "0.1.0");
+    commit(&absent, "init");
+    let (absent_code, absent_tags, _) = tags_row(&absent);
+
     let root = temp_git_repo("dangling-changelog");
     write_pinned_config(&root, BINARY_VERSION, "");
     cargo_package(&root, "demo", "0.1.0");
     std::os::unix::fs::symlink("docs/CHANGES.md", root.join("CHANGELOG.md")).expect("symlink");
     commit(&root, "init");
     let (code, tags, stderr) = tags_row(&root);
-    assert_eq!(code, Some(2), "{stderr}");
-    assert_eq!(tags["outcome"], "unverified", "{tags}");
-    assert!(tags.to_string().contains("symlink"), "{tags}");
+    assert_eq!(code, absent_code, "{stderr}");
+    assert_eq!(tags["outcome"], absent_tags["outcome"], "{tags}");
+    assert!(!tags.to_string().contains("symlink"), "{tags}");
 }
 
 /// The tags look confirms the root it reads tags under before its first git
