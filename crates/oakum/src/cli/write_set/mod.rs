@@ -13,7 +13,7 @@ use super::consume::{create_consume_marker, mark_rolled_back};
 use super::fs::{
     link_staging_dir, link_target, outside_repository_message, own_staging_files, read_regular,
     repo_path_display, stage_aside, write_file_exclusive, write_file_via_rename, write_landing,
-    Landing, ReadFailure, ReplacedLink,
+    Found, Landing, ReadFailure, ReplacedLink,
 };
 use super::printable::Printable;
 use super::CliError;
@@ -145,12 +145,17 @@ impl WriteSet {
     }
 }
 
+/// [`read_found`] with a dangling symlink read as absent.
 pub(super) fn read_text(
     dir: &Dir,
     path: &Path,
 ) -> Result<Option<String>, Box<dyn std::error::Error>> {
+    read_found(dir, path).map(Found::text)
+}
+
+fn read_found(dir: &Dir, path: &Path) -> Result<Found, Box<dyn std::error::Error>> {
     let shown = repo_path_display(path);
-    let text = read_regular(dir, path).map_err(|failure| -> Box<dyn std::error::Error> {
+    let found = read_regular(dir, path).map_err(|failure| -> Box<dyn std::error::Error> {
         let err = match failure {
             ReadFailure::Open(err) => {
                 let message = outside_repository_message(dir, path, &err)
@@ -170,7 +175,7 @@ pub(super) fn read_text(
         };
         err.into()
     })?;
-    Ok(text)
+    Ok(found)
 }
 
 /// [`read_text`] for a file `version` would write: there, a link to nowhere
@@ -179,15 +184,14 @@ pub(super) fn read_planned(
     dir: &Dir,
     path: &Path,
 ) -> Result<Option<String>, Box<dyn std::error::Error>> {
-    let text = read_text(dir, path)?;
-    if text.is_none() && dir.symlink_metadata(path).is_ok() {
-        return Err(io::Error::other(format!(
+    match read_found(dir, path)? {
+        Found::Dangling => Err(io::Error::other(format!(
             "{} is a symlink whose target does not exist",
             repo_path_display(path)
         ))
-        .into());
+        .into()),
+        found => Ok(found.text()),
     }
-    Ok(text)
 }
 
 /// The files a run consumes. They share one directory, which also holds the

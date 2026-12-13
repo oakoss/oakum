@@ -20,7 +20,7 @@ use semver::Version;
 use serde::Serialize;
 
 use super::config::LoadedConfig;
-use super::fs::{read_resolved_text, repo_path_display};
+use super::fs::{read_resolved, read_resolved_text, repo_path_display, Found};
 use super::git::Git;
 use super::markdown::{indent_columns, Hidden};
 use super::refusals::{Refusals, Stop};
@@ -398,17 +398,15 @@ pub(super) fn has_version_section(
     owner: Owner,
 ) -> Result<bool, CliError> {
     let path = changelog_path(package);
-    let Some(text) = read_resolved_text(dir, &path)? else {
+    match read_resolved(dir, &path)? {
+        Found::Text(text) => section_or_refusal(&path, &text, owner, package.version()),
+        Found::Absent => Ok(false),
         // Absent means no section; a link to nowhere means the look failed.
-        if dir.symlink_metadata(&path).is_ok() {
-            return Err(CliError::unverified(format!(
-                "unverified: `{}` is a symlink whose target does not exist",
-                repo_path_display(&path)
-            )));
-        }
-        return Ok(false);
-    };
-    section_or_refusal(&path, &text, owner, package.version())
+        Found::Dangling => Err(CliError::unverified(format!(
+            "unverified: `{}` is a symlink whose target does not exist",
+            repo_path_display(&path)
+        ))),
+    }
 }
 
 /// Whether the changelog has a section, read as [`version_section`] reads
