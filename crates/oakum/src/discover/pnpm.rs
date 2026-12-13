@@ -1125,6 +1125,142 @@ mod tests {
         );
     }
 
+    /// `pnpm list` entries for `projects`, each `(dir, manifest, listed)`
+    /// written under `repo`; `listed` is the entry's JSON without `path`.
+    fn listed(repo: &Path, projects: &[(&str, &str, &str)]) -> (PathBuf, Vec<ListEntry>) {
+        let mut rows = Vec::new();
+        for (dir, manifest, entry) in projects {
+            let path = repo.join(dir);
+            fs::create_dir_all(&path).expect("mkdir");
+            fs::write(path.join("package.json"), manifest).expect("manifest");
+            rows.push(format!("{{{entry},\"path\":{}}}", json_path(&path)));
+        }
+        let repo = normalize_for_containment(repo).expect("normalize");
+        let entries = serde_json::from_str(&format!("[{}]", rows.join(","))).expect("json");
+        (repo, entries)
+    }
+
+    /// A bad entry in a project with no version is no edge, and reading on
+    /// past it keeps the good `workspace:` edge after it: each bad key sorts
+    /// before `lib`, so a walk that stops at the first one loses `lib`.
+    #[test]
+    fn a_pass_through_s_bad_entry_is_no_edge_and_the_rest_still_link() {
+        for (label, bad) in [
+            ("alias", r#""a-alias":"npm:""#),
+            ("catalog", r#""a-catalog":"catalog:""#),
+        ] {
+            let repo = scratch(&format!("pass-through-bad-{label}"));
+            let glue = format!(
+                r#"{{"name":"glue","private":true,"dependencies":{{{bad},"lib":"workspace:*"}}}}"#
+            );
+            let (repo, entries) = listed(
+                &repo,
+                &[
+                    (
+                        "",
+                        r#"{"name":"root","private":true}"#,
+                        r#""name":"root","private":true"#,
+                    ),
+                    (
+                        "app",
+                        r#"{"name":"app","version":"1.0.0","dependencies":{"glue":"workspace:*"}}"#,
+                        r#""name":"app","version":"1.0.0""#,
+                    ),
+                    ("glue", &glue, r#""name":"glue","private":true"#),
+                    (
+                        "lib",
+                        r#"{"name":"lib","version":"1.0.0"}"#,
+                        r#""name":"lib","version":"1.0.0""#,
+                    ),
+                ],
+            );
+            let packages = packages_from_list_entries(&entries, &repo).expect("packages");
+            let found = pass_through(&entries, &repo, &repo, &CatalogTable::empty(), &packages)
+                .expect("pass-through");
+            let npm = |name: &str| PackageId::new(Ecosystem::Npm, name);
+            assert_eq!(found.len(), 1, "{label}: {found:?}");
+            assert_eq!(found[0].takes, vec![npm("lib")], "{label}");
+        }
+    }
+
+    /// Every versioned project that takes a pass-through at runtime is named,
+    /// a peer as much as a dependency.
+    #[test]
+    fn every_versioned_dependent_takes_the_pass_through() {
+        let repo = scratch("pass-through-taken-by");
+        let (repo, entries) = listed(
+            &repo,
+            &[
+                (
+                    "",
+                    r#"{"name":"root","private":true}"#,
+                    r#""name":"root","private":true"#,
+                ),
+                (
+                    "app",
+                    r#"{"name":"app","version":"1.0.0","dependencies":{"glue":"workspace:*"}}"#,
+                    r#""name":"app","version":"1.0.0""#,
+                ),
+                (
+                    "plugin",
+                    r#"{"name":"plugin","version":"1.0.0","peerDependencies":{"glue":"workspace:*"}}"#,
+                    r#""name":"plugin","version":"1.0.0""#,
+                ),
+                (
+                    "tool",
+                    r#"{"name":"tool","version":"1.0.0","dependencies":{"glue":"workspace:*"}}"#,
+                    r#""name":"tool","version":"1.0.0""#,
+                ),
+                (
+                    "glue",
+                    r#"{"name":"glue","private":true}"#,
+                    r#""name":"glue","private":true"#,
+                ),
+            ],
+        );
+        let packages = packages_from_list_entries(&entries, &repo).expect("packages");
+        let found = pass_through(&entries, &repo, &repo, &CatalogTable::empty(), &packages)
+            .expect("pass-through");
+        let npm = |name: &str| PackageId::new(Ecosystem::Npm, name);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(
+            found[0].taken_by,
+            vec![npm("app"), npm("plugin"), npm("tool")]
+        );
+    }
+
+    /// A member's bad entry refuses mapping, though pass-through reads the
+    /// same manifest leniently for its edges.
+    #[test]
+    fn a_member_s_bad_entry_still_refuses_mapping() {
+        let repo = scratch("member-bad-entry");
+        let (repo, entries) = listed(
+            &repo,
+            &[
+                (
+                    "",
+                    r#"{"name":"root","private":true}"#,
+                    r#""name":"root","private":true"#,
+                ),
+                (
+                    "app",
+                    r#"{"name":"app","version":"1.0.0","dependencies":{"a-catalog":"catalog:","glue":"workspace:*"}}"#,
+                    r#""name":"app","version":"1.0.0""#,
+                ),
+                (
+                    "glue",
+                    r#"{"name":"glue","private":true}"#,
+                    r#""name":"glue","private":true"#,
+                ),
+            ],
+        );
+        let packages = packages_from_list_entries(&entries, &repo).expect("packages");
+        pass_through(&entries, &repo, &repo, &CatalogTable::empty(), &packages)
+            .expect("pass-through reads it leniently");
+        workspace_from_packages(packages, &CatalogTable::empty(), &repo)
+            .expect_err("the member's mapping refuses it");
+    }
+
     #[test]
     fn npm_protocol_is_plain_bounds() {
         assert_eq!(
