@@ -202,6 +202,33 @@ fn a_dangling_origin_head_falls_back() {
     fs::write(root.join("notes.txt"), "x\n").expect("write");
     commit(&root, "chore: notes");
 
+    let (_, stdout, stderr) = oakum_output(&root, &["check"]);
+    assert!(
+        stdout.contains(&format!("diffing `{fork}...HEAD`")),
+        "{stdout}"
+    );
+    assert!(
+        stderr.contains("`origin/HEAD` names `refs/remotes/origin/gone`, which git lacks"),
+        "{stderr}"
+    );
+}
+
+/// A local branch named `origin/main` wins git's short-name lookup; the
+/// fallback names the remote-tracking ref in full.
+#[test]
+fn a_local_branch_named_like_the_remote_is_not_the_base() {
+    let root = temp_git_repo("scope-ambiguous-origin-main");
+    write_pinned_config(&root, BINARY_VERSION, "");
+    cargo_package(&root, "demo", "0.1.0");
+    commit(&root, "init");
+    git(&root, &["tag", "v0.1.0"]);
+    let fork = head_sha(&root);
+    git(&root, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    git(&root, &["branch", "-m", "somewhere-else"]);
+    fs::write(root.join("notes.txt"), "x\n").expect("write");
+    commit(&root, "chore: notes");
+    git(&root, &["branch", "origin/main"]);
+
     let (_, stdout, _) = oakum_output(&root, &["check"]);
     assert!(
         stdout.contains(&format!("diffing `{fork}...HEAD`")),

@@ -38,7 +38,7 @@ That role is fixed by [ADR-0029](../decisions/0029-plan-from-one-intent-artifact
 
 | Flag | Effect | Status |
 |---|---|---|
-| `--from <ref>` | Exclusive git base for the scan (`from..HEAD`). Default: try the ref `origin/HEAD` points at, then `origin/main`, `origin/master`, `main` and `master`; for the first ref that exists, use `merge-base(ref, HEAD)` when that succeeds, otherwise the ref itself (do not fall through to later candidates). If none exist, refuse and name `--from` | settled |
+| `--from <ref>` | Exclusive git base for the scan (`from..HEAD`). Default: try the ref `origin/HEAD` points at when it is under `refs/remotes/origin/` or `refs/heads/` (passing over any other with a note), then `refs/remotes/origin/main`, `refs/remotes/origin/master`, `refs/heads/main` and `refs/heads/master`; for the first ref that exists, use `merge-base(ref, HEAD)` when that succeeds, otherwise the ref itself (do not fall through to later candidates). If none exist, refuse and name `--from` | settled |
 | `--dry-run` | Print the bump-file body to stdout; write nothing | settled |
 | `--name <slug>` | Filename stem, slugified; defaults to a generated name (same rule as `add`) | settled |
 

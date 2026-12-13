@@ -589,6 +589,11 @@ impl Git {
         self.default_base.get_or_init(find).clone()
     }
 
+    /// A note to stderr, said once per run.
+    pub(super) fn note(&self, note: &str) {
+        self.say_once(note);
+    }
+
     /// The commits of `from..HEAD` (all of `HEAD` for `None`), oldest first;
     /// a listing cut short is `unverified`.
     pub(super) fn commits(&self, from: Option<&str>) -> Result<Vec<LogCommit>, CliError> {

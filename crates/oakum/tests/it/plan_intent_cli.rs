@@ -821,7 +821,7 @@ fn the_default_base_is_resolved_once() {
         let argv = fs::read_to_string(&log).expect("the shim logged no git child");
         let count = |exact: &str| argv.lines().filter(|line| *line == exact).count();
         assert_eq!(
-            count("merge-base --end-of-options main HEAD"),
+            count("merge-base --end-of-options refs/heads/main HEAD"),
             1,
             "{command}:\n{argv}"
         );

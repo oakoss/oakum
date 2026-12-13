@@ -482,7 +482,9 @@ fn a_hung_merge_base_leaves_status_coverage_unchecked() {
     let (code, stderr) = with_hanging_git("hang-status-merge-base", "merge-base", &["status"]);
     assert_eq!(code, Some(0), "{stderr}");
     assert!(
-        stderr.contains("coverage not checked: git merge-base main failed: gave up after 2s"),
+        stderr.contains(
+            "coverage not checked: git merge-base refs/heads/main failed: gave up after 2s"
+        ),
         "{stderr}"
     );
 }
