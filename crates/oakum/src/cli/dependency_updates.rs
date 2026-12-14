@@ -11,8 +11,8 @@ use oakum::manifest::{
 };
 use oakum::plan::{
     cargo_move_level, declaration_changes, feature_changes, npm_move_level, BumpLevel, Change,
-    Ecosystem, Moved, NoteChange, NoteLine, Outside, Package, PackageId, Reading, UnreadManifests,
-    Workspace, WorkspaceFileKind,
+    Ecosystem, Moved, NoteChange, NoteLine, Outside, Package, PackageId, PackageManager, Reading,
+    UnreadManifests, Workspace, WorkspaceFileKind,
 };
 
 use super::git::{Commit, Followed, Git};
@@ -196,7 +196,14 @@ pub(super) fn asks(
 pub(super) fn names_a_manifest(workspace: &Workspace, paths: &[String]) -> bool {
     workspace
         .packages()
-        .any(|package| paths.contains(&package.manifest_path()))
+        .map(Package::manifest_path)
+        .chain(
+            workspace
+                .pass_through()
+                .iter()
+                .filter_map(|project| manifest_path(workspace, &project.id)),
+        )
+        .any(|manifest| paths.contains(&manifest))
 }
 
 /// What one commit's own paths reach, against its first parent.
@@ -328,14 +335,21 @@ fn owners(workspace: &Workspace, paths: &[String]) -> BTreeMap<PackageId, bool> 
     let mut out: BTreeMap<PackageId, bool> = BTreeMap::new();
     for path in paths.iter().filter(|path| !skipped.contains(*path)) {
         for id in changed_packages(std::slice::from_ref(path), workspace) {
-            let is_manifest = workspace
-                .get(&id)
-                .is_some_and(|package| package.manifest_path() == *path);
+            let is_manifest = manifest_path(workspace, &id).is_some_and(|own| own == *path);
             let only = out.entry(id).or_insert(true);
             *only = *only && is_manifest;
         }
     }
     out
+}
+
+/// A package's manifest, or a project with no version's `package.json`.
+pub(super) fn manifest_path(workspace: &Workspace, id: &PackageId) -> Option<String> {
+    workspace.get(id).map(Package::manifest_path).or_else(|| {
+        workspace
+            .pass_through_dir(id)
+            .map(|dir| format!("{dir}/{}", PackageManager::Pnpm.manifest_name()))
+    })
 }
 
 /// Reads one side's text of each path, `None` where absent.
@@ -433,9 +447,8 @@ pub(super) fn verdicts_for(
         .into_iter()
         .filter_map(|(id, only)| match scope {
             Scope::Coverage => only.then_some(id),
-            Scope::Release => workspace
-                .get(&id)
-                .is_some_and(|package| paths.contains(&package.manifest_path()))
+            Scope::Release => manifest_path(workspace, &id)
+                .is_some_and(|own| paths.contains(&own))
                 .then_some(id),
         })
         .collect();
@@ -447,11 +460,11 @@ pub(super) fn verdicts_for(
     if wanted.is_empty() {
         return Ok(Verdicts::default());
     }
-    let packages: Vec<&Package> = wanted.iter().filter_map(|id| workspace.get(id)).collect();
-    let mut files: Vec<String> = packages
+    let manifests: Vec<(&PackageId, String)> = wanted
         .iter()
-        .map(|package| package.manifest_path())
+        .filter_map(|id| Some((id, manifest_path(workspace, id)?)))
         .collect();
+    let mut files: Vec<String> = manifests.iter().map(|(_, path)| path.clone()).collect();
     let catalog = workspace.catalog_file();
     files.extend(catalog.map(str::to_owned));
     let wanted_paths: Vec<&str> = files.iter().map(String::as_str).collect();
@@ -467,25 +480,24 @@ pub(super) fn verdicts_for(
 
     let mut out = Verdicts::default();
     let mut cargo_pending = Vec::new();
-    for package in packages {
-        let names = member_names(workspace, package);
-        let path = package.manifest_path();
+    for (id, path) in manifests {
+        let names = member_names(workspace, id);
         let sides = (text(&base_texts, &path), text(&head_texts, &path));
         let (Some(before), Some(after)) = sides else {
-            out.0.insert(package.id().clone(), intent());
+            out.0.insert(id.clone(), intent());
             continue;
         };
-        let own = manifest_changed.contains(package.id());
+        let own = manifest_changed.contains(id);
         let not_compared = |why: String| {
             CliError::unverified(format!(
                 "unverified: `{path}` cannot be compared ({why}), so whether it moved only dependencies is unknown"
             ))
         };
         let (outside, untouched) =
-            compare_text(package, &before, &after, own, &names).map_err(not_compared)?;
+            compare_text(id.ecosystem, &before, &after, own, &names).map_err(not_compared)?;
         if outside == Outside::Changed && scope == Scope::Coverage {
-            out.0.insert(package.id().clone(), intent());
-        } else if package.id().ecosystem == Ecosystem::Npm {
+            out.0.insert(id.clone(), intent());
+        } else if id.ecosystem == Ecosystem::Npm {
             let (base_yaml, head_yaml) = catalog_sides.clone().unwrap_or_default();
             let sides = (
                 NpmSide {
@@ -497,9 +509,15 @@ pub(super) fn verdicts_for(
                     workspace_file: head_yaml.as_deref(),
                 },
             );
-            let verdict = npm_verdict(sides, outside, untouched, &names).map_err(not_compared)?;
-            out.0.insert(package.id().clone(), verdict);
-        } else {
+            let mut verdict =
+                npm_verdict(sides, outside, untouched, &names).map_err(not_compared)?;
+            // No release names a project with no version's declarations: one it
+            // adds or drops updates the packages above, as its lock rows do.
+            if workspace.is_pass_through(id) && verdict.change == Change::NeedsIntent {
+                verdict.change = Change::DependencyUpdate;
+            }
+            out.0.insert(id.clone(), verdict);
+        } else if let Some(package) = workspace.get(id) {
             cargo_pending.push((package, outside, untouched));
         }
     }
@@ -519,7 +537,7 @@ pub(super) fn verdicts_for(
         let now = at_head
             .as_ref()
             .map_or(Some(package), |at| at.get(package.id()));
-        let names = member_names(workspace, package);
+        let names = member_names(workspace, package.id());
         let verdict = match (at_base.get(package.id()), now) {
             (Some(was), Some(now)) => cargo_verdict(was, now, outside, untouched, &names),
             _ => intent(),
@@ -563,13 +581,12 @@ fn worktree_matches(
 
 /// Where the package's own manifest did not change, nothing outside it did.
 fn compare_text(
-    package: &Package,
+    ecosystem: Ecosystem,
     before: &str,
     after: &str,
     own: bool,
     names: &BTreeSet<String>,
 ) -> Result<(Outside, bool), String> {
-    let ecosystem = package.id().ecosystem;
     let outside = if own {
         changed_outside_dependencies(ecosystem, before, after, names)?
     } else {
@@ -652,16 +669,21 @@ fn intent() -> Verdict {
 /// Every key `package` declares a member under: a member's name, or a rename
 /// or alias one of its own edges carries, which elsewhere may name another
 /// package.
-fn member_names(workspace: &Workspace, package: &Package) -> BTreeSet<String> {
-    workspace
-        .packages()
-        .map(|member| member.id().name.clone())
-        .chain(
+fn member_names(workspace: &Workspace, id: &PackageId) -> BTreeSet<String> {
+    let declared: Vec<String> = workspace
+        .get(id)
+        .map(|package| {
             package
                 .dependencies()
                 .iter()
-                .map(|edge| edge.declared_as.clone()),
-        )
+                .map(|edge| edge.declared_as.clone())
+                .collect()
+        })
+        .unwrap_or_default();
+    workspace
+        .packages()
+        .map(|member| member.id().name.clone())
+        .chain(declared)
         .collect()
 }
 
