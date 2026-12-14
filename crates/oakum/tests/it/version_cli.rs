@@ -2844,7 +2844,7 @@ fn version_refuses_a_notes_file_outside_the_repo() {
         .args(["version", "--notes-file", "../secret.md"])
         .output()
         .expect("run");
-    assert!(!output.status.success());
+    assert_eq!(output.status.code(), Some(1));
     let err = String::from_utf8_lossy(&output.stderr);
     assert!(err.contains("failed to resolve --notes-file"), "{err}");
     assert!(err.contains("outside the repository"), "{err}");

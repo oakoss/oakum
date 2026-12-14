@@ -34,7 +34,7 @@ pub(super) fn run() -> Result<(), CliError> {
         ))
     })?;
     contain_template_sources(&repo, &old).map_err(|err| {
-        CliError::new(format!(
+        err.recast(format!(
             "`.changeset/_config.toml` failed validation, so nothing was written: {err}"
         ))
     })?;

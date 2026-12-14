@@ -444,6 +444,78 @@ fn a_config_link_back_through_an_unsearchable_directory_is_unverified() {
     assert!(!stderr.contains("decoy_key"), "{stderr}");
 }
 
+/// An absolute target and a trailing `/` are walked as the kernel walks them,
+/// not folded as text.
+#[cfg(unix)]
+#[test]
+fn a_config_link_the_kernel_cannot_walk_is_not_read() {
+    use std::os::unix::fs::PermissionsExt;
+
+    for (label, code, named) in [
+        (
+            "absolute-through-file",
+            2,
+            "an absolute target that does not exist",
+        ),
+        ("absolute-through-locked", 2, "Permission denied"),
+        (
+            "trailing-slash",
+            1,
+            "`.changeset/_config.toml` is a symlink to",
+        ),
+    ] {
+        let root = temp_git_repo(&format!("kernel-walk-{label}"));
+        cargo_package(&root, "demo", "0.1.0");
+        fs::write(root.join("README.md"), "readme\n").expect("readme");
+        fs::create_dir_all(root.join("locked")).expect("locked");
+        fs::create_dir_all(root.join("cs")).expect("cs");
+        fs::write(root.join("cs/_config.toml"), "decoy_key = 1\n").expect("decoy");
+        fs::write(root.join("real.toml"), "decoy_key = 1\n").expect("decoy");
+        match label {
+            "absolute-through-file" => {
+                symlink(root.join("README.md/../cs"), root.join(".changeset")).expect("link");
+            }
+            "absolute-through-locked" => {
+                symlink(root.join("locked/../cs"), root.join(".changeset")).expect("link");
+            }
+            _ => {
+                fs::create_dir_all(root.join(".changeset")).expect("changeset");
+                symlink("../real.toml/", root.join(".changeset/_config.toml")).expect("link");
+            }
+        }
+        commit(&root, "init");
+        let locked = root.join("locked");
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).expect("chmod");
+        let (exit, _stdout, stderr) = oakum_exit(&root, &["status"]);
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).expect("restore");
+        assert_eq!(exit, Some(code), "{label}: {stderr}");
+        assert!(stderr.contains(named), "{label}: {stderr}");
+        assert!(!stderr.contains("decoy_key"), "{label}: {stderr}");
+        assert!(
+            !stderr.contains("resolves outside the repository"),
+            "{label}: {stderr}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn upgrade_names_a_schema_link_to_nothing() {
+    let root = temp_git_repo("upgrade-dangling-schema");
+    cargo_package(&root, "demo", "0.1.0");
+    write_config(&root, "");
+    symlink("missing-target", root.join(".changeset/_schema.json")).expect("link");
+    commit(&root, "init");
+    let (code, _stdout, stderr) = oakum_exit(&root, &["upgrade"]);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(
+        stderr.contains(
+            "`.changeset/_schema.json` is a symlink to `missing-target`, which does not exist"
+        ),
+        "{stderr}"
+    );
+}
+
 /// `init` looks in `.changeset` for unfinished writes before it reads the
 /// config, and a loop there is a look that did not finish there too.
 #[cfg(unix)]

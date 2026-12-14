@@ -10,7 +10,7 @@ use oakum::plan::{BumpLevel, PackageId};
 use oakum::state::UnresolvedScope;
 
 use super::coverage::Standing;
-use super::fs::{open_read_only, resolve_capability_path, unreadable};
+use super::fs::{open_read_only, refuse_dangling, resolve_capability_path, unreadable};
 use super::repository::Repository;
 use super::CliError;
 
@@ -301,7 +301,7 @@ pub(super) fn contain_template_sources(
 ) -> Result<(), CliError> {
     for (key, source) in inner.template_sources() {
         super::template::load_template_body(repo.dir(), repo.path(), source)
-            .map_err(|err| config_error(format!("{key}: {err}")))?;
+            .map_err(|err| err.recast(format!("{key}: {err}")))?;
     }
     Ok(())
 }
@@ -372,7 +372,12 @@ pub(super) fn resolve_sibling_write_target(
 ) -> Result<PathBuf, CliError> {
     let literal = changeset_path.join(file_name);
     match repo.dir().symlink_metadata(&literal) {
-        Ok(_) => Ok(resolve_capability_path(repo.dir(), repo.path(), &literal)?),
+        Ok(_) => resolve_capability_path(repo.dir(), repo.path(), &literal).map_err(|err| {
+            let shown = Path::new(".changeset").join(file_name);
+            refuse_dangling(repo.dir(), &shown, "writes beside its config")
+                .err()
+                .unwrap_or(err)
+        }),
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(literal),
         Err(err) => Err(config_error(format!(
             "failed to inspect `.changeset/{file_name}` within the repository: {err}"

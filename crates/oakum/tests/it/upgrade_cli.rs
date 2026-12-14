@@ -423,6 +423,33 @@ fn missing_template_file_writes_nothing() {
     );
 }
 
+/// A template file `upgrade` could not read stops it as a look that did not
+/// finish, not as a refusal.
+#[cfg(unix)]
+#[test]
+fn an_unreadable_template_file_writes_nothing_and_is_unverified() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = temp_repo("unreadable-tpl");
+    let body = "tool-version = \"999.0.0\"\ntag-format = { file = \"notes.md\" }\n";
+    write_config(&root, body);
+    let notes = root.join("notes.md");
+    fs::write(&notes, "v{{ version }}\n").expect("notes");
+    fs::set_permissions(&notes, fs::Permissions::from_mode(0o000)).expect("chmod");
+    let (code, stdout, stderr) = support::fixture::oakum_exit(&root, &["upgrade"]);
+    fs::set_permissions(&notes, fs::Permissions::from_mode(0o644)).expect("restore");
+    assert_eq!(code, Some(2), "{stdout}{stderr}");
+    assert!(
+        stderr.contains("\nunverified: `.changeset/_config.toml` failed validation"),
+        "{stderr}"
+    );
+    assert_eq!(
+        fs::read_to_string(root.join(".changeset/_config.toml")).expect("config"),
+        body,
+        "a failed upgrade must not touch the config"
+    );
+}
+
 #[test]
 fn missing_config_names_init() {
     let root = temp_repo("missing");
