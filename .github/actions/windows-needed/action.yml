@@ -1,10 +1,9 @@
 name: Windows needed
 description: >
   Whether this run needs the Windows jobs. Only a pull request whose every
-  changed file is documentation (`docs/`, `.beads/`, or Markdown outside
-  `crates/`) is answered `false`; any other change, every non-pull-request
-  event, and an empty or capped file list answer `true`. A failed API call
-  fails the step.
+  changed file is documentation (`docs/` or Markdown outside `crates/`) is
+  answered `false`; any other change, every non-pull-request event, and an
+  empty or capped file list answer `true`. A failed API call fails the step.
 
 inputs:
   token:
@@ -45,7 +44,7 @@ runs:
         while IFS= read -r file; do
           case "$file" in
             crates/*) run=true ;;
-            docs/* | .beads/* | *.md) ;;
+            docs/* | *.md) ;;
             *) run=true ;;
           esac
         done <<<"$files"
