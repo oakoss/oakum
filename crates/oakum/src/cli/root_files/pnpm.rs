@@ -4,9 +4,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use oakum::manifest::{changed_catalog_entries, runtime_catalog_uses, PnpmLockSides};
-use oakum::plan::{Bounds, Ecosystem, Package, PackageId, PackageManager, Workspace};
+use oakum::plan::{Bounds, Ecosystem, PackageId, PackageManager, Workspace};
 use oakum::state::Through;
 
+use super::super::dependency_updates::manifest_path;
 use super::super::git::{Commit, Git};
 use super::super::CliError;
 use super::LockedEntry;
@@ -39,9 +40,15 @@ pub(super) fn lock_reach(
         .filter(|package| package.manager() == lock.manager())
         .map(|package| (lock.importer(package.manifest_dir()), package.id()))
         .collect();
+    let projects: BTreeMap<String, &str> = workspace
+        .pass_through()
+        .iter()
+        .map(|project| (lock.importer(&project.dir), project.id.name.as_str()))
+        .collect();
     let links = sides.links(dir);
     let mut out: BTreeMap<PackageId, BTreeSet<LockedEntry>> = BTreeMap::new();
     for (importer, names) in sides.reach() {
+        let project = projects.get(&importer).map(|name| (*name).to_owned());
         for (member, via) in links.reaching(&importer, &members) {
             out.entry(member.clone())
                 .or_default()
@@ -49,6 +56,7 @@ pub(super) fn lock_reach(
                     file: path.clone(),
                     importer: importer.clone(),
                     via: via.clone(),
+                    project: project.clone(),
                     name: name.clone(),
                 }));
         }
@@ -74,14 +82,18 @@ pub(super) fn catalog_reach(
         return Ok(BTreeMap::new());
     };
     let base_text = git.blobs_or_absent(base, &[path])?.pop().flatten();
-    let members: Vec<&Package> = workspace
+    // A project with no version takes catalog entries as a package does.
+    let (members, manifests): (Vec<&PackageId>, Vec<String>) = workspace
         .packages()
         .filter(|package| package.id().ecosystem == Ecosystem::Npm)
-        .collect();
-    let manifests: Vec<String> = members
-        .iter()
-        .map(|package| package.manifest_path())
-        .collect();
+        .map(|package| (package.id(), package.manifest_path()))
+        .chain(
+            workspace
+                .pass_through()
+                .iter()
+                .filter_map(|project| Some((&project.id, manifest_path(workspace, &project.id)?))),
+        )
+        .unzip();
     let wanted: Vec<&str> = std::iter::once(path)
         .chain(manifests.iter().map(String::as_str))
         .collect();
@@ -108,7 +120,7 @@ pub(super) fn catalog_reach(
     if moved.is_empty() {
         return Ok(out);
     }
-    for ((package, manifest), text) in members.iter().zip(&manifests).zip(manifest_texts) {
+    for ((id, manifest), text) in members.iter().zip(&manifests).zip(manifest_texts) {
         let Some(text) = text else {
             continue;
         };
@@ -126,7 +138,7 @@ pub(super) fn catalog_reach(
             })
             .collect();
         if !reasons.is_empty() {
-            out.insert(package.id().clone(), reasons);
+            out.insert((*id).clone(), reasons);
         }
     }
     Ok(out)

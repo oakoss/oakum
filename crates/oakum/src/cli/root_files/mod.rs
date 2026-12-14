@@ -38,6 +38,9 @@ struct LockedEntry {
     file: String,
     importer: String,
     via: Vec<String>,
+    /// The project with no version that owns `importer`, by its own name: a
+    /// link may name it by an alias, and its declared notes use this one.
+    project: Option<String>,
     name: String,
 }
 
@@ -158,7 +161,12 @@ impl RootReach {
         let pnpm = self.locked.iter().flat_map(|(id, entries)| {
             entries.iter().map(move |entry| LockHit {
                 origin: id.clone(),
-                owner: entry.via.last().unwrap_or(&id.name).clone(),
+                owner: entry
+                    .project
+                    .as_ref()
+                    .or(entry.via.last())
+                    .unwrap_or(&id.name)
+                    .clone(),
                 lock: HitLock::Pnpm {
                     importer: entry.importer.clone(),
                     through: entry.via.first().cloned(),
@@ -445,7 +453,8 @@ mod tests {
                 BTreeSet::from([LockedEntry {
                     file: String::from("pnpm-lock.yaml"),
                     importer: String::from("packages/lib"),
-                    via: vec![String::from("glue"), String::from("lib")],
+                    via: vec![String::from("glue"), String::from("l")],
+                    project: Some(String::from("lib")),
                     name: String::from("is-odd"),
                 }]),
             )]),
