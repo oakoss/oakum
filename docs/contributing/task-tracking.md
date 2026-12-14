@@ -4,7 +4,7 @@ Use `tm`. Run `tm guide` for how to find, start, record and finish work, and `tm
 
 `.config/tm.toml` maps this repository to a Workspace that lives outside it, under `~/.tm`; nothing tm writes lands in git. A new machine restores the Workspace from an export: `tm export` on one machine, `tm import` on the other, then stop using tm on the first until they sync, or both hand out the same next keys. For Claude Code to start each session from `tm prime`, run `tm setup claude` once from your own terminal; it shows its hooks and writes them to `.claude/settings.local.json` on your yes.
 
-Issues before OKM-708 came from beads (2026-12-14). Each one's description ends with `Beads id: okm-xxxx`, so the ids that commits, ADRs and code comments cite are found by `tm list okm-xxxx --all`. Beads' type and a deferred status survive as `beads-type:` and `beads-status:` labels.
+Issues before OKM-708 came from beads (2026-12-14). Each one's description ends with `Beads id: okm-xxxx`, so the ids that commits, ADRs and code comments cite are found by `tm list okm-xxxx --all`. Beads' type and a deferred status survive as `beads-type:` and `beads-status:` labels. Cite a beads id in prose, never in a `Closes` line: `tm git scan` reads keys without regard to case, so `Closes okm-707` finishes OKM-707, whatever that beads id named.
 
 ## Versions, branches, and order
 
