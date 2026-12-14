@@ -112,6 +112,12 @@ Decided for `okm-kepc`.
 
 **A range in `package.json` is the version `pnpm-lock.yaml` resolved it to.** A pin such as `"@oakoss/oakum": "^0.13.0"` counts as an exact pin at the version the root importer of `pnpm-lock.yaml` records, but only when the lockfile agrees with `package.json` as `check`'s lockfiles look compares them, which settles the specifier and the section together: pnpm 12.26.0 wrote `specifier: ^0.13.0` with `version: 0.13.0`, and `specifier: npm:@oakoss/oakum@^0.13.0` with `version: '@oakoss/oakum@0.13.0'` for an alias. A range stays `unverified`, naming `pnpm install` or an exact pin, with no lockfile, one that disagrees or cannot be compared, a version that is a `link:` or `file:`, a range in `peerDependencies` (what a consumer may install, not what is installed), an unscoped `oakum` key that is not an `npm:@oakoss/oakum@` alias, or a `pnpm-workspace.yaml` above a repository root that has none, where pnpm 11.25.0 answered from the enclosing workspace's lockfile instead of the root's own. This lifts the refusal on a range that `add`, `generate`, `version`, and `ci version-pr` gained above. npm, yarn, and bun lockfiles are read once oakum discovers their workspaces: pnpm is the only JavaScript workspace it reads today, so their readers would have no measured user.
 
+## Amendment (2026-12-13)
+
+Decided for `okm-jqsx`.
+
+**A dangling symlink where a pin source would be is refused, not unverified.** The 2026-10-14 amendment read such a link as a pin that cannot be read. Under [ADR-0043](0043-status-reports-what-version-would-refuse.md)'s rule as `okm-k8my.9` amended it, a link to a missing target at a file the run reads is a file oakum looked for and did not find, so every command that reads the pin (`check`'s install-pin look, `release`, `version`, `add`, `generate`, `upgrade`, and `init`, `migrate` and `workflow` after they write or print) exits 1 naming the link and each target its chain names, a file or a directory alike, a workflow file inside `.github/workflows` included. A symlink loop, a link out of the repository, or a permission error is still a pin that cannot be read (exit 2). `status`, which reads no pin, is unchanged.
+
 ## More Information
 
 - Supersedes the pin model of [ADR-0007](0007-pin-the-tool-version-in-config.md): `tool-version`, its gate, and its self-host write. ADR-0007's install sites, three-outcome verification, `deny_unknown_fields`, version stamping, and "never self-upgrade in CI" stand.

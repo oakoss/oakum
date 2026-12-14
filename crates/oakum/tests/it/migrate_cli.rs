@@ -1171,15 +1171,15 @@ fn unsettled_pins_let_migrate_write_and_exit_unverified() {
 
 #[cfg(unix)]
 #[test]
-fn a_dangling_pin_source_lets_migrate_write_and_exit_unverified() {
+fn a_dangling_pin_source_lets_migrate_write_and_exit_refused() {
     let root = knope_repo("pin-dangling");
     std::os::unix::fs::symlink("nowhere", root.join(".mise.toml")).expect("dangling");
     let output = migrate(&root);
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
     assert!(config_path(&root).is_file(), "files still written");
     assert!(
-        stderr.contains("`.mise.toml` is a symlink to a missing target"),
+        stderr.contains("`.mise.toml` is a symlink to `nowhere`, which does not exist"),
         "{stderr}"
     );
 }

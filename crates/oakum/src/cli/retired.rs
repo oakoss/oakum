@@ -282,7 +282,7 @@ fn guessed_member(git: &Git, workspace: &Workspace, name: &str) -> Option<String
         if let Ok(Found::Dangling(target)) = read_regular(dir, &manifest) {
             return Some(format!(
                 "{}; if `{name}` lives there, point the link at its manifest",
-                dangling_link(&manifest, target.as_deref())
+                dangling_link(&manifest, &target)
             ));
         }
         workspace
@@ -307,7 +307,7 @@ fn lost(git: &Git, name: &str, manifests: &[String], tag: &str) -> Option<String
     })?;
     Some(format!(
         "{}, so `{name}`, last released as `{tag}`, would read as removed from the workspace; point the link at its manifest, or remove the link if `{name}` is gone",
-        dangling_link(path, target.as_deref())
+        dangling_link(path, &target)
     ))
 }
 

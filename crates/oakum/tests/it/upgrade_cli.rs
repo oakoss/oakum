@@ -533,19 +533,19 @@ fn no_pin_lets_upgrade_proceed_and_says_so() {
     );
 }
 
-/// A link to nothing could hide a pin, so upgrade stops as it does on any pin
-/// it cannot read; read as absent, it would upgrade with exit 0.
+/// A link to nothing could hide a pin, so upgrade stops; read as absent, it
+/// would upgrade with exit 0.
 #[cfg(unix)]
 #[test]
-fn a_dangling_pin_source_stops_upgrade_as_unverified() {
+fn a_dangling_pin_source_stops_upgrade_as_refused() {
     let root = temp_repo("pin-dangling");
     write_config(&root, "tool-version = \"0.0.1\"\n");
     std::os::unix::fs::symlink("nowhere", root.join("package.json")).expect("dangling");
     let out = oakum(&root).arg("upgrade").output().expect("oakum upgrade");
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(2), "{stderr}");
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
     assert!(
-        stderr.contains("`package.json` is a symlink to a missing target"),
+        stderr.contains("`package.json` is a symlink to `nowhere`, which does not exist"),
         "{stderr}"
     );
     assert!(!root.join(".changeset/_schema.json").exists());

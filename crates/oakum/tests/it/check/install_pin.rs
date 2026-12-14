@@ -1084,10 +1084,10 @@ fn an_unreadable_pin_file_is_unverified_rather_than_no_pin() {
 }
 
 /// A dangling pin file beside a matching pin could hide one that disagrees,
-/// so it is a look that did not happen rather than no pin (ADR-0038).
+/// so it is refused rather than read as no pin (ADR-0038, as amended).
 #[cfg(unix)]
 #[test]
-fn a_dangling_symlink_at_an_install_pin_path_is_unverified() {
+fn a_dangling_symlink_at_an_install_pin_path_is_refused() {
     let root = temp_git_repo("dangling-mise");
     cargo_package(&root, "demo", "0.1.0");
     commit(&root, "init");
@@ -1096,11 +1096,47 @@ fn a_dangling_symlink_at_an_install_pin_path_is_unverified() {
     std::os::unix::fs::symlink("nowhere.toml", root.join("mise.toml")).expect("symlink");
 
     let (code, stdout, stderr) = oakum_exit(&root, &["check"]);
-    assert_eq!(code, Some(2), "{stdout}{stderr}");
+    assert_eq!(code, Some(1), "{stdout}{stderr}");
     assert!(
-        stderr.contains("unverified: `mise.toml` is a symlink to a missing target"),
+        stderr.contains("`mise.toml` is a symlink to `nowhere.toml`, which does not exist, where oakum looks for its install pin"),
         "{stderr}"
     );
+}
+
+/// A root `package.json` that links to nothing in a pnpm workspace: pnpm
+/// lists the members without it, the pin look refuses it, and `status`,
+/// which reads no pin, plans as before.
+#[cfg(unix)]
+#[test]
+fn a_dangling_root_package_json_is_refused_where_the_pin_is_read() {
+    let root = temp_git_repo("dangling-root-package-json");
+    write_pinned_config(&root, BINARY_VERSION, "");
+    fs::write(
+        root.join("pnpm-workspace.yaml"),
+        "packages:\n  - 'packages/*'\n",
+    )
+    .expect("workspace");
+    fs::create_dir_all(root.join("packages/a")).expect("a");
+    fs::write(
+        root.join("packages/a/package.json"),
+        "{\"name\":\"a\",\"version\":\"1.0.0\"}\n",
+    )
+    .expect("manifest");
+    std::os::unix::fs::symlink("nowhere.json", root.join("package.json")).expect("symlink");
+    commit(&root, "init");
+    git(&root, &["tag", "a@1.0.0"]);
+    support::repo_files::write_changeset(&root, "a", "patch");
+    commit(&root, "fix(a): x");
+    let named = "`package.json` is a symlink to `nowhere.json`, which does not exist, where oakum looks for its install pin";
+    for (args, expected) in [
+        (&["check", "--from", "HEAD~1"][..], 1),
+        (&["status"], 0),
+        (&["version"], 1),
+    ] {
+        let (code, stdout, stderr) = oakum_exit(&root, args);
+        assert_eq!(code, Some(expected), "{args:?}: {stdout}{stderr}");
+        assert_eq!(stderr.contains(named), expected == 1, "{args:?}: {stderr}");
+    }
 }
 
 #[test]

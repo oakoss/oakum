@@ -22,7 +22,7 @@ use super::config::{
 };
 use super::coverage::Standing;
 use super::deliver_out;
-use super::fs::{dangling_link, repo_path_display, resolve_capability_path};
+use super::fs::{dangling_link, link_chain, repo_path_display, resolve_capability_path};
 use super::generate::{commit_intents, CommitIntents, CommitRanges, CommitTypes};
 use super::git::Git;
 use super::repository::{self, Repository};
@@ -536,7 +536,7 @@ fn load_change_files(
             {
                 return Err(CliError::new(dangling_link(
                     &relative,
-                    dir.read_link(&relative).ok().as_deref(),
+                    &link_chain(dir, &relative),
                 )));
             }
             Err(err) if err.kind() == io::ErrorKind::NotFound => {
