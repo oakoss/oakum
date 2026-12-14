@@ -942,7 +942,7 @@ mod renders {
     fn a_lockfile_comparison_short_of_complete_reaches_both_renders() {
         let found = |lockfile: &str, unread: &str, drifted: &str| {
             Ok(LockfileFindings {
-                lockfile: lockfile.to_owned(),
+                lockfile: Some(lockfile.to_owned()),
                 unread: [unread]
                     .into_iter()
                     .filter(|s| !s.is_empty())

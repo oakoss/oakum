@@ -4337,6 +4337,7 @@ fn status_names_a_lockfile_that_drifted_from_the_manifests() {
         let (_, json, _) = oakum_exit(&root, &["status", "--json"]);
         let state: serde_json::Value = serde_json::from_str(&json).expect("json");
         assert_eq!(state["lockfile_look"], "ran", "{json}");
+        assert_eq!(state["lockfile"], "pnpm-lock.yaml", "{json}");
         assert_eq!(
             state["lockfile_drifted"],
             if drifted {
@@ -4347,5 +4348,16 @@ fn status_names_a_lockfile_that_drifted_from_the_manifests() {
             "{json}"
         );
         pr_status_comment_says(&root, listed, drifted);
+        if !drifted {
+            fs::remove_file(root.join("pnpm-lock.yaml")).expect("lock");
+            commit(&root, "chore: drop the lock");
+            let (_, json, _) = oakum_exit(&root, &["status", "--json"]);
+            let state: serde_json::Value = serde_json::from_str(&json).expect("json");
+            assert_eq!(
+                state["lockfile"],
+                serde_json::Value::Null,
+                "no lockfile: {json}"
+            );
+        }
     }
 }

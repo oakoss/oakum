@@ -88,8 +88,8 @@ pub enum UnlinkedLook {
 /// What a lockfile comparison that ran found, in `check`'s words.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LockfileFindings {
-    /// Repository-relative, as `check` names it.
-    pub lockfile: String,
+    /// Repository-relative, as `check` names it; `None` when there is none.
+    pub lockfile: Option<String>,
     pub unread: Vec<String>,
     pub drifted: Vec<String>,
 }
@@ -285,8 +285,8 @@ pub struct ReleaseState {
     /// `pnpm-lock.yaml` entries `check` refuses as drifted from their manifest
     /// or catalog. Empty unless `lockfile_look` is `Ran`.
     lockfile_drifted: Vec<String>,
-    /// The lockfile compared, so a render can say where `pnpm install` runs.
-    /// Unset when `lockfile_look` is `NotAsked`, or `Failed` before it was found.
+    /// The lockfile found, so a render can say where `pnpm install` runs.
+    /// Unset when there is none, or `lockfile_look` is `NotAsked`.
     lockfile: Option<String>,
     /// Set only when `lockfile_look` is `Failed`.
     lockfile_failure: Option<String>,
@@ -635,7 +635,7 @@ impl ReleaseState {
                 self.lockfile_look = LockfileLook::Ran;
                 self.lockfile_unread = found.unread;
                 self.lockfile_drifted = found.drifted;
-                self.lockfile = Some(found.lockfile);
+                self.lockfile = found.lockfile;
                 self.lockfile_failure = None;
             }
             Err(failure) => {

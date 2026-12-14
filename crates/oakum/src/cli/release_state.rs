@@ -203,7 +203,7 @@ fn lockfile_look(
     match super::lockfiles::pnpm_findings(repo, workspace) {
         Ok(findings) => {
             let found = &findings.found;
-            let shown = &found.lockfile;
+            let shown = found.lockfile.as_deref().unwrap_or("pnpm-lock.yaml");
             if !found.drifted.is_empty() {
                 say_err(&format!(
                     "`{shown}` has drifted from {} manifest or catalog entr{}; {}",

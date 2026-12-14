@@ -155,10 +155,7 @@ pub(super) fn pnpm_findings(
     let Some(lock) = read_pnpm_lock(repo, workspace).map_err(|err| (None, err))? else {
         return Ok(PnpmFindings {
             fix: install_fix(""),
-            found: LockfileFindings {
-                lockfile: String::from(PNPM_LOCK),
-                ..LockfileFindings::default()
-            },
+            found: LockfileFindings::default(),
         });
     };
     let drift = drift(repo, workspace, &lock).map_err(|err| (Some(lock.shown.clone()), err))?;
@@ -167,7 +164,7 @@ pub(super) fn pnpm_findings(
     Ok(PnpmFindings {
         fix: install_fix(lock.dir),
         found: LockfileFindings {
-            lockfile: lock.shown,
+            lockfile: Some(lock.shown),
             unread,
             drifted: drift.drifted.iter().map(ToString::to_string).collect(),
         },
