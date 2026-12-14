@@ -198,6 +198,202 @@ fn a_member_link_cargo_follows_keeps_cargos_error() {
 
 #[cfg(unix)]
 #[test]
+fn a_literal_member_directory_that_links_to_nothing_is_refused() {
+    for (label, named) in [
+        (
+            "missing",
+            "`crates/c` is a symlink to `../missing`, which does not exist",
+        ),
+        (
+            "through-file",
+            "`crates/c` is a symlink to `../README.md/x`, which does not exist",
+        ),
+        (
+            "chain",
+            "`crates/c` is a symlink to `c2`, a symlink to `missing`, which does not exist",
+        ),
+        ("file", "`crates/c` is not a directory"),
+    ] {
+        let root = pinned_repo(&format!("dangling-member-dir-{label}"));
+        fs::write(
+            root.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"crates/a\", \"crates/c\"]\nresolver = \"2\"\n",
+        )
+        .expect("workspace");
+        fs::write(root.join("README.md"), "readme\n").expect("readme");
+        cargo_member(&root, "crates/a", "a");
+        match label {
+            "missing" => symlink("../missing", root.join("crates/c")).expect("link"),
+            "through-file" => symlink("../README.md/x", root.join("crates/c")).expect("link"),
+            "chain" => {
+                symlink("c2", root.join("crates/c")).expect("link");
+                symlink("missing", root.join("crates/c2")).expect("hop");
+            }
+            _ => fs::write(root.join("crates/c"), "").expect("file"),
+        }
+        commit(&root, "init");
+        refused_naming(
+            &root,
+            &["check", "status", "version"],
+            &format!("{named}, where cargo reads the workspace's members"),
+        );
+    }
+}
+
+/// A member cargo dropped that oakum could not follow either is a look that
+/// did not finish.
+#[cfg(unix)]
+#[test]
+fn a_literal_member_directory_oakum_cannot_follow_is_unverified() {
+    for label in ["loop", "absolute"] {
+        let root = pinned_repo(&format!("unfollowed-member-dir-{label}"));
+        fs::write(
+            root.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"crates/a\", \"crates/c\"]\nresolver = \"2\"\n",
+        )
+        .expect("workspace");
+        cargo_member(&root, "crates/a", "a");
+        if label == "loop" {
+            symlink("c", root.join("crates/c")).expect("loop");
+        } else {
+            symlink(root.join("gone"), root.join("crates/c")).expect("absolute");
+        }
+        commit(&root, "init");
+        for command in ["check", "status"] {
+            let (code, stdout, stderr) = oakum_exit(&root, &[command]);
+            assert_eq!(code, Some(2), "{label} {command}: {stdout}{stderr}");
+            assert!(
+                stderr.contains("unverified: failed to read the workspace member `crates/c`"),
+                "{label} {command}: {stderr}"
+            );
+        }
+    }
+}
+
+/// Members resolve beside the workspace's own `Cargo.toml`, not the
+/// repository root.
+#[cfg(unix)]
+#[test]
+fn a_nested_workspace_reads_its_members_beside_its_manifest() {
+    for (label, dangling_at_ws) in [("refused", true), ("read", false)] {
+        let root = pinned_repo(&format!("nested-member-dir-{label}"));
+        fs::create_dir_all(root.join("ws")).expect("ws");
+        fs::write(
+            root.join("ws/Cargo.toml"),
+            "[workspace]\nmembers = [\"crates/a\", \"crates/c\"]\nresolver = \"2\"\n",
+        )
+        .expect("workspace");
+        cargo_member(&root, "ws/crates/a", "a");
+        if dangling_at_ws {
+            symlink("../missing", root.join("ws/crates/c")).expect("link");
+        } else {
+            cargo_member(&root, "ws/crates/c", "c");
+            fs::create_dir_all(root.join("crates")).expect("crates");
+            symlink("../missing", root.join("crates/c")).expect("decoy");
+        }
+        commit(&root, "init");
+        let (code, stdout, stderr) = oakum_exit(&root.join("ws"), &["check"]);
+        if dangling_at_ws {
+            assert_eq!(code, Some(1), "{stdout}{stderr}");
+            assert!(
+                stderr.contains("`ws/crates/c` is a symlink to `../missing`"),
+                "{stderr}"
+            );
+        } else {
+            assert_eq!(code, Some(0), "{stdout}{stderr}");
+        }
+    }
+}
+
+/// cargo reads a root manifest linked out of the repository, so the members
+/// check reads it the same way.
+#[cfg(unix)]
+#[test]
+fn a_root_manifest_linked_out_of_the_repository_is_read() {
+    for (label, members) in [
+        ("clean", "[\"crates/a\"]"),
+        ("dangling", "[\"crates/a\", \"crates/c\"]"),
+    ] {
+        let root = pinned_repo(&format!("external-root-manifest-{label}"));
+        let outside = sibling(&root, "external-Cargo.toml");
+        fs::write(
+            &outside,
+            format!("[workspace]\nmembers = {members}\nresolver = \"2\"\n"),
+        )
+        .expect("outside manifest");
+        symlink(&outside, root.join("Cargo.toml")).expect("link");
+        cargo_member(&root, "crates/a", "a");
+        if label == "dangling" {
+            symlink("../missing", root.join("crates/c")).expect("dangling");
+        }
+        commit(&root, "init");
+        let (code, stdout, stderr) = oakum_exit(&root, &["status"]);
+        if label == "clean" {
+            assert_eq!(code, Some(0), "{stdout}{stderr}");
+        } else {
+            assert_eq!(code, Some(1), "{stdout}{stderr}");
+            assert!(
+                stderr.contains("`crates/c` is a symlink to `../missing`"),
+                "{stderr}"
+            );
+        }
+    }
+}
+
+/// cargo folds `..` in a member path as text, so a link earlier in the entry
+/// does not move where it looks.
+#[cfg(unix)]
+#[test]
+fn a_member_path_folds_dot_dot_before_links() {
+    let root = pinned_repo("dotdot-member");
+    fs::write(
+        root.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"crates/a\", \"crates/l/../c\"]\nresolver = \"2\"\n",
+    )
+    .expect("workspace");
+    cargo_member(&root, "crates/a", "a");
+    cargo_member(&root, "crates/c", "c");
+    fs::create_dir_all(root.join("deep/x")).expect("deep");
+    symlink("../deep/x", root.join("crates/l")).expect("link");
+    commit(&root, "init");
+    let (code, stdout, stderr) = oakum_exit(&root, &["check"]);
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+}
+
+/// The control: a member directory reached through a link that resolves is
+/// read as cargo reads it.
+#[cfg(unix)]
+#[test]
+fn a_literal_member_directory_through_a_resolving_link_is_read() {
+    let root = pinned_repo("linked-member-dir");
+    fs::write(
+        root.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"crates/a\", \"crates/c\"]\nresolver = \"2\"\n",
+    )
+    .expect("workspace");
+    cargo_member(&root, "crates/a", "a");
+    cargo_member(&root, "real/c", "c");
+    symlink("../real/c", root.join("crates/c")).expect("link");
+    commit(&root, "init");
+    let (code, stdout, stderr) = oakum_exit(&root, &["check"]);
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    let out = format!("{stdout}{stderr}");
+    assert!(out.contains("2 of 2 package(s) selected"), "{out}");
+}
+
+#[cfg(unix)]
+fn cargo_member(root: &Path, dir: &str, name: &str) {
+    fs::create_dir_all(root.join(dir).join("src")).expect("member dir");
+    fs::write(root.join(dir).join("src/lib.rs"), "").expect("lib");
+    fs::write(
+        root.join(dir).join("Cargo.toml"),
+        format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
+    )
+    .expect("member manifest");
+}
+
+#[cfg(unix)]
+#[test]
 fn a_dangling_member_manifest_is_refused_naming_its_chain() {
     let root = pinned_repo("dangling-member");
     fs::write(

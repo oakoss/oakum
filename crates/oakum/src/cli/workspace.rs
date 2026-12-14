@@ -1,10 +1,10 @@
 //! Workspace discovery for every command, and the one way to get a workspace
 //! checked against the config's package selection.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use oakum::discover::{discover_cargo, discover_pnpm, DiscoverError};
-use oakum::plan::{CargoRoot, Package, PnpmRoot, Workspace};
+use oakum::plan::{CargoRoot, Package, PnpmRoot, Reading, Workspace};
 
 use super::config::LoadedConfig;
 use super::fs::{dangling_at, read_resolved};
@@ -73,6 +73,9 @@ pub(super) fn try_discover_workspace(
         let start = cargo_dir.as_deref().unwrap_or(path);
         match discover_cargo(start, path) {
             Ok(ws) => {
+                if let Some(root) = ws.cargo_root() {
+                    refuse_dangling_members(repo, root)?;
+                }
                 cargo_root = ws.cargo_root().cloned();
                 packages.extend(ws.packages().cloned());
             }
@@ -211,6 +214,74 @@ pub(super) fn refuse_unreadable_markers(repo: &Repository, cwd: &Path) -> Result
         }
     }
     Ok(())
+}
+
+/// cargo leaves out a `members` entry that names no directory and exits 0, so
+/// a literal entry is checked here, through the filesystem as cargo reads it.
+/// A glob entry is not: oakum does not expand cargo's globs.
+fn refuse_dangling_members(repo: &Repository, root: &CargoRoot) -> Result<(), CliError> {
+    let manifest = root.manifest(Reading::InPlace);
+    let unread = |err: &dyn std::fmt::Display| {
+        CliError::unverified(format!(
+            "unverified: failed to read the workspace's members in `{manifest}`: {err}"
+        ))
+    };
+    let ambient = repo.ambient_path()?;
+    let text = std::fs::read_to_string(ambient.join(&manifest)).map_err(|err| unread(&err))?;
+    let table = text.parse::<toml::Table>().map_err(|err| unread(&err))?;
+    let base = Path::new(&manifest)
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_default();
+    let members = table
+        .get("workspace")
+        .and_then(|workspace| workspace.get("members"))
+        .and_then(toml::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(toml::Value::as_str)
+        .filter(|member| !member.contains(['*', '?', '[']));
+    for member in members {
+        let relative = folded(&base.join(member));
+        let shown = relative.display();
+        match std::fs::metadata(ambient.join(&relative)) {
+            Ok(meta) if meta.is_dir() => {}
+            Ok(_) => {
+                return Err(CliError::new(format!(
+                    "`{shown}` is not a directory, where cargo reads the workspace's members: name the member's directory, or remove the entry"
+                )));
+            }
+            Err(err) => {
+                return Err(match dangling_at(repo.dir(), &relative) {
+                    Some(dangling) => CliError::new(format!(
+                        "{dangling}, where cargo reads the workspace's members: point the link at what it should name, or remove it"
+                    )),
+                    None => CliError::unverified(format!(
+                        "unverified: failed to read the workspace member `{shown}`: {err}"
+                    )),
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+/// cargo folds `.` and `..` in a member path as text, before following links;
+/// a `..` with no name left to cancel stays.
+fn folded(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir
+                if matches!(out.components().next_back(), Some(Component::Normal(_))) =>
+            {
+                out.pop();
+            }
+            other => out.push(other),
+        }
+    }
+    out
 }
 
 /// cargo's complaint names the manifest it could not read, but not why.
@@ -401,6 +472,20 @@ mod tests {
             workspace.lock(PackageManager::Pnpm).map(|lock| lock.dir()),
             None
         );
+    }
+
+    #[test]
+    fn a_member_path_folds_only_the_dot_dots_a_name_cancels() {
+        use std::path::Path;
+        for (path, want) in [
+            ("crates/l/../c", "crates/c"),
+            ("ws/./crates/c", "ws/crates/c"),
+            ("../../x", "../../x"),
+            ("ws/../../../x", "../../x"),
+            ("../../top/r/crates/c", "../../top/r/crates/c"),
+        ] {
+            assert_eq!(super::folded(Path::new(path)), Path::new(want), "{path}");
+        }
     }
 
     #[test]
