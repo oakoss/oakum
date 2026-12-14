@@ -137,7 +137,7 @@ pub(super) fn render_summary(state: &ReleaseState, next: Option<&NextStep>) -> S
     }
     push_unlinked(&mut out, state);
     push_unresolved_scopes(&mut out, state);
-    push_lockfile_unread(&mut out, state);
+    push_lockfile(&mut out, state);
     if !state.awaiting_tag().is_empty() {
         let _ = write!(
             out,
@@ -301,19 +301,32 @@ fn push_blocked(out: &mut String, state: &ReleaseState) -> bool {
     true
 }
 
-fn push_lockfile_unread(out: &mut String, state: &ReleaseState) {
+fn push_lockfile(out: &mut String, state: &ReleaseState) {
+    let lockfile = state.lockfile().unwrap_or("pnpm-lock.yaml");
     if let Some(why) = state.lockfile_failure() {
         let _ = writeln!(
             out,
-            "\nNot compared with `pnpm-lock.yaml`, so the plan may miss what it changed: {why}"
+            "\nNot compared with `{lockfile}`, so the plan may miss what it changed: {why}"
         );
         return;
+    }
+    if !state.lockfile_drifted().is_empty() {
+        let dir = lockfile.rsplit_once('/').map_or("", |(dir, _)| dir);
+        let _ = write!(
+            out,
+            "\n`{lockfile}` has drifted from the manifests, so `oakum check` fails; {}:\n\n",
+            super::lockfiles::install_fix(dir)
+        );
+        for entry in state.lockfile_drifted() {
+            let _ = writeln!(out, "- {entry}");
+        }
     }
     if state.lockfile_unread().is_empty() {
         return;
     }
-    out.push_str(
-        "\nNot compared with `pnpm-lock.yaml`, so the plan may miss what they changed:\n\n",
+    let _ = write!(
+        out,
+        "\nNot compared with `{lockfile}`, so the plan may miss what they changed:\n\n"
     );
     for entry in state.lockfile_unread() {
         let _ = writeln!(out, "- {entry}");
@@ -442,7 +455,7 @@ pub(super) fn render_comment(state: &ReleaseState, next: Option<&NextStep>) -> O
         }
     }
     push_unresolved_scopes(&mut out, state);
-    push_lockfile_unread(&mut out, state);
+    push_lockfile(&mut out, state);
     push_listed(
         &mut out,
         "Released, awaiting its tag",
@@ -490,7 +503,7 @@ mod renders {
     };
     use oakum::state::{
         Blocked, BlockedReason, ChangedPackage, CoverSource, Coverage, CoverageOutcome, HandSet,
-        ReleaseState, ReleasingCommit, RenderTarget,
+        LockfileFailure, LockfileFindings, ReleaseState, ReleasingCommit, RenderTarget,
     };
     use semver::Version;
 
@@ -922,20 +935,65 @@ mod renders {
         assert_eq!(render_comment(&quiet), None);
     }
 
-    /// Entries the lockfile comparison could not read, and a comparison that
-    /// could not run, reach the comment as they reach the summary.
+    /// Entries the lockfile comparison could not read, entries that drifted,
+    /// and a comparison that could not run reach the comment as they reach
+    /// the summary.
     #[test]
     fn a_lockfile_comparison_short_of_complete_reaches_both_renders() {
-        for (look, said) in [
+        let found = |lockfile: &str, unread: &str, drifted: &str| {
+            Ok(LockfileFindings {
+                lockfile: Some(lockfile.to_owned()),
+                unread: [unread]
+                    .into_iter()
+                    .filter(|s| !s.is_empty())
+                    .map(String::from)
+                    .collect(),
+                drifted: [drifted]
+                    .into_iter()
+                    .filter(|s| !s.is_empty())
+                    .map(String::from)
+                    .collect(),
+            })
+        };
+        for (look, heading, said) in [
             (
-                Ok(vec![String::from(
+                found(
+                    "pnpm-lock.yaml",
                     "`packages/glue/package.json` does not parse",
-                )]),
+                    "",
+                ),
+                "Not compared with `pnpm-lock.yaml`",
                 "\n- `packages/glue/package.json` does not parse",
             ),
             (
-                Err(String::from("`pnpm-lock.yaml`: no importers")),
+                found(
+                    "pnpm-lock.yaml",
+                    "",
+                    "`importers/packages/lib/dependencies/is-odd` records `^3.0.0`",
+                ),
+                "`pnpm-lock.yaml` has drifted from the manifests, so `oakum check` fails; run `pnpm install` to update it",
+                "\n- `importers/packages/lib/dependencies/is-odd` records `^3.0.0`",
+            ),
+            (
+                found("web/pnpm-lock.yaml", "", "`importers/./dependencies/a` records `1`"),
+                "`web/pnpm-lock.yaml` has drifted from the manifests, so `oakum check` fails; run `pnpm install` in `web` to update it",
+                "\n- `importers/./dependencies/a` records `1`",
+            ),
+            (
+                Err(LockfileFailure {
+                    lockfile: None,
+                    why: String::from("`pnpm-lock.yaml`: no importers"),
+                }),
+                "Not compared with `pnpm-lock.yaml`",
                 "may miss what it changed: `pnpm-lock.yaml`: no importers",
+            ),
+            (
+                Err(LockfileFailure {
+                    lockfile: Some(String::from("web/pnpm-lock.yaml")),
+                    why: String::from("`web/pnpm-lock.yaml`: no importers"),
+                }),
+                "Not compared with `web/pnpm-lock.yaml`, so",
+                "may miss what it changed: `web/pnpm-lock.yaml`: no importers",
             ),
         ] {
             for target in [RenderTarget::Comment, RenderTarget::Summary] {
@@ -945,15 +1003,12 @@ mod renders {
                     RenderTarget::Comment => render_comment(&state).expect("worth saying"),
                     _ => render_summary(&state),
                 };
-                assert!(
-                    body.contains("Not compared with `pnpm-lock.yaml`"),
-                    "{body}"
-                );
+                assert!(body.contains(heading), "{body}");
                 assert!(body.contains(said), "{body}");
             }
         }
         let clean = empty_state(RenderTarget::Comment, CoverageOutcome::NotAsked)
-            .with_lockfile_look(Ok(Vec::new()));
+            .with_lockfile_look(Ok(LockfileFindings::default()));
         assert!(!render_summary(&clean).contains("pnpm-lock.yaml"));
     }
 

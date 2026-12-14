@@ -3418,7 +3418,12 @@ fn status_names_a_lockfile_entry_it_could_not_compare() {
 
 /// `ci pr-status` builds the comment and the job summary from the same state.
 fn pr_status_comment_names_the_lockfile(root: &Path, named: bool) {
-    let listed_line = "Not compared with `pnpm-lock.yaml`";
+    pr_status_comment_says(root, "Not compared with `pnpm-lock.yaml`", named);
+}
+
+/// Whether the comment `ci pr-status` posts, and its job summary, carry
+/// `listed_line`.
+fn pr_status_comment_says(root: &Path, listed_line: &str, named: bool) {
     let server = MockServer::start();
     server.mock(|when, then| {
         when.method(GET)
@@ -4293,4 +4298,66 @@ fn a_cargo_workspace_new_on_the_branch_reads_no_base() {
     let (code, stdout, stderr) = oakum_exit(&root, &["check", "--strict", "--from", "HEAD^"]);
     assert_eq!(code, Some(0), "{stdout}{stderr}");
     assert!(!stderr.contains("unverified"), "{stdout}{stderr}");
+}
+
+/// A lockfile `check` refuses as drifted is said by `status` too, exit 0, so
+/// its plan does not read as one `check` passes.
+#[test]
+fn status_names_a_lockfile_that_drifted_from_the_manifests() {
+    let said = "`pnpm-lock.yaml` has drifted from 1 manifest or catalog entry; run `pnpm install` to update it";
+    let entry = "`importers/packages/lib/dependencies/is-odd` records `^3.0.0`, where `packages/lib/package.json` declares `^4.0.0`";
+    let listed = "`pnpm-lock.yaml` has drifted from the manifests";
+    for drifted in [true, false] {
+        let root = lock_past_unversioned(
+            &format!("lock-drifted-{drifted}"),
+            (
+                "package.json",
+                r#"{"name":"glue","private":true,"dependencies":{"mid":"workspace:*"}}"#,
+            ),
+        );
+        let range = if drifted { "^4.0.0" } else { "^3.0.0" };
+        fs::write(
+            root.join("packages/lib/package.json"),
+            format!("{{\"name\":\"lib\",\"private\":true,\"dependencies\":{{\"is-odd\":\"{range}\"}}}}\n"),
+        )
+        .expect("lib");
+        fs::write(root.join("packages/mid/index.js"), "x\n").expect("source");
+        commit(&root, "fix(mid): a change");
+        let (_, stdout, stderr) = oakum_exit(&root, &["check", "--strict", "--from", "HEAD~1"]);
+        assert_eq!(
+            stderr.contains(said),
+            drifted,
+            "{drifted}: {stdout}{stderr}"
+        );
+        let (code, stdout, stderr) = oakum_exit(&root, &["status"]);
+        assert_eq!(code, Some(0), "{drifted}: {stdout}{stderr}");
+        assert_eq!(stderr.contains(said), drifted, "{drifted}: {stderr}");
+        assert_eq!(stderr.contains(entry), drifted, "{drifted}: {stderr}");
+        assert_eq!(stdout.contains(listed), drifted, "{drifted}: {stdout}");
+        let (_, json, _) = oakum_exit(&root, &["status", "--json"]);
+        let state: serde_json::Value = serde_json::from_str(&json).expect("json");
+        assert_eq!(state["lockfile_look"], "ran", "{json}");
+        assert_eq!(state["lockfile"], "pnpm-lock.yaml", "{json}");
+        assert_eq!(
+            state["lockfile_drifted"],
+            if drifted {
+                serde_json::json!([entry])
+            } else {
+                serde_json::json!([])
+            },
+            "{json}"
+        );
+        pr_status_comment_says(&root, listed, drifted);
+        if !drifted {
+            fs::remove_file(root.join("pnpm-lock.yaml")).expect("lock");
+            commit(&root, "chore: drop the lock");
+            let (_, json, _) = oakum_exit(&root, &["status", "--json"]);
+            let state: serde_json::Value = serde_json::from_str(&json).expect("json");
+            assert_eq!(
+                state["lockfile"],
+                serde_json::Value::Null,
+                "no lockfile: {json}"
+            );
+        }
+    }
 }

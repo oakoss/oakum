@@ -10,7 +10,10 @@ use oakum::plan::{
     BumpFile, CascadeAs, ComposeError, DependencyUpdate, Explain, Origin, PackageId, Plan,
     Workspace,
 };
-use oakum::state::{Blocked, Coverage, CoverageOutcome, ReleaseState, RenderTarget, Unlinked};
+use oakum::state::{
+    Blocked, Coverage, CoverageOutcome, LockfileFailure, LockfileFindings, ReleaseState,
+    RenderTarget, Unlinked,
+};
 
 use super::base_ref::BaseRef;
 use super::config::{intent_names_unmanaged, LoadedConfig, PlanIntentSource};
@@ -195,24 +198,41 @@ pub(super) fn release_state(
 fn lockfile_look(
     repo: &repository::Repository,
     workspace: &Workspace,
-) -> Result<Vec<String>, String> {
-    match super::lockfiles::pnpm_unread(repo, workspace) {
-        Ok((shown, unread)) => {
-            if !unread.is_empty() {
+) -> Result<LockfileFindings, LockfileFailure> {
+    let entries = |count: usize| if count == 1 { "y" } else { "ies" };
+    match super::lockfiles::pnpm_findings(repo, workspace) {
+        Ok(findings) => {
+            let found = &findings.found;
+            let shown = found.lockfile.as_deref().unwrap_or("pnpm-lock.yaml");
+            if !found.drifted.is_empty() {
                 say_err(&format!(
-                    "unverified: {} `{shown}` entr{} could not be compared",
-                    unread.len(),
-                    if unread.len() == 1 { "y" } else { "ies" }
+                    "`{shown}` has drifted from {} manifest or catalog entr{}; {}",
+                    found.drifted.len(),
+                    entries(found.drifted.len()),
+                    findings.fix
                 ));
-                for entry in &unread {
+                for entry in &found.drifted {
                     say_err(&format!("  {entry}"));
                 }
             }
-            Ok(unread)
+            if !found.unread.is_empty() {
+                say_err(&format!(
+                    "unverified: {} `{shown}` entr{} could not be compared",
+                    found.unread.len(),
+                    entries(found.unread.len())
+                ));
+                for entry in &found.unread {
+                    say_err(&format!("  {entry}"));
+                }
+            }
+            Ok(findings.found)
         }
-        Err(err) => {
+        Err((lockfile, err)) => {
             say_err(&err.to_string());
-            Err(err.detail())
+            Err(LockfileFailure {
+                lockfile,
+                why: err.detail(),
+            })
         }
     }
 }

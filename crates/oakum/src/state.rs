@@ -85,9 +85,25 @@ pub enum UnlinkedLook {
     NotAsked,
 }
 
-/// Whether `status` compared `pnpm-lock.yaml` with the manifests, so an empty
-/// `lockfile_unread` reads as compared and found nothing, could not compare,
-/// or never asked.
+/// What a lockfile comparison that ran found, in `check`'s words.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LockfileFindings {
+    /// Repository-relative, as `check` names it; `None` when there is none.
+    pub lockfile: Option<String>,
+    pub unread: Vec<String>,
+    pub drifted: Vec<String>,
+}
+
+/// Why a lockfile comparison could not run, and the lockfile when it was found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LockfileFailure {
+    pub lockfile: Option<String>,
+    pub why: String,
+}
+
+/// Whether `status` compared `pnpm-lock.yaml` with the manifests, so empty
+/// `lockfile_unread` and `lockfile_drifted` read as compared and found
+/// nothing, could not compare, or never asked.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "kebab-case")]
@@ -266,6 +282,12 @@ pub struct ReleaseState {
     /// as `check`'s lockfiles look names them. Empty unless `lockfile_look` is
     /// `Ran`.
     lockfile_unread: Vec<String>,
+    /// `pnpm-lock.yaml` entries `check` refuses as drifted from their manifest
+    /// or catalog. Empty unless `lockfile_look` is `Ran`.
+    lockfile_drifted: Vec<String>,
+    /// The lockfile found, so a render can say where `pnpm install` runs.
+    /// Unset when there is none, or `lockfile_look` is `NotAsked`.
+    lockfile: Option<String>,
     /// Set only when `lockfile_look` is `Failed`.
     lockfile_failure: Option<String>,
     /// Planned packages whose version was set by hand: `version` refuses the
@@ -335,6 +357,10 @@ struct Wire {
     #[serde(default)]
     lockfile_unread: Vec<String>,
     #[serde(default)]
+    lockfile_drifted: Vec<String>,
+    #[serde(default)]
+    lockfile: Option<String>,
+    #[serde(default)]
     lockfile_failure: Option<String>,
     #[serde(default)]
     hand_set: Vec<HandSet>,
@@ -379,6 +405,8 @@ impl From<Wire> for ReleaseState {
             updates_unread: wire.updates_unread,
             lockfile_look: wire.lockfile_look,
             lockfile_unread: wire.lockfile_unread,
+            lockfile_drifted: wire.lockfile_drifted,
+            lockfile: wire.lockfile,
             lockfile_failure: wire.lockfile_failure,
             hand_set: wire.hand_set,
             blocked: wire.blocked,
@@ -421,6 +449,8 @@ impl ReleaseState {
             updates_unread: Vec::new(),
             lockfile_look: LockfileLook::NotAsked,
             lockfile_unread: Vec::new(),
+            lockfile_drifted: Vec::new(),
+            lockfile: None,
             lockfile_failure: None,
             hand_set: Vec::new(),
             blocked: Vec::new(),
@@ -514,6 +544,10 @@ impl ReleaseState {
         }
         if self.lockfile_look != LockfileLook::Ran {
             self.lockfile_unread.clear();
+            self.lockfile_drifted.clear();
+        }
+        if self.lockfile_look == LockfileLook::NotAsked {
+            self.lockfile = None;
         }
         if self.lockfile_look != LockfileLook::Failed {
             self.lockfile_failure = None;
@@ -595,17 +629,21 @@ impl ReleaseState {
     /// `Ok` is the entries the comparison could not read, `Err` why it could
     /// not run.
     #[must_use]
-    pub fn with_lockfile_look(mut self, look: Result<Vec<String>, String>) -> Self {
+    pub fn with_lockfile_look(mut self, look: Result<LockfileFindings, LockfileFailure>) -> Self {
         match look {
-            Ok(unread) => {
+            Ok(found) => {
                 self.lockfile_look = LockfileLook::Ran;
-                self.lockfile_unread = unread;
+                self.lockfile_unread = found.unread;
+                self.lockfile_drifted = found.drifted;
+                self.lockfile = found.lockfile;
                 self.lockfile_failure = None;
             }
-            Err(why) => {
+            Err(failure) => {
                 self.lockfile_look = LockfileLook::Failed;
                 self.lockfile_unread = Vec::new();
-                self.lockfile_failure = Some(why);
+                self.lockfile_drifted = Vec::new();
+                self.lockfile = failure.lockfile;
+                self.lockfile_failure = Some(failure.why);
             }
         }
         self
@@ -614,6 +652,16 @@ impl ReleaseState {
     #[must_use]
     pub fn lockfile_unread(&self) -> &[String] {
         &self.lockfile_unread
+    }
+
+    #[must_use]
+    pub fn lockfile_drifted(&self) -> &[String] {
+        &self.lockfile_drifted
+    }
+
+    #[must_use]
+    pub fn lockfile(&self) -> Option<&str> {
+        self.lockfile.as_deref()
     }
 
     #[must_use]
@@ -1414,6 +1462,8 @@ mod tests {
             updates_unread: vec![],
             lockfile_look: LockfileLook::NotAsked,
             lockfile_unread: vec![],
+            lockfile_drifted: vec![],
+            lockfile: None,
             lockfile_failure: None,
             hand_set: vec![],
             blocked: vec![],
@@ -1692,6 +1742,25 @@ mod tests {
         document["coverage"] = serde_json::json!("failed");
         let state: ReleaseState = serde_json::from_value(document).expect("deserializes");
         assert!(state.changed().is_empty(), "{:?}", state.changed());
+    }
+
+    /// Lockfile findings beside a comparison that did not run are claims
+    /// nobody checked.
+    #[test]
+    fn a_document_claiming_lockfile_findings_without_a_comparison_drops_them() {
+        let json = r#"{"schema_version":1,"target":"status","packages":[],"uncovered":[],
+            "lockfile_look":"not-asked","lockfile_unread":["u"],"lockfile_drifted":["d"],
+            "lockfile":"web/pnpm-lock.yaml"}"#;
+        let state: ReleaseState = serde_json::from_str(json).expect("deserializes");
+        assert!(state.lockfile_unread().is_empty() && state.lockfile_drifted().is_empty());
+        assert_eq!(state.lockfile(), None);
+        let ran = json.replace("not-asked", "ran");
+        let state: ReleaseState = serde_json::from_str(&ran).expect("deserializes");
+        assert_eq!(state.lockfile_drifted(), ["d"]);
+        let failed = json.replace("not-asked", "failed");
+        let state: ReleaseState = serde_json::from_str(&failed).expect("deserializes");
+        assert_eq!(state.lockfile_drifted(), [] as [String; 0]);
+        assert_eq!(state.lockfile(), Some("web/pnpm-lock.yaml"));
     }
 
     /// A document predating the `coverage` field meant nobody asked; the

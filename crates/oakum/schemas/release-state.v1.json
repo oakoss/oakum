@@ -539,6 +539,18 @@
       },
       "type": "array"
     },
+    "lockfile": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "lockfile_drifted": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
     "lockfile_failure": {
       "type": [
         "string",
@@ -640,6 +652,8 @@
     "updates_unread",
     "lockfile_look",
     "lockfile_unread",
+    "lockfile_drifted",
+    "lockfile",
     "lockfile_failure",
     "hand_set",
     "blocked",

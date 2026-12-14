@@ -8,6 +8,7 @@ use oakum::manifest::{
     pnpm_installed, pnpm_lock_drift, PnpmInstalled, PnpmLockDrift, PnpmManifest,
 };
 use oakum::plan::{PackageManager, Workspace};
+use oakum::state::LockfileFindings;
 
 use super::fs::{read_resolved_text, repo_path_display};
 use super::repository::Repository;
@@ -86,7 +87,7 @@ fn not_read(workspace: &Workspace, lock_dir: &str) -> Vec<String> {
         .collect()
 }
 
-fn install_fix(lock_dir: &str) -> String {
+pub(super) fn install_fix(lock_dir: &str) -> String {
     if lock_dir.is_empty() {
         String::from("run `pnpm install` to update it")
     } else {
@@ -140,22 +141,40 @@ fn pnpm_lock_report(repo: &Repository, workspace: &Workspace) -> Result<LookRepo
     })
 }
 
-/// The lockfile as shown and the entries the lockfiles look could not compare,
-/// in its words; empty without a pnpm workspace or its lockfile.
+/// What the lockfiles look found, in its words; empty without a pnpm
+/// workspace or its lockfile.
 ///
 /// # Errors
 ///
-/// The comparison could not run, as the lockfiles look says it.
-pub(super) fn pnpm_unread(
+/// The comparison could not run, as the lockfiles look says it, with the
+/// lockfile when it was found.
+pub(super) fn pnpm_findings(
     repo: &Repository,
     workspace: &Workspace,
-) -> Result<(String, Vec<String>), CliError> {
-    let Some(lock) = read_pnpm_lock(repo, workspace)? else {
-        return Ok((String::from(PNPM_LOCK), Vec::new()));
+) -> Result<PnpmFindings, (Option<String>, CliError)> {
+    let Some(lock) = read_pnpm_lock(repo, workspace).map_err(|err| (None, err))? else {
+        return Ok(PnpmFindings {
+            fix: install_fix(""),
+            found: LockfileFindings::default(),
+        });
     };
-    let mut unread = drift(repo, workspace, &lock)?.unread;
+    let drift = drift(repo, workspace, &lock).map_err(|err| (Some(lock.shown.clone()), err))?;
+    let mut unread = drift.unread;
     unread.extend(not_read(workspace, lock.dir));
-    Ok((lock.shown, unread))
+    Ok(PnpmFindings {
+        fix: install_fix(lock.dir),
+        found: LockfileFindings {
+            lockfile: Some(lock.shown),
+            unread,
+            drifted: drift.drifted.iter().map(ToString::to_string).collect(),
+        },
+    })
+}
+
+/// `check`'s fix for the lockfile's drift, and what it found.
+pub(super) struct PnpmFindings {
+    pub(super) fix: String,
+    pub(super) found: LockfileFindings,
 }
 
 /// What pnpm installed for each `(manifest dir, key)`, read only from a
