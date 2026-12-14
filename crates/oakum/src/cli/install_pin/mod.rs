@@ -14,7 +14,7 @@ use cap_std::fs::Dir;
 use oakum::discover::cargo_members;
 use semver::Version;
 
-use super::fs::{dangling_link, link_chain, read_resolved_text, repo_path_display};
+use super::fs::{dangling_at, read_resolved_text, repo_path_display};
 use super::repository::Repository;
 use super::workflow::npm_workspace;
 use super::CliError;
@@ -821,17 +821,9 @@ fn refuse_dangling(dir: &Dir, path: &Path) -> Result<(), CliError> {
         .ancestors()
         .filter(|prefix| !prefix.as_os_str().is_empty())
     {
-        let is_link = dir
-            .symlink_metadata(prefix)
-            .is_ok_and(|meta| meta.is_symlink());
-        if is_link
-            && dir
-                .metadata(prefix)
-                .is_err_and(|err| err.kind() == io::ErrorKind::NotFound)
-        {
+        if let Some(dangling) = dangling_at(dir, prefix) {
             return Err(CliError::new(format!(
-                "{}, where oakum looks for its install pin: point the link at what it should name, or remove it",
-                dangling_link(prefix, &link_chain(dir, prefix))
+                "{dangling}, where oakum looks for its install pin: point the link at what it should name, or remove it"
             )));
         }
     }
