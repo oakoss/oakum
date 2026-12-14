@@ -471,17 +471,17 @@ pub(super) fn gate_look_failed(why: &str) -> String {
 /// causes join it.
 const KEPT: &str = "migrated files were kept; ";
 
-/// One verdict from every cause a run ends with. The first decides the
-/// class: a finding outranks a look that did not happen, and two unverified
-/// causes are the same class. Each cause's own outcome token is dropped;
-/// `main` says it once.
+/// One verdict from every cause a run ends with, named in order. The most
+/// severe decides the class, wherever it falls: a finding or a refusal
+/// outranks a look that did not happen. Each cause's own outcome token is
+/// dropped; `main` says it once.
 pub(super) fn verdict(causes: impl IntoIterator<Item = CliError>) -> Result<(), CliError> {
-    let Some(joined) = causes.into_iter().reduce(|first, second| {
-        first.recast(format!("{}; and {}", first.detail(), second.detail()))
-    }) else {
+    let causes: Vec<CliError> = causes.into_iter().collect();
+    let Some(worst) = causes.iter().min_by_key(|cause| cause.class()) else {
         return Ok(());
     };
-    Err(joined.recast(format!("{KEPT}{}", joined.detail())))
+    let details: Vec<String> = causes.iter().map(CliError::detail).collect();
+    Err(worst.recast(format!("{KEPT}{}", details.join("; and "))))
 }
 
 /// What a failed gate look owes stderr. Built here beside the step rather than
@@ -575,6 +575,7 @@ pub(super) fn print_plan_comparison(
 #[cfg(test)]
 mod gate_steps {
     use super::super::migrate_gates::{GateLook, HookLook, IndexLook};
+    use super::super::CliError;
     use super::{
         bump_file_gate_steps, gate_look_refusal, hooks_step, kept_bump_directory_step, one_line,
         verdict,
@@ -777,6 +778,21 @@ mod gate_steps {
         );
         let step = bump_file_gate_step(&GateLook::Failed(String::from(detail))).expect("a line");
         assert_eq!(step.lines().count(), 1, "{step}");
+    }
+
+    #[test]
+    fn the_most_severe_cause_sets_the_class_wherever_it_falls() {
+        let unverified = || CliError::unverified("unverified: a pin source is not valid YAML");
+        let finding = || CliError::new("the release plan changed");
+        for causes in [[unverified(), finding()], [finding(), unverified()]] {
+            let joined = verdict(causes).unwrap_err();
+            assert!(!joined.is_unverified(), "{joined}");
+        }
+        let joined = verdict([unverified(), finding()]).unwrap_err().to_string();
+        assert!(
+            joined.ends_with("a pin source is not valid YAML; and the release plan changed"),
+            "{joined}"
+        );
     }
 
     /// The step and the refusal were separately-authored sentences about one

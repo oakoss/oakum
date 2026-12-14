@@ -151,7 +151,7 @@ fn reached_from(
     )?;
     for (origin, moved) in verdicts.moved_entries() {
         let level = moved.level();
-        for target in reach(workspace, [origin], managed).managed.into_keys() {
+        for target in reach(workspace, [origin], managed)?.managed.into_keys() {
             let found = out.entry(target).or_default();
             found.reach.declared = found.reach.declared.max(Some(level));
             for line in moved.lines() {
@@ -181,7 +181,7 @@ fn reached_from(
             // with its declaration, whose own change it belongs to.
             (None, _) => continue,
         };
-        for (target, via) in root_files::lock_targets(workspace, &hit.origin, managed) {
+        for (target, via) in root_files::lock_targets(workspace, &hit.origin, managed)? {
             // Past a managed library, the note names the library: what moved
             // below it is its own release's to name.
             let line = match &via {

@@ -11,8 +11,8 @@ use oakum::manifest::{
 };
 use oakum::plan::{
     cargo_move_level, declaration_changes, feature_changes, npm_move_level, BumpLevel, Change,
-    Ecosystem, Moved, NoteChange, NoteLine, Outside, Package, PackageId, Reading, Workspace,
-    WorkspaceFileKind,
+    Ecosystem, Moved, NoteChange, NoteLine, Outside, Package, PackageId, Reading, UnreadManifests,
+    Workspace, WorkspaceFileKind,
 };
 
 use super::git::{Commit, Followed, Git};
@@ -182,13 +182,13 @@ pub(super) fn asks(
     root: &RootReach,
     verdicts: &Verdicts,
     managed: impl Fn(&Package) -> bool,
-) -> BTreeMap<PackageId, Ask> {
+) -> Result<BTreeMap<PackageId, Ask>, UnreadManifests> {
     let mut asks = owned(workspace, paths, verdicts);
-    for (id, asked) in root.changed(workspace, managed, |id, reason| verdicts.reason(id, reason)) {
+    for (id, asked) in root.changed(workspace, managed, |id, reason| verdicts.reason(id, reason))? {
         let at = asks.entry(id).or_insert(Ask::Nothing);
         *at = (*at).max(asked);
     }
-    asks
+    Ok(asks)
 }
 
 /// Whether any changed path is a package's manifest, which only then needs a
@@ -213,16 +213,20 @@ pub(super) struct CommitReach {
     pub(super) touched: bool,
 }
 
+/// The inner `Err` is a walk that could not finish: a commit's message must
+/// not stand in for it, as it may for paths that could not be read.
+///
 /// # Errors
 ///
-/// As [`verdicts`], or a root file of the commit that cannot be read.
+/// The commit, its first parent, or a root file of it cannot be read; a
+/// failed [`verdicts`] read falls back to the commit's message instead.
 pub(super) fn commit_reach(
     git: &Git,
     workspace: &Workspace,
     hash: &str,
     paths: &[String],
     managed: impl Fn(&Package) -> bool,
-) -> Result<CommitReach, CliError> {
+) -> Result<Result<CommitReach, UnreadManifests>, CliError> {
     let crates = path_crate_changes(paths, workspace);
     let root_touched = root_files::touched(workspace, paths);
     let (root, verdicts) = if root_touched || names_a_manifest(workspace, paths) {
@@ -242,20 +246,31 @@ pub(super) fn commit_reach(
     } else {
         (RootReach::default(), Verdicts::default())
     };
-    let asks = asks(workspace, paths, &root, &verdicts, &managed);
+    Ok(walked(workspace, paths, &root, &verdicts, &crates, managed))
+}
+
+fn walked(
+    workspace: &Workspace,
+    paths: &[String],
+    root: &RootReach,
+    verdicts: &Verdicts,
+    crates: &BTreeMap<PackageId, BTreeSet<String>>,
+    managed: impl Fn(&Package) -> bool,
+) -> Result<CommitReach, UnreadManifests> {
+    let asks = asks(workspace, paths, root, verdicts, &managed)?;
     let origins = |wanted: Ask| {
         asks.iter()
             .filter(move |(_, asked)| **asked == wanted)
             .map(|(id, _)| id.clone())
     };
     let intent: BTreeSet<PackageId> = origins(Ask::Intent).chain(crates.keys().cloned()).collect();
-    let reached = oakum::plan::reach(workspace, &intent, &managed).managed;
-    let passed = unmanaged_on_the_way(workspace, &intent, &managed);
+    let reached = oakum::plan::reach(workspace, &intent, &managed)?.managed;
+    let passed = unmanaged_on_the_way(workspace, &intent, &managed)?;
     let updates: BTreeSet<PackageId> = origins(Ask::Update).chain(origins(Ask::Nothing)).collect();
-    let update_only = oakum::plan::reach(workspace, &updates, &managed)
+    let update_only = oakum::plan::reach(workspace, &updates, &managed)?
         .managed
         .into_keys()
-        .chain(unmanaged_on_the_way(workspace, &updates, &managed))
+        .chain(unmanaged_on_the_way(workspace, &updates, &managed)?)
         .filter(|id| !reached.contains_key(id) && !passed.contains(id))
         .collect();
     // A lock row naming only libraries reaches no package, yet is still an update.
@@ -273,7 +288,7 @@ fn unmanaged_on_the_way(
     workspace: &Workspace,
     origins: &BTreeSet<PackageId>,
     managed: impl Fn(&Package) -> bool,
-) -> BTreeSet<PackageId> {
+) -> Result<BTreeSet<PackageId>, UnreadManifests> {
     let mut seen = origins.clone();
     let mut queue: std::collections::VecDeque<PackageId> = origins
         .iter()
@@ -281,7 +296,7 @@ fn unmanaged_on_the_way(
         .cloned()
         .collect();
     while let Some(at) = queue.pop_front() {
-        for (dependent, package) in workspace.runtime_dependent_nodes(&at) {
+        for (dependent, package) in workspace.runtime_dependent_nodes(&at)? {
             if !package.is_some_and(&managed) && seen.insert(dependent.clone()) {
                 queue.push_back(dependent);
             }
@@ -289,7 +304,7 @@ fn unmanaged_on_the_way(
     }
     // Crossed, but a project with no version is no package to report.
     seen.retain(|id| !workspace.is_pass_through(id));
-    seen
+    Ok(seen)
 }
 
 /// Each package owning a changed path, with what its paths ask: any path but
@@ -691,6 +706,6 @@ mod tests {
         let got = unmanaged_on_the_way(&workspace, &BTreeSet::from([npm("lib")]), |package| {
             package.id().name == "cli"
         });
-        assert_eq!(got, BTreeSet::from([npm("lib")]));
+        assert_eq!(got, Ok(BTreeSet::from([npm("lib")])));
     }
 }

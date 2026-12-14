@@ -186,11 +186,9 @@ pub(super) fn read_planned(
     path: &Path,
 ) -> Result<Option<String>, Box<dyn std::error::Error>> {
     match read_found(dir, path)? {
-        Found::Dangling(target) => Err(io::Error::new(
-            io::ErrorKind::NotFound,
-            dangling_link(path, target.as_deref()),
-        )
-        .into()),
+        Found::Dangling(target) => {
+            Err(io::Error::new(io::ErrorKind::NotFound, dangling_link(path, &target)).into())
+        }
         found => Ok(found.text()),
     }
 }

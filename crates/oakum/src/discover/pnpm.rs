@@ -54,16 +54,60 @@ pub fn discover_pnpm(
     };
     let entries: Vec<ListEntry> = serde_json::from_str(&json)?;
     let packages = packages_from_list_entries(&entries, &repository_root)?;
-    let pass_through = match &workspace_dir {
-        Some(dir) => pass_through(&entries, &repository_root, dir, &catalogs, &packages)?,
-        None => Vec::new(),
+    let (pass_through, unread) = match &workspace_dir {
+        Some(dir) => (
+            pass_through(&entries, &repository_root, dir, &catalogs, &packages)?,
+            unread_manifests(&entries, &repository_root, dir)?,
+        ),
+        None => (Vec::new(), Vec::new()),
     };
     Ok(
         workspace_from_packages(packages, &catalogs, &repository_root)?
             .with_pnpm_lock_dir(lock_dir)
             .with_pnpm_projects(list_projects(&json, &repository_root)?)
-            .with_pass_through(pass_through)?,
+            .with_pass_through(pass_through)?
+            .with_unread_manifests(unread),
     )
+}
+
+/// The manifest pnpm reads for each listed project, the root aside, when it is
+/// not `package.json`: pnpm tries `package.json`, `package.json5`, then
+/// `package.yaml`, passing over one that is not a file, and lists a project read
+/// from either of the last two with no name or version.
+fn unread_manifests(
+    entries: &[ListEntry],
+    repository_root: &Path,
+    workspace_dir: &Path,
+) -> Result<Vec<String>, DiscoverError> {
+    let workspace_dir = normalize_for_containment(workspace_dir)?;
+    let mut unread = BTreeSet::new();
+    for path in entries.iter().filter_map(|entry| entry.path.as_deref()) {
+        let dir = normalize_for_containment(Path::new(path))?;
+        ensure_contained(&dir, repository_root)?;
+        if dir == workspace_dir {
+            continue;
+        }
+        for name in ["package.json", "package.json5", "package.yaml"] {
+            let manifest = dir.join(name);
+            match fs::metadata(&manifest) {
+                Ok(found) if found.is_file() => {
+                    if name != "package.json" {
+                        unread.insert(repo_relative(&manifest, repository_root)?);
+                    }
+                    break;
+                }
+                Ok(_) => {}
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(source) => {
+                    return Err(DiscoverError::Io {
+                        path: manifest,
+                        source,
+                    })
+                }
+            }
+        }
+    }
+    Ok(unread.into_iter().collect())
 }
 
 /// The workspace's projects with no version, as ADR-0045 keeps them: not the
@@ -1123,6 +1167,214 @@ mod tests {
                 taken_by: vec![npm("app")],
             }]
         );
+    }
+
+    /// `pnpm list` entries for `projects`, each `(dir, manifest, listed)`
+    /// written under `repo`; `listed` is the entry's JSON without `path`.
+    fn listed(repo: &Path, projects: &[(&str, &str, &str)]) -> (PathBuf, Vec<ListEntry>) {
+        let mut rows = Vec::new();
+        for (dir, manifest, entry) in projects {
+            let path = repo.join(dir);
+            fs::create_dir_all(&path).expect("mkdir");
+            fs::write(path.join("package.json"), manifest).expect("manifest");
+            rows.push(format!("{{{entry},\"path\":{}}}", json_path(&path)));
+        }
+        let repo = normalize_for_containment(repo).expect("normalize");
+        let entries = serde_json::from_str(&format!("[{}]", rows.join(","))).expect("json");
+        (repo, entries)
+    }
+
+    #[test]
+    fn a_project_with_no_package_json_names_the_manifest_pnpm_reads() {
+        let repo = scratch("unread-manifests");
+        let mut rows = Vec::new();
+        for (dir, files) in [
+            ("", &["package.yaml"][..]),
+            (
+                "json",
+                &["package.json", "package.json5", "package.yaml"][..],
+            ),
+            ("json5", &["package.json5", "package.yaml"][..]),
+            ("yaml", &["package.yaml"][..]),
+            ("dir", &["package.json/", "package.yaml"][..]),
+        ] {
+            let path = repo.join(dir);
+            fs::create_dir_all(&path).expect("mkdir");
+            for file in files {
+                match file.strip_suffix('/') {
+                    Some(dir) => fs::create_dir(path.join(dir)).expect("manifest dir"),
+                    None => fs::write(path.join(file), "{}").expect("manifest"),
+                }
+            }
+            rows.push(format!("{{\"path\":{}}}", json_path(&path)));
+        }
+        let repo = normalize_for_containment(&repo).expect("normalize");
+        let entries: Vec<ListEntry> =
+            serde_json::from_str(&format!("[{}]", rows.join(","))).expect("json");
+        assert_eq!(
+            unread_manifests(&entries, &repo, &repo).expect("read"),
+            vec![
+                "dir/package.yaml",
+                "json5/package.json5",
+                "yaml/package.yaml"
+            ]
+        );
+    }
+
+    /// A probe that fails for another reason than absence is no answer.
+    #[cfg(unix)]
+    #[test]
+    fn a_manifest_that_cannot_be_probed_is_an_error() {
+        let repo = scratch("unread-manifests-probe-fails");
+        let file = repo.join("not-a-dir");
+        fs::write(&file, "").expect("file");
+        let repo = normalize_for_containment(&repo).expect("normalize");
+        let entries: Vec<ListEntry> =
+            serde_json::from_str(&format!("[{{\"path\":{}}}]", json_path(&file))).expect("json");
+        let err = unread_manifests(&entries, &repo, &repo).expect_err("ENOTDIR");
+        assert!(
+            matches!(&err, DiscoverError::Io { path, .. } if path.ends_with("package.json")),
+            "{err}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_manifest_link_to_nothing_is_passed_over_as_pnpm_does() {
+        let repo = scratch("unread-manifests-dangling");
+        let path = repo.join("glue");
+        fs::create_dir_all(&path).expect("mkdir");
+        std::os::unix::fs::symlink("missing.json", path.join("package.json")).expect("link");
+        std::os::unix::fs::symlink("missing.json5", path.join("package.json5")).expect("link");
+        fs::write(path.join("package.yaml"), "name: glue\n").expect("manifest");
+        let repo = normalize_for_containment(&repo).expect("normalize");
+        let entries: Vec<ListEntry> =
+            serde_json::from_str(&format!("[{{\"path\":{}}}]", json_path(&path))).expect("json");
+        assert_eq!(
+            unread_manifests(&entries, &repo, &repo).expect("read"),
+            vec!["glue/package.yaml"]
+        );
+    }
+
+    /// A bad entry in a project with no version is no edge, and reading on
+    /// past it keeps the good `workspace:` edge after it: each bad key sorts
+    /// before `lib`, so a walk that stops at the first one loses `lib`.
+    #[test]
+    fn a_pass_through_s_bad_entry_is_no_edge_and_the_rest_still_link() {
+        for (label, bad) in [
+            ("alias", r#""a-alias":"npm:""#),
+            ("catalog", r#""a-catalog":"catalog:""#),
+        ] {
+            let repo = scratch(&format!("pass-through-bad-{label}"));
+            let glue = format!(
+                r#"{{"name":"glue","private":true,"dependencies":{{{bad},"lib":"workspace:*"}}}}"#
+            );
+            let (repo, entries) = listed(
+                &repo,
+                &[
+                    (
+                        "",
+                        r#"{"name":"root","private":true}"#,
+                        r#""name":"root","private":true"#,
+                    ),
+                    (
+                        "app",
+                        r#"{"name":"app","version":"1.0.0","dependencies":{"glue":"workspace:*"}}"#,
+                        r#""name":"app","version":"1.0.0""#,
+                    ),
+                    ("glue", &glue, r#""name":"glue","private":true"#),
+                    (
+                        "lib",
+                        r#"{"name":"lib","version":"1.0.0"}"#,
+                        r#""name":"lib","version":"1.0.0""#,
+                    ),
+                ],
+            );
+            let packages = packages_from_list_entries(&entries, &repo).expect("packages");
+            let found = pass_through(&entries, &repo, &repo, &CatalogTable::empty(), &packages)
+                .expect("pass-through");
+            let npm = |name: &str| PackageId::new(Ecosystem::Npm, name);
+            assert_eq!(found.len(), 1, "{label}: {found:?}");
+            assert_eq!(found[0].takes, vec![npm("lib")], "{label}");
+        }
+    }
+
+    /// Every versioned project that takes a pass-through at runtime is named,
+    /// a peer as much as a dependency.
+    #[test]
+    fn every_versioned_dependent_takes_the_pass_through() {
+        let repo = scratch("pass-through-taken-by");
+        let (repo, entries) = listed(
+            &repo,
+            &[
+                (
+                    "",
+                    r#"{"name":"root","private":true}"#,
+                    r#""name":"root","private":true"#,
+                ),
+                (
+                    "app",
+                    r#"{"name":"app","version":"1.0.0","dependencies":{"glue":"workspace:*"}}"#,
+                    r#""name":"app","version":"1.0.0""#,
+                ),
+                (
+                    "plugin",
+                    r#"{"name":"plugin","version":"1.0.0","peerDependencies":{"glue":"workspace:*"}}"#,
+                    r#""name":"plugin","version":"1.0.0""#,
+                ),
+                (
+                    "tool",
+                    r#"{"name":"tool","version":"1.0.0","dependencies":{"glue":"workspace:*"}}"#,
+                    r#""name":"tool","version":"1.0.0""#,
+                ),
+                (
+                    "glue",
+                    r#"{"name":"glue","private":true}"#,
+                    r#""name":"glue","private":true"#,
+                ),
+            ],
+        );
+        let packages = packages_from_list_entries(&entries, &repo).expect("packages");
+        let found = pass_through(&entries, &repo, &repo, &CatalogTable::empty(), &packages)
+            .expect("pass-through");
+        let npm = |name: &str| PackageId::new(Ecosystem::Npm, name);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(
+            found[0].taken_by,
+            vec![npm("app"), npm("plugin"), npm("tool")]
+        );
+    }
+
+    /// A member's bad entry refuses mapping, though pass-through reads the
+    /// same manifest leniently for its edges.
+    #[test]
+    fn a_member_s_bad_entry_still_refuses_mapping() {
+        let repo = scratch("member-bad-entry");
+        let (repo, entries) = listed(
+            &repo,
+            &[
+                (
+                    "",
+                    r#"{"name":"root","private":true}"#,
+                    r#""name":"root","private":true"#,
+                ),
+                (
+                    "app",
+                    r#"{"name":"app","version":"1.0.0","dependencies":{"a-catalog":"catalog:","glue":"workspace:*"}}"#,
+                    r#""name":"app","version":"1.0.0""#,
+                ),
+                (
+                    "glue",
+                    r#"{"name":"glue","private":true}"#,
+                    r#""name":"glue","private":true"#,
+                ),
+            ],
+        );
+        let packages = packages_from_list_entries(&entries, &repo).expect("packages");
+        pass_through(&entries, &repo, &repo, &CatalogTable::empty(), &packages)
+            .expect("pass-through reads it leniently");
+        workspace_from_packages(packages, &CatalogTable::empty(), &repo)
+            .expect_err("the member's mapping refuses it");
     }
 
     #[test]

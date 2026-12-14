@@ -3,7 +3,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use oakum::changeset::{is_bump_file_name, load_bump_files};
 use oakum::commits::path_crate_changes;
 use oakum::plan::{
-    BumpFile, Ecosystem, Package, PackageId, PackageManager, VersionPaths, Workspace,
+    BumpFile, Ecosystem, Package, PackageId, PackageManager, UnreadManifests, VersionPaths,
+    Workspace,
 };
 use oakum::state::{BumpName, ChangedPackage, CoverSource, Coverage, ReleasingCommit};
 use oakum::tags::Declared;
@@ -188,7 +189,7 @@ pub(super) fn changed_by_standing(
         workspace,
         covering,
         &classify(workspace, standing),
-    ))
+    )?)
 }
 
 /// What a branch changed: its paths, what they changed in a Cargo
@@ -401,7 +402,7 @@ pub(super) fn changed_by_standing_and_unseen(
         base,
         listed,
     } = committed(git, workspace, from)?;
-    let committed = answer(&committed_changes, workspace, covering, &classified);
+    let committed = answer(&committed_changes, workspace, covering, &classified)?;
     let paths = &committed_changes.paths;
     let outside_head = uncommitted_paths(git).and_then(|uncommitted| {
         // Intent is read from disk, so a bump file in this listing is not a
@@ -426,8 +427,8 @@ pub(super) fn changed_by_standing_and_unseen(
         // vanish while the file went on covering).
         let covered_off_disk = match (branch, covering) {
             (Some(branch), Covering::ChangeFiles { files, commits }) if !files.is_empty() => {
-                intent_in_head(git, workspace).map(|head| {
-                    resting_on_uncommitted_intent(
+                intent_in_head(git, workspace).and_then(|head| {
+                    Ok(resting_on_uncommitted_intent(
                         // Commits are in `HEAD` on both halves, so they cover
                         // alike in each.
                         &Covering::ChangeFiles {
@@ -439,7 +440,7 @@ pub(super) fn changed_by_standing_and_unseen(
                         files,
                         &classified,
                         &committed,
-                    )
+                    )?)
                 })
             }
             _ => Ok(Vec::new()),
@@ -493,7 +494,7 @@ pub(super) fn changed_by_standing_and_unseen(
             workspace,
             covering,
             &classified,
-        );
+        )?;
         let already: Vec<&oakum::state::PackageRef> =
             committed.uncovered().map(ChangedPackage::id).collect();
         Ok(Worktree {
@@ -533,19 +534,19 @@ fn answer(
     workspace: &Workspace,
     covering: &Covering,
     classified: &BTreeMap<PackageId, Standing>,
-) -> Coverage {
+) -> Result<Coverage, UnreadManifests> {
     let managed = |package: &Package| classified.get(package.id()) == Some(&Standing::Managed);
     let asks =
-        dependency_updates::asks(workspace, &diff.paths, &diff.root, &diff.verdicts, managed);
+        dependency_updates::asks(workspace, &diff.paths, &diff.root, &diff.verdicts, managed)?;
     let origins = |wanted: Ask| {
         asks.iter()
             .filter(move |(_, asked)| **asked == wanted)
             .map(|(id, _)| id)
     };
-    let mut reached = oakum::plan::reach(workspace, origins(Ask::Intent), managed);
-    let updated = oakum::plan::reach(workspace, origins(Ask::Update), managed);
+    let mut reached = oakum::plan::reach(workspace, origins(Ask::Intent), managed)?;
+    let updated = oakum::plan::reach(workspace, origins(Ask::Update), managed)?;
     let crates = path_crate_changes(&diff.paths, workspace);
-    let through_crates = oakum::plan::reach(workspace, crates.keys(), managed);
+    let through_crates = oakum::plan::reach(workspace, crates.keys(), managed)?;
     for (id, mut via) in through_crates.managed {
         // The crate is the hop farthest from the package; a direct path of
         // equal length wins the tie.
@@ -562,7 +563,7 @@ fn answer(
         }
     }
     reached.stranded.extend(through_crates.stranded);
-    let mut through = diff.root.through(workspace, managed);
+    let mut through = diff.root.through(workspace, managed)?;
     let mut changed = BTreeMap::new();
     for (id, via) in reached.managed {
         let covered_by = covering.sources(&id);
@@ -589,7 +590,7 @@ fn answer(
         changed.insert(id, package.with_through(through));
     }
     let changed = changed.into_values().collect();
-    Coverage {
+    Ok(Coverage {
         unmanaged: reached
             .stranded
             .into_iter()
@@ -597,7 +598,7 @@ fn answer(
             .filter(|id| classified.get(id) == Some(&Standing::Unmanaged))
             .collect(),
         changed,
-    }
+    })
 }
 
 /// The base `from` resolves to, and the paths changed between it and `HEAD`
@@ -984,12 +985,12 @@ fn resting_on_uncommitted_intent(
     files: &[BumpFile],
     classified: &BTreeMap<PackageId, Standing>,
     committed: &Coverage,
-) -> Vec<OffDisk> {
+) -> Result<Vec<OffDisk>, UnreadManifests> {
     let already: BTreeSet<PackageId> = committed
         .uncovered()
         .map(|package| package.id().package_id())
         .collect();
-    answer(changes, workspace, in_head, classified)
+    Ok(answer(changes, workspace, in_head, classified)?
         .uncovered()
         .map(|package| package.id().package_id())
         .filter(|id| !already.contains(id))
@@ -1005,7 +1006,7 @@ fn resting_on_uncommitted_intent(
                 .collect(),
             package: id,
         })
-        .collect()
+        .collect())
 }
 
 /// Whether a bump file's own content covers `id`: named outright, or by the

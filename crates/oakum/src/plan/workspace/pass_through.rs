@@ -15,7 +15,25 @@ pub struct PassThrough {
     pub taken_by: Vec<PackageId>,
 }
 
+/// Repository-relative `package.json5` / `package.yaml` paths, which oakum
+/// does not parse: their projects' edges are unknown in either direction.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnreadManifests {
+    pub paths: Vec<String>,
+}
+
 impl Workspace {
+    #[must_use]
+    pub fn with_unread_manifests(mut self, paths: Vec<String>) -> Self {
+        self.pnpm.unread = paths;
+        self
+    }
+
+    #[must_use]
+    pub fn unread_manifests(&self) -> &[String] {
+        &self.pnpm.unread
+    }
+
     /// # Errors
     ///
     /// A project that is not npm, whose id a package or another project has,
@@ -71,18 +89,36 @@ impl Workspace {
 
     #[must_use]
     pub fn is_pass_through(&self, id: &PackageId) -> bool {
+        self.pass_through_dir(id).is_some()
+    }
+
+    #[must_use]
+    pub fn pass_through_dir(&self, id: &PackageId) -> Option<&str> {
         self.pnpm
             .pass_through
             .iter()
-            .any(|project| project.id == *id)
+            .find(|project| project.id == *id)
+            .map(|project| project.dir.as_str())
     }
 
     /// Each runtime dependent of `id` across packages and pass-through
     /// projects, with the package when it is one. A walk that asks
     /// [`Workspace::runtime_dependents`] alone stops below a project with no
     /// version.
-    #[must_use]
-    pub fn runtime_dependent_nodes(&self, id: &PackageId) -> Vec<(PackageId, Option<&Package>)> {
+    ///
+    /// # Errors
+    ///
+    /// `id` is npm and the workspace has [`UnreadManifests`], any of which
+    /// may depend on it.
+    pub fn runtime_dependent_nodes(
+        &self,
+        id: &PackageId,
+    ) -> Result<Vec<(PackageId, Option<&Package>)>, UnreadManifests> {
+        if id.ecosystem == Ecosystem::Npm && !self.pnpm.unread.is_empty() {
+            return Err(UnreadManifests {
+                paths: self.pnpm.unread.clone(),
+            });
+        }
         let mut out: Vec<(PackageId, Option<&Package>)> = self
             .runtime_dependents(id)
             .map(|(package, _)| (package.id.clone(), Some(package)))
@@ -100,7 +136,7 @@ impl Workspace {
                 );
             }
         }
-        out
+        Ok(out)
     }
 
     /// The runtime dependencies of `id` across the same graph as

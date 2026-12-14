@@ -260,6 +260,14 @@
       ],
       "type": "object"
     },
+    "LockfileLook": {
+      "enum": [
+        "ran",
+        "failed",
+        "not-asked"
+      ],
+      "type": "string"
+    },
     "PackageRef": {
       "properties": {
         "ecosystem": {
@@ -484,6 +492,9 @@
     },
     "UnresolvedScope": {
       "properties": {
+        "cause": {
+          "type": "string"
+        },
         "commit": {
           "type": "string"
         },
@@ -525,6 +536,21 @@
     "hand_set": {
       "items": {
         "$ref": "#/$defs/HandSet"
+      },
+      "type": "array"
+    },
+    "lockfile_failure": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "lockfile_look": {
+      "$ref": "#/$defs/LockfileLook"
+    },
+    "lockfile_unread": {
+      "items": {
+        "type": "string"
       },
       "type": "array"
     },
@@ -612,6 +638,9 @@
     "unresolved_scopes",
     "awaiting_tag",
     "updates_unread",
+    "lockfile_look",
+    "lockfile_unread",
+    "lockfile_failure",
     "hand_set",
     "blocked",
     "unlinked",

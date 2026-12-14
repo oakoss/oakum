@@ -137,6 +137,7 @@ pub(super) fn render_summary(state: &ReleaseState, next: Option<&NextStep>) -> S
     }
     push_unlinked(&mut out, state);
     push_unresolved_scopes(&mut out, state);
+    push_lockfile_unread(&mut out, state);
     if !state.awaiting_tag().is_empty() {
         let _ = write!(
             out,
@@ -155,12 +156,14 @@ pub(super) fn render_summary(state: &ReleaseState, next: Option<&NextStep>) -> S
     // what a reviewer reads, and stderr does not travel into a step
     // summary or a pull-request body.
     if state.coverage() == CoverageLook::Failed {
-        out.push_str(
-            "\nCoverage was not checked: git could not diff this tree, so an empty uncovered list is not a clean result.\n",
-        );
+        out.push_str(COVERAGE_NOT_CHECKED);
     }
     out
 }
+
+/// A git diff it could not take is one cause; a manifest oakum does not read
+/// is another, so this names none.
+const COVERAGE_NOT_CHECKED: &str = "\nCoverage was not checked, so an empty uncovered list is not a clean result; the run's `unverified:` line says why.\n";
 
 const AWAITING_TAG: &str = "no commits are planned for it until `oakum release` tags the release";
 
@@ -298,6 +301,25 @@ fn push_blocked(out: &mut String, state: &ReleaseState) -> bool {
     true
 }
 
+fn push_lockfile_unread(out: &mut String, state: &ReleaseState) {
+    if let Some(why) = state.lockfile_failure() {
+        let _ = writeln!(
+            out,
+            "\nNot compared with `pnpm-lock.yaml`, so the plan may miss what it changed: {why}"
+        );
+        return;
+    }
+    if state.lockfile_unread().is_empty() {
+        return;
+    }
+    out.push_str(
+        "\nNot compared with `pnpm-lock.yaml`, so the plan may miss what they changed:\n\n",
+    );
+    for entry in state.lockfile_unread() {
+        let _ = writeln!(out, "- {entry}");
+    }
+}
+
 /// Filled for `status` alone (`release_state::unlinked`).
 fn push_unlinked(out: &mut String, state: &ReleaseState) {
     if let Some(why) = state.unlinked_failure() {
@@ -420,6 +442,7 @@ pub(super) fn render_comment(state: &ReleaseState, next: Option<&NextStep>) -> O
         }
     }
     push_unresolved_scopes(&mut out, state);
+    push_lockfile_unread(&mut out, state);
     push_listed(
         &mut out,
         "Released, awaiting its tag",
@@ -443,9 +466,7 @@ pub(super) fn render_comment(state: &ReleaseState, next: Option<&NextStep>) -> O
         );
     }
     if state.coverage() == CoverageLook::Failed {
-        out.push_str(
-            "\nCoverage was not checked: git could not diff this tree, so an empty uncovered list is not a clean result.\n",
-        );
+        out.push_str(COVERAGE_NOT_CHECKED);
     }
     (out.trim_end() != PR_PLAN_MARKER).then_some(out)
 }
@@ -473,7 +494,7 @@ mod renders {
     };
     use semver::Version;
 
-    use super::{NextStep, PR_PLAN_MARKER};
+    use super::{NextStep, COVERAGE_NOT_CHECKED, PR_PLAN_MARKER};
 
     fn render_summary(state: &ReleaseState) -> String {
         super::render_summary(state, None)
@@ -791,6 +812,7 @@ mod renders {
             .with_unresolved_scopes(vec![oakum::state::UnresolvedScope {
                 commit: String::from("0123456789abcdef"),
                 scope: String::from("gamma"),
+                cause: None,
             }]);
         let line = "- commit 0123456 asks for a release under scope `gamma`";
         let body = render_comment(&state).expect("a dropped release is worth saying");
@@ -900,6 +922,41 @@ mod renders {
         assert_eq!(render_comment(&quiet), None);
     }
 
+    /// Entries the lockfile comparison could not read, and a comparison that
+    /// could not run, reach the comment as they reach the summary.
+    #[test]
+    fn a_lockfile_comparison_short_of_complete_reaches_both_renders() {
+        for (look, said) in [
+            (
+                Ok(vec![String::from(
+                    "`packages/glue/package.json` does not parse",
+                )]),
+                "\n- `packages/glue/package.json` does not parse",
+            ),
+            (
+                Err(String::from("`pnpm-lock.yaml`: no importers")),
+                "may miss what it changed: `pnpm-lock.yaml`: no importers",
+            ),
+        ] {
+            for target in [RenderTarget::Comment, RenderTarget::Summary] {
+                let state =
+                    empty_state(target, CoverageOutcome::NotAsked).with_lockfile_look(look.clone());
+                let body = match target {
+                    RenderTarget::Comment => render_comment(&state).expect("worth saying"),
+                    _ => render_summary(&state),
+                };
+                assert!(
+                    body.contains("Not compared with `pnpm-lock.yaml`"),
+                    "{body}"
+                );
+                assert!(body.contains(said), "{body}");
+            }
+        }
+        let clean = empty_state(RenderTarget::Comment, CoverageOutcome::NotAsked)
+            .with_lockfile_look(Ok(Vec::new()));
+        assert!(!render_summary(&clean).contains("pnpm-lock.yaml"));
+    }
+
     /// A look that failed is not a look that found nothing, and the render is
     /// what travels — stderr reaches neither a step summary nor a comment.
     ///
@@ -911,10 +968,10 @@ mod renders {
     fn a_failed_coverage_look_is_named_in_both_renders() {
         let failed = empty_state(RenderTarget::Comment, CoverageOutcome::Failed);
         let body = render_comment(&failed).expect("a failed look is worth saying");
-        assert!(body.contains("Coverage was not checked"), "{body}");
+        assert!(body.contains(COVERAGE_NOT_CHECKED), "{body}");
         assert!(
             render_summary(&empty_state(RenderTarget::Summary, CoverageOutcome::Failed))
-                .contains("Coverage was not checked")
+                .contains(COVERAGE_NOT_CHECKED)
         );
     }
 

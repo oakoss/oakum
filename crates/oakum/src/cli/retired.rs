@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use oakum::plan::{Ecosystem, Package, PackageId, Workspace};
+use oakum::plan::{Ecosystem, Package, PackageId, PackageManager, Workspace};
 use oakum::state::RetiredPackage;
 use oakum::tags::{absent_package_tag, prefixed_package};
 use semver::Version;
@@ -198,24 +198,109 @@ fn renamed_to<'a>(
     Ok(None)
 }
 
-/// Why `name`, absent from the workspace, may not be gone: the manifest that
-/// last declared it is now a link to nowhere, which discovery skips.
+/// Why a name the workspace lacks is absent.
+pub(super) enum Absence {
+    /// Released, and the manifest that declared it is now a link to nowhere.
+    Lost(String),
+    /// A pnpm project of that name with no `version`, which replaces the
+    /// advice a removal or a typo would get.
+    Unversioned(String),
+    /// Released and gone: its tags are history. A guess rides the advice,
+    /// since it can be wrong.
+    Removed(Option<String>),
+    /// No reachable tag in a shape oakum parses records it, with a guess.
+    Untagged(Option<String>),
+}
+
+/// What is known of `name` outranks a guess: a pnpm project with no
+/// `version`, then a released manifest now a link to nowhere, then
+/// [`guessed_member`].
 ///
 /// # Errors
 ///
 /// A tag's commit or a manifest at it that cannot be read.
-pub(super) fn lost_manifest(
+pub(super) fn absence(
     git: &Git,
     workspace: &Workspace,
     groups: &[CommitTags],
     name: &str,
-) -> Result<Option<String>, CliError> {
+) -> Result<Absence, CliError> {
+    if let Some(seen) = unversioned(workspace, name) {
+        return Ok(Absence::Unversioned(seen));
+    }
+    let guess = || guessed_member(git, workspace, name);
     let Some(found) = absent_names(groups, workspace).remove(name) else {
-        return Ok(None);
+        return Ok(Absence::Untagged(guess()));
     };
     let commit = Commit::from_tag_listing(found.commit)?;
-    Ok(declared(git, name, &commit)?
-        .and_then(|declared| lost(git, name, &declared.manifests, found.tag)))
+    Ok(
+        match declared(git, name, &commit)?
+            .and_then(|declared| lost(git, name, &declared.manifests, found.tag))
+        {
+            Some(lost) => Absence::Lost(lost),
+            None => Absence::Removed(guess()),
+        },
+    )
+}
+
+/// What oakum can see of `name` that is not a package, as [`absence`] ranks
+/// it, for a commit scope that names it.
+pub(super) fn unlisted_member(git: &Git, workspace: &Workspace, name: &str) -> Option<String> {
+    unversioned(workspace, name).or_else(|| guessed_member(git, workspace, name))
+}
+
+/// pnpm before 12 names a `package.yaml` project, which oakum then sees
+/// as one with no `version`; its fix is the conversion, not a version.
+fn unversioned(workspace: &Workspace, name: &str) -> Option<String> {
+    let dir = workspace.pass_through_dir(&PackageId::new(Ecosystem::Npm, name))?;
+    let unread = workspace
+        .unread_manifests()
+        .iter()
+        .find(|unread| unread.rsplit_once('/').map_or("", |(at, _)| at) == dir);
+    Some(match unread {
+        Some(unread) => format!(
+            "pnpm lists `{name}` from `{unread}`, a manifest oakum does not read; a `package.json` in its place, with the same name and dependencies and a `version`, lets oakum version it"
+        ),
+        None => format!(
+            "pnpm lists `{name}` with no `version`, so oakum does not version it; give its `package.json` a `version`"
+        ),
+    })
+}
+
+/// In a directory named for `name` beside the other pnpm projects, a
+/// manifest that links to nothing or one oakum does not read. Only the
+/// directory's name ties it to `name`, so the hint reads as a guess.
+fn guessed_member(git: &Git, workspace: &Workspace, name: &str) -> Option<String> {
+    let root = workspace.lock(PackageManager::Pnpm)?.dir();
+    let dir = git.tree_dir()?;
+    let leaf = name.rsplit('/').next()?;
+    let parents: BTreeSet<&str> = workspace
+        .pnpm_projects()
+        .iter()
+        .filter(|project| project.as_str() != root)
+        .map(|project| project.rsplit_once('/').map_or("", |(parent, _)| parent))
+        .collect();
+    parents.into_iter().find_map(|parent| {
+        let member = if parent.is_empty() {
+            leaf.to_owned()
+        } else {
+            format!("{parent}/{leaf}")
+        };
+        let manifest = Path::new(&member).join(PackageManager::Pnpm.manifest_name());
+        if let Ok(Found::Dangling(target)) = read_regular(dir, &manifest) {
+            return Some(format!(
+                "{}; if `{name}` lives there, point the link at its manifest",
+                dangling_link(&manifest, &target)
+            ));
+        }
+        workspace
+            .unread_manifests()
+            .iter()
+            .find(|unread| unread.rsplit_once('/').map(|(at, _)| at) == Some(member.as_str()))
+            .map(|unread| {
+                format!("`{unread}` is a manifest oakum does not read; if it declares `{name}`, a `package.json` in its place lets oakum see it")
+            })
+    })
 }
 
 /// The first of `manifests` the working tree has as a link to nowhere.
@@ -230,7 +315,7 @@ fn lost(git: &Git, name: &str, manifests: &[String], tag: &str) -> Option<String
     })?;
     Some(format!(
         "{}, so `{name}`, last released as `{tag}`, would read as removed from the workspace; point the link at its manifest, or remove the link if `{name}` is gone",
-        dangling_link(path, target.as_deref())
+        dangling_link(path, &target)
     ))
 }
 
@@ -330,8 +415,47 @@ fn refusing_bare_twins(
 
 #[cfg(test)]
 mod tests {
-    use super::{absent_names, declared_name, refusing_bare_twins, CommitTags};
+    use super::{absent_names, declared_name, refusing_bare_twins, unversioned, CommitTags};
+    use oakum::plan::PassThrough;
     use std::collections::BTreeMap;
+
+    /// pnpm 11 names a `package.yaml` project; pnpm 12, which the
+    /// integration tests run, lists it with no name, so only this reaches it.
+    #[test]
+    fn a_named_project_oakum_cannot_read_is_told_to_convert_not_to_version() {
+        let npm = |name: &str| PackageId::new(Ecosystem::Npm, name);
+        let glue = |unread: Vec<String>| {
+            Workspace::new([Package::new(
+                npm("cli"),
+                Version::new(1, 0, 0),
+                ResolvesDependenciesAt::Install,
+                true,
+                vec![],
+            )])
+            .expect("workspace")
+            .with_pass_through(vec![PassThrough {
+                id: npm("glue"),
+                dir: "packages/glue".into(),
+                takes: vec![],
+                taken_by: vec![],
+            }])
+            .expect("pass-through")
+            .with_unread_manifests(unread)
+        };
+        let yaml =
+            unversioned(&glue(vec!["packages/glue/package.yaml".into()]), "glue").expect("seen");
+        assert!(
+            yaml.contains("from `packages/glue/package.yaml`, a manifest oakum does not read")
+                && yaml.contains("with the same name and dependencies"),
+            "{yaml}"
+        );
+        let elsewhere =
+            unversioned(&glue(vec!["packages/other/package.yaml".into()]), "glue").expect("seen");
+        assert!(
+            elsewhere.contains("give its `package.json` a `version`"),
+            "{elsewhere}"
+        );
+    }
 
     /// `gone-v1.0.0-v0.9.0` names the npm package `gone-v1.0.0` at 0.9.0;
     /// reparsed alone it reads as version `1.0.0-v0.9.0`, which would miss

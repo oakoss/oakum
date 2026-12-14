@@ -14,7 +14,7 @@ use cap_std::fs::Dir;
 use oakum::discover::cargo_members;
 use semver::Version;
 
-use super::fs::{read_resolved_text, repo_path_display};
+use super::fs::{dangling_link, link_chain, read_resolved_text, repo_path_display};
 use super::repository::Repository;
 use super::workflow::npm_workspace;
 use super::CliError;
@@ -96,7 +96,8 @@ pub(super) enum PinPolicy {
 pub(super) enum Owed {
     /// Nothing pins oakum; carries the no-pin advice.
     Missing(CliError),
-    /// Pins that disagree, or a source that could not be read or settled.
+    /// Pins that disagree, or a source that links to nothing or could not be
+    /// read or settled; the error carries which.
     Unsettled(CliError),
 }
 
@@ -272,7 +273,8 @@ pub(super) struct AgreedPin {
 }
 
 /// The repository's oakum pin. `Ok(None)` means nothing pins oakum; `Err` is a
-/// pin source that could not be read or settled, which is `unverified`.
+/// pin source that links to nothing (refused) or that could not be read or
+/// settled (`unverified`).
 /// Pins that disagree within `package.json`, a mise file, or the mise pair are
 /// already `Err`; a workflow or action file that pins two versions reaches
 /// [`Pins::Disagree`] with that file listed for each.
@@ -714,6 +716,7 @@ fn scan_workflows(dir: &Dir, pins: &mut Vec<FoundPin>) -> Result<(), CliError> {
             ))
         })?;
         if !file_type.is_file() {
+            refuse_dangling(dir, &path)?;
             return Err(CliError::unverified(format!(
                 "unverified: `{}` is not a file",
                 repo_path_display(&path)
@@ -812,7 +815,7 @@ fn push_yaml_pins(path: &Path, text: &str, pins: &mut Vec<FoundPin>) -> Result<(
 
 /// A pin source that resolved to nothing. A symlink to a missing target at
 /// `path` or any parent could hide a pin that disagrees with the others, so it
-/// is `unverified` rather than absent (ADR-0038).
+/// is refused rather than read as absent (ADR-0038, as amended).
 fn refuse_dangling(dir: &Dir, path: &Path) -> Result<(), CliError> {
     for prefix in path
         .ancestors()
@@ -826,9 +829,9 @@ fn refuse_dangling(dir: &Dir, path: &Path) -> Result<(), CliError> {
                 .metadata(prefix)
                 .is_err_and(|err| err.kind() == io::ErrorKind::NotFound)
         {
-            return Err(CliError::unverified(format!(
-                "unverified: `{}` is a symlink to a missing target",
-                repo_path_display(prefix)
+            return Err(CliError::new(format!(
+                "{}, where oakum looks for its install pin: point the link at what it should name, or remove it",
+                dangling_link(prefix, &link_chain(dir, prefix))
             )));
         }
     }
@@ -1169,7 +1172,7 @@ mod tests {
     /// would hide a pin that disagrees with the others.
     #[test]
     #[cfg(unix)]
-    fn a_dangling_symlink_at_a_pin_source_is_unverified() {
+    fn a_dangling_symlink_at_a_pin_source_is_refused() {
         for (label, parent, link) in [
             ("dangling-workflows", ".github", ".github/workflows"),
             ("dangling-actions", ".github", ".github/actions"),
@@ -1183,6 +1186,11 @@ mod tests {
                 ".github/actions/setup",
                 ".github/actions/setup/action.yml",
             ),
+            (
+                "dangling-workflow-file",
+                ".github/workflows",
+                ".github/workflows/ci.yml",
+            ),
             ("dangling-mise", "", ".mise.toml"),
             ("dangling-bare-mise", "", "mise.toml"),
             ("dangling-package-json", "", "package.json"),
@@ -1192,12 +1200,35 @@ mod tests {
             std::os::unix::fs::symlink("nowhere", root.join(link)).unwrap();
             let dir = Dir::open_ambient_dir(&root, cap_std::ambient_authority()).unwrap();
             let err = collect_pins(&dir, None).expect_err(link);
+            assert!(!err.is_unverified(), "{link}");
             assert_eq!(
                 err.to_string(),
-                format!("unverified: `{link}` is a symlink to a missing target"),
+                format!("`{link}` is a symlink to `nowhere`, which does not exist, where oakum looks for its install pin: point the link at what it should name, or remove it"),
                 "{link}"
             );
         }
+    }
+
+    /// A parent of a pin source that links to nothing hides every pin under
+    /// it, beside a pin found elsewhere too.
+    #[test]
+    #[cfg(unix)]
+    fn a_dangling_parent_of_a_pin_source_is_refused() {
+        let root = scratch("dangling-github");
+        std::os::unix::fs::symlink("nowhere", root.join(".github")).unwrap();
+        std::fs::write(
+            root.join(".mise.toml"),
+            "[tools]\n\"cargo:oakum\" = \"0.9.0\"\n",
+        )
+        .unwrap();
+        let dir = Dir::open_ambient_dir(&root, cap_std::ambient_authority()).unwrap();
+        let err = collect_pins(&dir, None).expect_err("dangling .github");
+        assert!(!err.is_unverified());
+        assert!(
+            err.to_string()
+                .starts_with("`.github` is a symlink to `nowhere`, which does not exist"),
+            "{err}"
+        );
     }
 
     /// A root `Cargo.toml` cargo cannot be handed is refused before cargo
@@ -1220,14 +1251,16 @@ mod tests {
 
     #[test]
     #[cfg(unix)]
-    fn a_dangling_root_cargo_toml_is_unverified() {
+    fn a_dangling_root_cargo_toml_is_refused() {
         let dangling = scratch("cargo-dangling");
         std::os::unix::fs::symlink("nowhere", dangling.join("Cargo.toml")).unwrap();
         let dir = Dir::open_ambient_dir(&dangling, cap_std::ambient_authority()).unwrap();
         let err = super::cargo_manifest_present(&dir).expect_err("dangling");
-        assert_eq!(
-            err.to_string(),
-            "unverified: `Cargo.toml` is a symlink to a missing target"
+        assert!(!err.is_unverified());
+        assert!(
+            err.to_string()
+                .starts_with("`Cargo.toml` is a symlink to `nowhere`, which does not exist"),
+            "{err}"
         );
     }
 

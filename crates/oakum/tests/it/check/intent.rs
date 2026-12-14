@@ -1279,7 +1279,7 @@ exec {} \"$@\"
         "{stderr}"
     );
     assert!(
-        stderr.contains("the working tree could not be read")
+        stderr.contains("the working tree could not be checked")
             && stderr.contains("status --porcelain -z"),
         "the unreadable worktree is reported beside the finding, not instead of it: {stderr}"
     );

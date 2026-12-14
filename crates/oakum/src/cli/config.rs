@@ -35,10 +35,14 @@ pub(super) fn named_by_a_commit(id: &PackageId) -> String {
 /// Said by `status`, `check`, `version` and `generate` alike.
 pub(super) fn unresolved_scope_line(unresolved: &UnresolvedScope) -> String {
     let short = unresolved.commit.get(..7).unwrap_or(&unresolved.commit);
-    format!(
-        "commit {short} asks for a release under scope {}, which names no workspace package, so nothing releases from it; a scope names one package",
+    let line = format!(
+        "commit {short} asks for a release under scope {}, which names no workspace package, so nothing releases from it",
         code_span(&unresolved.scope)
-    )
+    );
+    match &unresolved.cause {
+        Some(cause) => format!("{line}; {cause}"),
+        None => format!("{line}; a scope names one package"),
+    }
 }
 
 /// The scope is commit text, and the line reaches a pull-request comment: a

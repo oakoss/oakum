@@ -490,7 +490,7 @@ pub(super) fn write_file_exclusive(dir: &Dir, target: &Path, body: &str) -> io::
                     .metadata(target)
                     .is_err_and(|err| err.kind() == io::ErrorKind::NotFound);
             let message = if dangling {
-                dangling_link(target, dir.read_link(target).ok().as_deref())
+                dangling_link(target, &link_chain(dir, target))
             } else {
                 format!("failed to create `{shown}`: {err}")
             };
@@ -531,8 +531,8 @@ pub(super) enum ReadFailure {
 pub(super) enum Found {
     Text(String),
     Absent,
-    /// The link's target as it is spelled, when it can be read.
-    Dangling(Option<PathBuf>),
+    /// The targets its chain of links names, as [`link_chain`] reads them.
+    Dangling(Vec<PathBuf>),
 }
 
 impl Found {
@@ -545,16 +545,45 @@ impl Found {
     }
 }
 
-/// How every reader names a symlink to nothing: the link, and where it points.
-pub(super) fn dangling_link(path: &Path, target: Option<&Path>) -> String {
+/// How every reader names a symlink to nothing: the link, and each target its
+/// chain names, so a link to a link is not called missing.
+pub(super) fn dangling_link(path: &Path, hops: &[PathBuf]) -> String {
     let shown = repo_path_display(path);
-    match target {
-        Some(target) => format!(
-            "`{shown}` is a symlink to `{}`, which does not exist",
-            target.display()
-        ),
-        None => format!("`{shown}` is a symlink whose target does not exist"),
+    if hops.is_empty() {
+        return format!("`{shown}` is a symlink whose target does not exist");
     }
+    let chain = hops
+        .iter()
+        .map(|hop| format!("`{}`", hop.display()))
+        .collect::<Vec<_>>()
+        .join(", a symlink to ");
+    format!("`{shown}` is a symlink to {chain}, which does not exist")
+}
+
+/// The targets a chain of links starting at `path` names, as spelled, up to
+/// the first that is not itself a link; empty when `path`'s cannot be read.
+pub(super) fn link_chain(dir: &Dir, path: &Path) -> Vec<PathBuf> {
+    // Past this many hops the OS would report a loop, which is no dangling link.
+    const MOST: usize = 40;
+    let mut hops = Vec::new();
+    let mut at = path.to_path_buf();
+    while hops.len() < MOST {
+        let Ok(target) = dir.read_link(&at) else {
+            break;
+        };
+        let next = at
+            .parent()
+            .map_or_else(|| target.clone(), |parent| parent.join(&target));
+        hops.push(target);
+        if !dir
+            .symlink_metadata(&next)
+            .is_ok_and(|meta| meta.file_type().is_symlink())
+        {
+            break;
+        }
+        at = next;
+    }
+    hops
 }
 
 /// The text at `path`, or what stands there instead. The open is
@@ -565,7 +594,7 @@ pub(super) fn read_regular(dir: &Dir, path: &Path) -> Result<Found, ReadFailure>
         Ok(file) => file,
         Err(err) if err.kind() == io::ErrorKind::NotFound => {
             return Ok(if dir.symlink_metadata(path).is_ok() {
-                Found::Dangling(dir.read_link(path).ok())
+                Found::Dangling(link_chain(dir, path))
             } else {
                 Found::Absent
             });
@@ -589,9 +618,7 @@ pub(super) fn read_regular(dir: &Dir, path: &Path) -> Result<Found, ReadFailure>
 pub(super) fn read_text(dir: &Dir, path: &str) -> Result<Option<String>, CliError> {
     let failed = CliError::new;
     match read_regular(dir, Path::new(path)) {
-        Ok(Found::Dangling(target)) => {
-            Err(failed(dangling_link(Path::new(path), target.as_deref())))
-        }
+        Ok(Found::Dangling(hops)) => Err(failed(dangling_link(Path::new(path), &hops))),
         Ok(found) => Ok(found.text()),
         Err(ReadFailure::Open(err)) => Err(failed(format!("failed to open `{path}`: {err}"))),
         Err(ReadFailure::Inspect(err)) => Err(failed(format!("failed to inspect `{path}`: {err}"))),
@@ -903,6 +930,26 @@ mod tests {
         assert_eq!(
             dangling,
             "`dangling.md` is a symlink to `gone.md`, which does not exist"
+        );
+    }
+
+    /// A link to a link names each hop, so the one that exists is not called
+    /// missing.
+    #[cfg(unix)]
+    #[test]
+    fn a_chain_of_links_to_nothing_names_every_hop() {
+        let root = crate::test_fixture::Fixture::new("fs", "link-chain");
+        std::fs::create_dir(root.join("sub")).unwrap();
+        std::os::unix::fs::symlink("sub/mid.md", root.join("first.md")).unwrap();
+        std::os::unix::fs::symlink("gone.md", root.join("sub/mid.md")).unwrap();
+        let dir = open(&root);
+        let Ok(super::Found::Dangling(hops)) = super::read_regular(&dir, Path::new("first.md"))
+        else {
+            panic!("a dangling chain");
+        };
+        assert_eq!(
+            super::dangling_link(Path::new("first.md"), &hops),
+            "`first.md` is a symlink to `sub/mid.md`, a symlink to `gone.md`, which does not exist"
         );
     }
 

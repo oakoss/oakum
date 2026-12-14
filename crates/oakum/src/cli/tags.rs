@@ -134,14 +134,14 @@ impl TagHistory {
             .map_err(Clone::clone)
     }
 
-    /// Why `name`, which the workspace lacks, may only have lost its manifest.
-    pub(super) fn lost_manifest(
+    /// Why `name`, which the workspace lacks, is absent.
+    pub(super) fn absence(
         &self,
         git: &Git,
         workspace: &Workspace,
         name: &str,
-    ) -> Result<Option<String>, CliError> {
-        super::retired::lost_manifest(git, workspace, &self.tags(git)?, name)
+    ) -> Result<super::retired::Absence, CliError> {
+        super::retired::absence(git, workspace, &self.tags(git)?, name)
     }
 
     /// Each tag-managed package's highest reachable tagged version.

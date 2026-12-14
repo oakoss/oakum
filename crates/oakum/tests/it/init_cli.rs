@@ -524,7 +524,7 @@ fn init_writes_no_tool_version() {
 }
 
 /// A dangling root manifest declares nothing, as an absent one does. As a pin
-/// source it is a look that failed, so init still writes and exits 2.
+/// source it is refused, so init still writes and exits 1.
 #[cfg(unix)]
 #[test]
 fn a_dangling_root_manifest_declares_no_package_manager() {
@@ -544,9 +544,9 @@ fn a_dangling_root_manifest_declares_no_package_manager() {
 
     let output = init(&root);
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
     assert!(
-        stderr.contains("`package.json` is a symlink to a missing target"),
+        stderr.contains("`package.json` is a symlink to `missing.json`, which does not exist"),
         "{stderr}"
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -743,20 +743,20 @@ fn unsettled_pins_let_init_write_and_exit_unverified() {
     }
 }
 
-/// A link to nothing where a pin source would be is a look that failed, not
-/// an absent pin: read as absent, init would exit 0.
+/// A link to nothing where a pin source would be is refused, not read as an
+/// absent pin: read as absent, init would exit 0.
 #[cfg(unix)]
 #[test]
-fn a_dangling_pin_source_lets_init_write_and_exit_unverified() {
+fn a_dangling_pin_source_lets_init_write_and_exit_refused() {
     let root = temp_repo("pin-dangling");
     fs::create_dir_all(root.join(".github")).expect("github");
     std::os::unix::fs::symlink("nowhere", root.join(".github/workflows")).expect("dangling");
     let output = init(&root);
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
     assert!(config_path(&root).is_file(), "files still written");
     assert!(
-        stderr.contains("`.github/workflows` is a symlink to a missing target"),
+        stderr.contains("`.github/workflows` is a symlink to `nowhere`, which does not exist"),
         "{stderr}"
     );
 }

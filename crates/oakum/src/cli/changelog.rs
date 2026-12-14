@@ -1101,7 +1101,7 @@ pub(super) fn dangling_changelogs(
         if let Found::Dangling(target) = read_resolved(dir, &path)? {
             reports.push(format!(
                 "{}; point it at a file, or remove it",
-                dangling_link(&path, target.as_deref())
+                dangling_link(&path, &target)
             ));
         }
     }

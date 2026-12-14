@@ -95,9 +95,9 @@ fn a_dangling_workflows_link_beside_a_pin_refuses_add() {
     std::os::unix::fs::symlink("nowhere", root.join(".github/workflows")).expect("dangling");
     let output = oakum(&root).args(WRITERS[0]).output().expect("oakum add");
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
     assert!(
-        stderr.contains("`.github/workflows` is a symlink to a missing target"),
+        stderr.contains("`.github/workflows` is a symlink to `nowhere`, which does not exist"),
         "{stderr}"
     );
     assert!(

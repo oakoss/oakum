@@ -319,7 +319,7 @@ fn a_malformed_file_beside_an_unknown_package_names_both() {
     assert!(!output.status.success());
     let err = String::from_utf8_lossy(&output.stderr);
     assert!(
-        err.contains("bump file `ghost.md` names package `ghost`, which is not in the workspace; if it was removed, its tags stay as history: delete its line from the file, or the file when it names nothing else"),
+        err.contains("bump file `ghost.md` names package `ghost`, which is not in the workspace; check the name, or, if it was removed, delete its line from the file, or the file when it names nothing else"),
         "{err}"
     );
     assert!(
