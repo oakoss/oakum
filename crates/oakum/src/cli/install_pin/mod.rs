@@ -14,7 +14,7 @@ use cap_std::fs::Dir;
 use oakum::discover::cargo_members;
 use semver::Version;
 
-use super::fs::{dangling_link, link_chain, read_resolved_text, repo_path_display};
+use super::fs::{dangling_at, read_resolved_text, repo_path_display};
 use super::repository::Repository;
 use super::workflow::npm_workspace;
 use super::CliError;
@@ -629,7 +629,10 @@ fn cargo_member_pin(repo: &Repository) -> Result<Option<FoundPin>, CliError> {
         ))
     };
     let root = repo.ambient_path().map_err(|err| unread(err.to_string()))?;
-    let members = cargo_members(root, root).map_err(|err| unread(err.to_string()))?;
+    let members = cargo_members(root, root).map_err(|err| {
+        super::workspace::unreadable_member_manifest(repo, &err)
+            .unwrap_or_else(|| unread(err.to_string()))
+    })?;
     let Some(member) = members.into_iter().find(|member| member.name == "oakum") else {
         return Ok(None);
     };
@@ -821,17 +824,9 @@ fn refuse_dangling(dir: &Dir, path: &Path) -> Result<(), CliError> {
         .ancestors()
         .filter(|prefix| !prefix.as_os_str().is_empty())
     {
-        let is_link = dir
-            .symlink_metadata(prefix)
-            .is_ok_and(|meta| meta.is_symlink());
-        if is_link
-            && dir
-                .metadata(prefix)
-                .is_err_and(|err| err.kind() == io::ErrorKind::NotFound)
-        {
+        if let Some(dangling) = dangling_at(dir, prefix) {
             return Err(CliError::new(format!(
-                "{}, where oakum looks for its install pin: point the link at what it should name, or remove it",
-                dangling_link(prefix, &link_chain(dir, prefix))
+                "{dangling}, where oakum looks for its install pin: point the link at what it should name, or remove it"
             )));
         }
     }
@@ -840,7 +835,9 @@ fn refuse_dangling(dir: &Dir, path: &Path) -> Result<(), CliError> {
 
 /// [`read_resolved_text`] for a pin source, where a dangling symlink is not absence.
 fn read_pin_source(dir: &Dir, path: &Path) -> Result<Option<String>, CliError> {
-    let text = read_resolved_text(dir, path)?;
+    // A link through a file fails the read before it can read as absent.
+    let text = read_resolved_text(dir, path)
+        .map_err(|err| refuse_dangling(dir, path).err().unwrap_or(err))?;
     if text.is_none() {
         refuse_dangling(dir, path)?;
     }

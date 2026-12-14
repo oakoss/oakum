@@ -586,6 +586,21 @@ pub(super) fn link_chain(dir: &Dir, path: &Path) -> Vec<PathBuf> {
     hops
 }
 
+/// [`dangling_link`] for a link to a missing target, one through a file
+/// included; `None` for a loop or a link out of `dir`.
+pub(super) fn dangling_at(dir: &Dir, path: &Path) -> Option<String> {
+    let is_link = dir
+        .symlink_metadata(path)
+        .is_ok_and(|meta| meta.is_symlink());
+    let missing = dir.metadata(path).is_err_and(|err| {
+        matches!(
+            err.kind(),
+            io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+        )
+    });
+    (is_link && missing).then(|| dangling_link(path, &link_chain(dir, path)))
+}
+
 /// The text at `path`, or what stands there instead. The open is
 /// non-blocking and the file type is checked after it, so a FIFO swapped in
 /// mid-look cannot stall the read.

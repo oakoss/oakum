@@ -118,6 +118,12 @@ Decided for `okm-jqsx`.
 
 **A dangling symlink where a pin source would be is refused, not unverified.** The 2026-10-14 amendment read such a link as a pin that cannot be read. Under [ADR-0043](0043-status-reports-what-version-would-refuse.md)'s rule as `okm-k8my.9` amended it, a link to a missing target at a file the run reads is a file oakum looked for and did not find, so every command that reads the pin (`check`'s install-pin look, `release`, `version`, `add`, `generate`, `upgrade`, and `init`, `migrate` and `workflow` after they write or print) exits 1 naming the link and each target its chain names, a file or a directory alike, a workflow file inside `.github/workflows` included. A symlink loop, a link out of the repository, or a permission error is still a pin that cannot be read (exit 2). `status`, which reads no pin, is unchanged.
 
+## Amendment (2026-12-14)
+
+Decided for `okm-271s`.
+
+**A Cargo member manifest that links to nothing is refused, not unverified.** The self-host pin asks `cargo metadata` for a member named `oakum`, and cargo fails on a member whose `Cargo.toml` links to nothing. That failure read as a pin that cannot be read (exit 2). Under the same rule, a manifest cargo names in its complaint that oakum finds, on disk, to be a link to a missing target is now refused (exit 1) naming the link and each hop. Any other cargo failure is still unverified.
+
 ## More Information
 
 - Supersedes the pin model of [ADR-0007](0007-pin-the-tool-version-in-config.md): `tool-version`, its gate, and its self-host write. ADR-0007's install sites, three-outcome verification, `deny_unknown_fields`, version stamping, and "never self-upgrade in CI" stand.

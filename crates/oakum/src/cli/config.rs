@@ -10,7 +10,7 @@ use oakum::plan::{BumpLevel, PackageId};
 use oakum::state::UnresolvedScope;
 
 use super::coverage::Standing;
-use super::fs::{open_read_only, resolve_capability_path};
+use super::fs::{dangling_at, open_read_only, resolve_capability_path};
 use super::repository::Repository;
 use super::CliError;
 
@@ -388,7 +388,9 @@ fn open_config_before_open(
             )));
         }
     }
-    let changeset_path = resolve_capability_path(dir, repo_path, changeset_link)?;
+    refuse_dangling_config(dir, changeset_link)?;
+    let changeset_path =
+        resolve_capability_path(dir, repo_path, changeset_link).map_err(|err| unfollowed(&err))?;
     let changeset = dir.open_dir(&changeset_path).map_err(|err| {
         config_error(format!(
             "failed to open `.changeset` within the repository: {err}"
@@ -403,8 +405,10 @@ fn open_config_before_open(
             )));
         }
     }
+    refuse_dangling_config(dir, Path::new(CONFIG_PATH))?;
     let config_link = changeset_path.join("_config.toml");
-    let config_path = resolve_capability_path(dir, repo_path, &config_link)?;
+    let config_path =
+        resolve_capability_path(dir, repo_path, &config_link).map_err(|err| unfollowed(&err))?;
     let metadata = dir.metadata(&config_path).map_err(|err| {
         config_error(format!(
             "failed to inspect `{CONFIG_PATH}` within the repository: {err}"
@@ -430,6 +434,22 @@ fn open_config_before_open(
         )));
     }
     Ok(Some(file))
+}
+
+fn refuse_dangling_config(dir: &Dir, path: &Path) -> Result<(), CliError> {
+    match dangling_at(dir, path) {
+        Some(dangling) => Err(config_error(format!(
+            "{dangling}, where oakum reads its config: point the link at what it should name, or remove it"
+        ))),
+        None => Ok(()),
+    }
+}
+
+/// A relative link to nothing is refused before this; anything else that
+/// stops the resolve (a loop, an absolute link, a link out of the repository,
+/// a permission error) left the config unread.
+fn unfollowed(err: &CliError) -> CliError {
+    CliError::unverified(format!("unverified: {err}"))
 }
 
 fn config_error(message: impl Into<String>) -> CliError {
@@ -589,7 +609,12 @@ mod tests {
 
         let error = open_config(&open_root(&root), &canonical_root(&root))
             .expect_err("dangling ancestor must fail");
-        assert!(error.to_string().contains("failed to"), "{error}");
+        assert!(
+            error
+                .to_string()
+                .contains("`.changeset` is a symlink to `missing-changeset`, which does not exist"),
+            "{error}"
+        );
     }
 
     #[test]

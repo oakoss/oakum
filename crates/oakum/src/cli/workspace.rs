@@ -7,6 +7,7 @@ use oakum::discover::{discover_cargo, discover_pnpm, DiscoverError};
 use oakum::plan::{CargoRoot, Package, PnpmRoot, Workspace};
 
 use super::config::LoadedConfig;
+use super::fs::{dangling_at, read_resolved};
 use super::repository::Repository;
 use super::CliError;
 
@@ -61,6 +62,7 @@ pub(super) fn try_discover_workspace(
     // look that did not happen.
     let mut unanswered = true;
     let cwd = std::env::current_dir()?;
+    refuse_unreadable_markers(repo, &cwd)?;
 
     let mut cargo_root = None;
     let mut pnpm_root = PnpmRoot::default();
@@ -75,6 +77,9 @@ pub(super) fn try_discover_workspace(
                 packages.extend(ws.packages().cloned());
             }
             Err(err) => {
+                if let Some(refusal) = unreadable_member_manifest(repo, &err) {
+                    return Err(Box::new(refusal));
+                }
                 unanswered &= err.is_unverified();
                 errors.push(format!("cargo: {err}"));
             }
@@ -164,6 +169,84 @@ pub(super) fn cargo_start(root: &Path) -> String {
                 .join("/")
         })
         .unwrap_or_default()
+}
+
+/// A manifest the walk up from `cwd` reaches as a link it cannot follow is
+/// not an absent one: refused when it links to nothing, unverified otherwise.
+pub(super) fn refuse_unreadable_markers(repo: &Repository, cwd: &Path) -> Result<(), CliError> {
+    let root = std::fs::canonicalize(repo.path()).unwrap_or_else(|_| repo.path().to_path_buf());
+    let root_listed = root.join("pnpm-workspace.yaml").is_file();
+    // Under a pnpm workspace file a `package.json` is one package, not the
+    // marker, and a released one is the tags look's to refuse (ADR-0043).
+    // Discovery reads that file at the root only, so a nested one lists the
+    // packages below it, not the `package.json` beside it.
+    let listed = |dir: &Path| {
+        let mut above = dir.to_path_buf();
+        root_listed
+            || std::iter::from_fn(|| {
+                (!same_walk_stop(&above, &root) && above.pop()).then(|| above.clone())
+            })
+            .any(|ancestor| ancestor.join("pnpm-workspace.yaml").is_file())
+    };
+    for name in ["Cargo.toml", "package.json", "pnpm-workspace.yaml"] {
+        let mut dir = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+        loop {
+            let candidate = dir.join(name);
+            if candidate.is_file() {
+                break;
+            }
+            let needed = std::fs::symlink_metadata(&candidate).is_ok_and(|meta| meta.is_symlink())
+                && !(name == "package.json" && listed(&dir));
+            if let (true, Ok(relative)) = (needed, candidate.strip_prefix(&root)) {
+                if let Some(dangling) = dangling_at(repo.dir(), relative) {
+                    return Err(CliError::new(format!(
+                        "{dangling}, where oakum looks for the workspace: point the link at what it should name, or remove it"
+                    )));
+                }
+                read_resolved(repo.dir(), relative)?;
+            }
+            if same_walk_stop(&dir, &root) || !dir.pop() {
+                break;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// cargo's complaint names the manifest it could not read, but not why.
+/// Judged as cargo sees it: a path that opens, or a plain file that is
+/// absent, leaves cargo's text standing; a link to nothing is refused, and
+/// anything else that does not open is unverified.
+pub(super) fn unreadable_member_manifest(
+    repo: &Repository,
+    err: &DiscoverError,
+) -> Option<CliError> {
+    let DiscoverError::CargoMetadata { message, .. } = err else {
+        return None;
+    };
+    let root = std::fs::canonicalize(repo.path()).ok()?;
+    message.split('`').skip(1).step_by(2).find_map(|quoted| {
+        let path = Path::new(quoted);
+        if !path.is_absolute() || path.file_name()? != "Cargo.toml" {
+            return None;
+        }
+        let unopened = std::fs::File::open(path).err()?;
+        let is_link = std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_symlink());
+        if !is_link && unopened.kind() == std::io::ErrorKind::NotFound {
+            return None;
+        }
+        let parent = std::fs::canonicalize(path.parent()?).ok()?;
+        let relative = parent.strip_prefix(&root).ok()?.join("Cargo.toml");
+        if let Some(dangling) = is_link.then(|| dangling_at(repo.dir(), &relative)).flatten() {
+            return Some(CliError::new(format!(
+                "{dangling}, where cargo reads a workspace member's manifest: point the link at what it should name, or remove it"
+            )));
+        }
+        Some(CliError::unverified(format!(
+            "unverified: failed to read `{}`: {unopened}",
+            relative.display()
+        )))
+    })
 }
 
 fn find_manifest_dir(start: &Path, stop: &Path, file_name: &str) -> Option<PathBuf> {

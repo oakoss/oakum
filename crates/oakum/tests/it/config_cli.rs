@@ -643,7 +643,12 @@ fn dangling_config_symlink_is_not_missing_config() {
     let output = add_demo(&root);
     assert!(!output.status.success());
     let err = String::from_utf8_lossy(&output.stderr);
-    assert!(err.contains("failed to"), "stderr: {err}");
+    assert!(
+        err.contains(
+            "`.changeset/_config.toml` is a symlink to `missing-config.toml`, which does not exist"
+        ),
+        "stderr: {err}"
+    );
 }
 
 #[cfg(unix)]
