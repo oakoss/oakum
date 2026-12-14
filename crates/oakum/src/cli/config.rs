@@ -10,7 +10,7 @@ use oakum::plan::{BumpLevel, PackageId};
 use oakum::state::UnresolvedScope;
 
 use super::coverage::Standing;
-use super::fs::{dangling_at, open_read_only, resolve_capability_path};
+use super::fs::{open_read_only, refuse_dangling, resolve_capability_path, unreadable};
 use super::repository::Repository;
 use super::CliError;
 
@@ -301,7 +301,7 @@ pub(super) fn contain_template_sources(
 ) -> Result<(), CliError> {
     for (key, source) in inner.template_sources() {
         super::template::load_template_body(repo.dir(), repo.path(), source)
-            .map_err(|err| config_error(format!("{key}: {err}")))?;
+            .map_err(|err| err.recast(format!("{key}: {err}")))?;
     }
     Ok(())
 }
@@ -342,12 +342,19 @@ pub(super) fn read_config_source(repo: &Repository) -> Result<Option<ConfigSourc
     let Some(mut file) = open_config(dir, repo_path)? else {
         return Ok(None);
     };
+    let config = Path::new(CONFIG_PATH);
     let mut text = String::new();
-    file.read_to_string(&mut text)
-        .map_err(|err| config_error(format!("failed to read `{CONFIG_PATH}`: {err}")))?;
-    let changeset_path = resolve_capability_path(dir, repo_path, Path::new(".changeset"))?;
-    let config_path =
-        resolve_capability_path(dir, repo_path, &changeset_path.join("_config.toml"))?;
+    file.read_to_string(&mut text).map_err(|err| {
+        unread(
+            dir,
+            config,
+            format!("failed to read `{CONFIG_PATH}`: {err}"),
+        )
+    })?;
+    let changeset_path = resolve_capability_path(dir, repo_path, Path::new(".changeset"))
+        .map_err(|err| unread(dir, Path::new(".changeset"), err))?;
+    let config_path = resolve_capability_path(dir, repo_path, &changeset_path.join("_config.toml"))
+        .map_err(|err| unread(dir, config, err))?;
     Ok(Some(ConfigSource {
         text,
         changeset_path,
@@ -365,7 +372,12 @@ pub(super) fn resolve_sibling_write_target(
 ) -> Result<PathBuf, CliError> {
     let literal = changeset_path.join(file_name);
     match repo.dir().symlink_metadata(&literal) {
-        Ok(_) => Ok(resolve_capability_path(repo.dir(), repo.path(), &literal)?),
+        Ok(_) => resolve_capability_path(repo.dir(), repo.path(), &literal).map_err(|err| {
+            let shown = Path::new(".changeset").join(file_name);
+            refuse_dangling(repo.dir(), &shown, "writes beside its config")
+                .err()
+                .unwrap_or(err)
+        }),
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(literal),
         Err(err) => Err(config_error(format!(
             "failed to inspect `.changeset/{file_name}` within the repository: {err}"
@@ -379,40 +391,47 @@ fn open_config_before_open(
     before_open: impl FnOnce(),
 ) -> Result<Option<File>, CliError> {
     let changeset_link = Path::new(".changeset");
+    let config = Path::new(CONFIG_PATH);
     match dir.symlink_metadata(changeset_link) {
         Ok(_) => {}
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(err) => {
-            return Err(config_error(format!(
-                "failed to inspect `.changeset` within the repository: {err}"
-            )));
+            return Err(unread(
+                dir,
+                changeset_link,
+                format!("failed to inspect `.changeset` within the repository: {err}"),
+            ));
         }
     }
-    refuse_dangling_config(dir, changeset_link)?;
-    let changeset_path =
-        resolve_capability_path(dir, repo_path, changeset_link).map_err(|err| unfollowed(&err))?;
+    let changeset_path = resolve_capability_path(dir, repo_path, changeset_link)
+        .map_err(|err| unread(dir, changeset_link, err))?;
     let changeset = dir.open_dir(&changeset_path).map_err(|err| {
-        config_error(format!(
-            "failed to open `.changeset` within the repository: {err}"
-        ))
+        unread(
+            dir,
+            changeset_link,
+            format!("failed to open `.changeset` within the repository: {err}"),
+        )
     })?;
     match changeset.symlink_metadata("_config.toml") {
         Ok(_) => {}
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(err) => {
-            return Err(config_error(format!(
-                "failed to inspect `{CONFIG_PATH}` within the repository: {err}"
-            )));
+            return Err(unread(
+                dir,
+                config,
+                format!("failed to inspect `{CONFIG_PATH}` within the repository: {err}"),
+            ));
         }
     }
-    refuse_dangling_config(dir, Path::new(CONFIG_PATH))?;
     let config_link = changeset_path.join("_config.toml");
-    let config_path =
-        resolve_capability_path(dir, repo_path, &config_link).map_err(|err| unfollowed(&err))?;
+    let config_path = resolve_capability_path(dir, repo_path, &config_link)
+        .map_err(|err| unread(dir, config, err))?;
     let metadata = dir.metadata(&config_path).map_err(|err| {
-        config_error(format!(
-            "failed to inspect `{CONFIG_PATH}` within the repository: {err}"
-        ))
+        unread(
+            dir,
+            config,
+            format!("failed to inspect `{CONFIG_PATH}` within the repository: {err}"),
+        )
     })?;
     if !metadata.is_file() {
         return Err(config_error(format!(
@@ -421,13 +440,19 @@ fn open_config_before_open(
     }
     before_open();
     let file = open_read_only(dir, &config_path).map_err(|err| {
-        config_error(format!(
-            "failed to open `{CONFIG_PATH}` within the repository: {err}"
-        ))
+        unread(
+            dir,
+            config,
+            format!("failed to open `{CONFIG_PATH}` within the repository: {err}"),
+        )
     })?;
-    let metadata = file
-        .metadata()
-        .map_err(|err| config_error(format!("failed to inspect `{CONFIG_PATH}`: {err}")))?;
+    let metadata = file.metadata().map_err(|err| {
+        unread(
+            dir,
+            config,
+            format!("failed to inspect `{CONFIG_PATH}`: {err}"),
+        )
+    })?;
     if !metadata.is_file() {
         return Err(config_error(format!(
             "`{CONFIG_PATH}` does not resolve to a regular file"
@@ -436,20 +461,8 @@ fn open_config_before_open(
     Ok(Some(file))
 }
 
-fn refuse_dangling_config(dir: &Dir, path: &Path) -> Result<(), CliError> {
-    match dangling_at(dir, path) {
-        Some(dangling) => Err(config_error(format!(
-            "{dangling}, where oakum reads its config: point the link at what it should name, or remove it"
-        ))),
-        None => Ok(()),
-    }
-}
-
-/// A relative link to nothing is refused before this; anything else that
-/// stops the resolve (a loop, an absolute link, a link out of the repository,
-/// a permission error) left the config unread.
-fn unfollowed(err: &CliError) -> CliError {
-    CliError::unverified(format!("unverified: {err}"))
+fn unread(dir: &Dir, path: &Path, detail: impl std::fmt::Display) -> CliError {
+    unreadable(dir, path, "reads its config", detail)
 }
 
 fn config_error(message: impl Into<String>) -> CliError {
@@ -807,6 +820,33 @@ mod tests {
 
         assert!(text.contains("original-root"), "{text}");
         assert!(!text.contains("replacement-root"), "{text}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn parent_step_reads_the_held_root_after_replacement() {
+        let root = fixture("stable-root-parent");
+        fs::create_dir(root.join(".git")).expect("git marker");
+        fs::create_dir(root.join(".changeset")).expect("changeset");
+        fs::write(
+            root.join("real.toml"),
+            "tool-version = \"0.0.0\"\ntitle = \"original-root\"\n",
+        )
+        .expect("original config");
+        std::os::unix::fs::symlink("../real.toml", root.join(".changeset/_config.toml"))
+            .expect("config symlink");
+        let repository = repository::discover_from(&root).expect("discover repository");
+        let moved = root.with_file_name("moved-parent");
+        fs::rename(&root, &moved).expect("rename repository");
+        fs::create_dir(&root).expect("replacement root");
+
+        let mut config = open_config(repository.dir(), repository.path())
+            .expect("open config")
+            .expect("config file");
+        let mut text = String::new();
+        config.read_to_string(&mut text).expect("read config");
+
+        assert!(text.contains("original-root"), "{text}");
     }
 
     #[test]

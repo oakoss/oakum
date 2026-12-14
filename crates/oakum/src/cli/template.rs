@@ -3,13 +3,13 @@
 //! File paths go through [`super::fs::resolve_capability_path`] and nowhere
 //! else, so a `{ file = ... }` value cannot escape the checkout (ADR-0006).
 
-use std::io::Read;
+use std::io::{self, Read};
 use std::path::Path;
 
 use cap_std::fs::Dir;
 use oakum::template::TemplateSource;
 
-use super::fs::{open_read_only, resolve_capability_path};
+use super::fs::{open_read_only, refuse_dangling, resolve_capability_path};
 use super::CliError;
 
 pub(super) fn load_template_body(
@@ -30,13 +30,25 @@ pub(super) fn load_contained_file(
     relative: &str,
     noun: &str,
 ) -> Result<String, CliError> {
-    let resolved = resolve_capability_path(dir, repo_path, Path::new(relative))
-        .map_err(|err| CliError::new(format!("failed to resolve {noun} `{relative}`: {err}")))?;
-    let mut file = open_read_only(dir, &resolved)
-        .map_err(|err| CliError::new(format!("failed to open {noun} `{relative}`: {err}")))?;
-    let metadata = file
-        .metadata()
-        .map_err(|err| CliError::new(format!("failed to inspect {noun} `{relative}`: {err}")))?;
+    let failed = |unverified: bool, detail: String| unread(dir, relative, noun, unverified, detail);
+    let io_failed = |err: &io::Error, verb: &str| {
+        let missing = matches!(
+            err.kind(),
+            io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+        );
+        failed(
+            !missing,
+            format!("failed to {verb} {noun} `{relative}`: {err}"),
+        )
+    };
+    let resolved = resolve_capability_path(dir, repo_path, Path::new(relative)).map_err(|err| {
+        failed(
+            err.is_unverified(),
+            format!("failed to resolve {noun} `{relative}`: {err}"),
+        )
+    })?;
+    let mut file = open_read_only(dir, &resolved).map_err(|err| io_failed(&err, "open"))?;
+    let metadata = file.metadata().map_err(|err| io_failed(&err, "inspect"))?;
     if !metadata.is_file() {
         return Err(CliError::new(format!(
             "{noun} `{relative}` is not a regular file"
@@ -44,8 +56,19 @@ pub(super) fn load_contained_file(
     }
     let mut body = String::new();
     file.read_to_string(&mut body)
-        .map_err(|err| CliError::new(format!("failed to read {noun} `{relative}`: {err}")))?;
+        .map_err(|err| io_failed(&err, "read"))?;
     Ok(body)
+}
+
+/// A missing file is the caller's to fix (exit 1, a link to nothing named);
+/// one oakum could not reach or read is unverified.
+fn unread(dir: &Dir, relative: &str, noun: &str, unverified: bool, detail: String) -> CliError {
+    if unverified {
+        return CliError::unverified(detail);
+    }
+    refuse_dangling(dir, Path::new(relative), &format!("reads the {noun}"))
+        .err()
+        .unwrap_or_else(|| CliError::new(detail))
 }
 
 #[cfg(test)]
@@ -70,6 +93,75 @@ mod tests {
         .expect_err("escape");
         assert!(err.to_string().contains("outside the repository"), "{err}");
         assert!(!err.to_string().contains("No such file"), "{err}");
+        assert!(!err.is_unverified(), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_out_of_the_repo_is_unverified() {
+        let root = Fixture::new("tpl", "link-out");
+        std::os::unix::fs::symlink("../outside.md", root.join("notes.md")).expect("link");
+        let dir = Dir::open_ambient_dir(&root, ambient_authority()).expect("dir");
+        let err =
+            load_contained_file(&dir, &root, "notes.md", "--notes-file").expect_err("outside");
+        assert!(err.to_string().contains("outside the repository"), "{err}");
+        assert!(err.is_unverified(), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_loop_is_unverified() {
+        let root = Fixture::new("tpl", "loop");
+        std::os::unix::fs::symlink("b.md", root.join("a.md")).expect("a");
+        std::os::unix::fs::symlink("a.md", root.join("b.md")).expect("b");
+        let dir = Dir::open_ambient_dir(&root, ambient_authority()).expect("dir");
+        let err = load_contained_file(&dir, &root, "a.md", "--notes-file").expect_err("loop");
+        assert!(err.to_string().contains("too many symbolic links"), "{err}");
+        assert!(err.is_unverified(), "{err}");
+    }
+
+    /// The written text stays inside; only the link to an ancestor carries the
+    /// walk above the root.
+    #[cfg(unix)]
+    #[test]
+    fn a_dot_dot_after_a_link_to_an_ancestor_is_unverified() {
+        let root = Fixture::new("tpl", "ancestor-link");
+        fs::create_dir_all(root.join("a/b")).expect("a/b");
+        std::os::unix::fs::symlink("../..", root.join("a/b/up")).expect("link");
+        let dir = Dir::open_ambient_dir(&root, ambient_authority()).expect("dir");
+        let err = load_contained_file(&dir, &root, "a/b/up/../x.md", "--notes-file")
+            .expect_err("outside");
+        assert!(err.to_string().contains("outside the repository"), "{err}");
+        assert!(err.is_unverified(), "{err}");
+    }
+
+    #[test]
+    fn a_written_absolute_path_is_refused() {
+        let root = Fixture::new("tpl", "absolute-written");
+        let dir = Dir::open_ambient_dir(&root, ambient_authority()).expect("dir");
+        let absolute = root.join("x.md");
+        let err = load_contained_file(
+            &dir,
+            &root,
+            absolute.to_str().expect("utf-8"),
+            "--notes-file",
+        )
+        .expect_err("absolute");
+        assert!(err.to_string().contains("outside the repository"), "{err}");
+        assert!(!err.is_unverified(), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_written_escape_after_a_link_is_refused() {
+        let root = Fixture::new("tpl", "written-escape");
+        fs::create_dir(root.join("dir")).expect("dir");
+        std::os::unix::fs::symlink("dir", root.join("link")).expect("link");
+        let dir = Dir::open_ambient_dir(&root, ambient_authority()).expect("dir");
+        let err = load_contained_file(&dir, &root, "link/../../secret.md", "--notes-file")
+            .expect_err("escape");
+        assert!(err.to_string().contains("outside the repository"), "{err}");
+        assert!(!err.is_unverified(), "{err}");
     }
 
     #[test]
@@ -98,6 +190,73 @@ mod tests {
         assert!(err.to_string().contains("my template notes.md"), "{err}");
         assert!(
             !err.to_string().contains("my --notes-file notes.md"),
+            "{err}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_notes_file_stepping_back_out_of_a_file_is_refused() {
+        let root = Fixture::new("tpl", "back-through-file");
+        fs::write(root.join("README.md"), "readme\n").expect("readme");
+        fs::write(root.join("notes.md"), "decoy\n").expect("notes");
+        let dir = Dir::open_ambient_dir(&root, ambient_authority()).expect("dir");
+        let err = load_contained_file(&dir, &root, "README.md/../notes.md", "--notes-file")
+            .expect_err("refused");
+        assert!(
+            err.to_string()
+                .contains("failed to resolve --notes-file `README.md/../notes.md`"),
+            "{err}"
+        );
+        assert!(!err.to_string().contains("decoy"), "{err}");
+    }
+
+    #[test]
+    fn a_missing_notes_file_is_refused_not_unverified() {
+        let root = Fixture::new("tpl", "missing");
+        let dir = Dir::open_ambient_dir(&root, ambient_authority()).expect("dir");
+        let err =
+            load_contained_file(&dir, &root, "absent.md", "--notes-file").expect_err("missing");
+        assert!(!err.is_unverified(), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_notes_file_oakum_cannot_read_is_unverified() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = Fixture::new("tpl", "unreadable");
+        fs::create_dir(root.join("locked")).expect("locked");
+        fs::write(root.join("locked/notes.md"), "x\n").expect("notes");
+        fs::write(root.join("closed.md"), "x\n").expect("closed");
+        let dir = Dir::open_ambient_dir(&root, ambient_authority()).expect("dir");
+        let lock = |path: &str, mode| {
+            fs::set_permissions(root.join(path), fs::Permissions::from_mode(mode)).expect("chmod");
+        };
+        lock("locked", 0o000);
+        lock("closed.md", 0o000);
+        let errs = ["locked/notes.md", "closed.md"]
+            .map(|relative| load_contained_file(&dir, &root, relative, "--notes-file"));
+        lock("locked", 0o755);
+        lock("closed.md", 0o644);
+        for err in errs {
+            let err = err.expect_err("unreadable");
+            assert!(err.is_unverified(), "{err}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_notes_file_link_to_nothing_is_named() {
+        let root = Fixture::new("tpl", "dangling");
+        std::os::unix::fs::symlink("gone.md", root.join("notes.md")).expect("link");
+        let dir = Dir::open_ambient_dir(&root, ambient_authority()).expect("dir");
+        let err =
+            load_contained_file(&dir, &root, "notes.md", "--notes-file").expect_err("dangling");
+        assert!(!err.is_unverified(), "{err}");
+        assert!(
+            err.to_string()
+                .contains("`notes.md` is a symlink to `gone.md`, which does not exist"),
             "{err}"
         );
     }

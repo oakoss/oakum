@@ -5,7 +5,7 @@ use std::path::Path;
 
 use cap_std::fs::Dir;
 
-use super::fs::open_read_only;
+use super::fs::{open_read_only, unreadable};
 use oakum::detect::{
     detect, is_release_config_name, is_releaserc_name, DetectInput, DetectReport, Detection,
 };
@@ -138,10 +138,17 @@ fn file_exists(dir: &Dir, path: &str) -> Result<bool, CliError> {
     match dir.metadata(path) {
         Ok(meta) => Ok(meta.is_file()),
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(err) => Err(CliError::unverified(format!(
-            "unverified: failed to inspect `{path}`: {err}"
-        ))),
+        Err(err) => Err(uninspected(dir, path, &err)),
     }
+}
+
+fn uninspected(dir: &Dir, path: &str, err: &io::Error) -> CliError {
+    unreadable(
+        dir,
+        Path::new(path),
+        "looks for a release tool's files",
+        format!("failed to inspect `{path}`: {err}"),
+    )
 }
 
 fn list_files(dir: &Dir, path: &str) -> io::Result<Vec<String>> {
@@ -184,11 +191,7 @@ fn read_optional_before_open(
             )));
         }
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(err) => {
-            return Err(CliError::unverified(format!(
-                "unverified: failed to inspect `{path}`: {err}"
-            )));
-        }
+        Err(err) => return Err(uninspected(dir, path, &err)),
     }
     before_open();
     let mut file = open_read_only(dir, Path::new(path)).map_err(|err| {

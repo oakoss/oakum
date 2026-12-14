@@ -94,16 +94,19 @@ pub(super) fn is_consume_staging_name(name: &str) -> bool {
 ///
 /// A listing that cannot be read; a missing `sub` is an empty list.
 pub(super) fn stray_staging_files(dir: &Dir, sub: &str) -> Result<Vec<String>, CliError> {
+    let unread = |err: io::Error| {
+        let detail = outside_repository_message(dir, Path::new(sub), &err)
+            .unwrap_or_else(|| format!("failed to read `{sub}`: {err}"));
+        unreadable(dir, Path::new(sub), "looks for unfinished writes", detail)
+    };
     let entries = match dir.read_dir(sub) {
         Ok(entries) => entries,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(err) => {
-            return Err(CliError::new(format!("failed to read `{sub}`: {err}")));
-        }
+        Err(err) => return Err(unread(err)),
     };
     let mut strays = Vec::new();
     for entry in entries {
-        let entry = entry.map_err(|err| CliError::new(format!("failed to read `{sub}`: {err}")))?;
+        let entry = entry.map_err(unread)?;
         // The writer only ever creates regular files; a directory or symlink
         // with the name is not oakum's to speak for.
         let is_file = entry.metadata().is_ok_and(|meta| meta.is_file());
@@ -601,6 +604,35 @@ pub(super) fn dangling_at(dir: &Dir, path: &Path) -> Option<String> {
     (is_link && missing).then(|| dangling_link(path, &link_chain(dir, path)))
 }
 
+/// Refuses a link to nothing at `path` or a directory above it, naming the
+/// link and each hop; `place` says what oakum was looking for there.
+pub(super) fn refuse_dangling(dir: &Dir, path: &Path, place: &str) -> Result<(), CliError> {
+    let dangling = path
+        .ancestors()
+        .filter(|prefix| !prefix.as_os_str().is_empty())
+        .find_map(|prefix| dangling_at(dir, prefix));
+    match dangling {
+        Some(dangling) => Err(CliError::new(format!(
+            "{dangling}, where oakum {place}: point the link at what it should name, or remove it"
+        ))),
+        None => Ok(()),
+    }
+}
+
+/// What every reader reports for a path it could not read: a link to nothing
+/// is refused, as [`refuse_dangling`] words it; anything else is a look that
+/// did not finish (ADR-0043).
+pub(super) fn unreadable(
+    dir: &Dir,
+    path: &Path,
+    place: &str,
+    detail: impl std::fmt::Display,
+) -> CliError {
+    refuse_dangling(dir, path, place)
+        .err()
+        .unwrap_or_else(|| CliError::unverified(format!("unverified: {detail}")))
+}
+
 /// The text at `path`, or what stands there instead. The open is
 /// non-blocking and the file type is checked after it, so a FIFO swapped in
 /// mid-look cannot stall the read.
@@ -613,6 +645,15 @@ pub(super) fn read_regular(dir: &Dir, path: &Path) -> Result<Found, ReadFailure>
             } else {
                 Found::Absent
             });
+        }
+        // A link whose target runs through a regular file names nothing either.
+        Err(err)
+            if err.kind() == io::ErrorKind::NotADirectory
+                && dir
+                    .symlink_metadata(path)
+                    .is_ok_and(|meta| meta.is_symlink()) =>
+        {
+            return Ok(Found::Dangling(link_chain(dir, path)));
         }
         Err(err) => return Err(ReadFailure::Open(err)),
     };
@@ -674,37 +715,42 @@ pub(super) fn read_resolved(dir: &Dir, path: &Path) -> Result<Found, CliError> {
 }
 
 /// `repo_path` is the discovery-time canonical prefix for absolute symlink
-/// targets only; it is not reopened.
+/// targets only; it is not reopened. On Unix a `..` steps back only out of a
+/// directory `dir` can resolve `.` in: one it can search on Linux, one it can
+/// open and search on macOS. A regular file stops it on both.
 pub(super) fn resolve_capability_path(
     dir: &Dir,
     repo_path: &Path,
     path: &Path,
 ) -> Result<PathBuf, CliError> {
-    let mut pending = relative_components(path)?;
+    let mut pending = relative_components(path, false)?;
     let mut resolved = PathBuf::new();
     let mut followed = 0;
     while let Some(component) = pending.pop_front() {
         match component {
+            PendingComponent::Here => {
+                #[cfg(unix)]
+                require_directory(dir, &resolved, path)?;
+            }
             PendingComponent::Parent => {
+                #[cfg(unix)]
+                require_directory(dir, &resolved, path)?;
                 if !resolved.pop() {
-                    return Err(outside_repository(path));
+                    return Err(outside_repository(path, !written_to_leave(path)));
                 }
             }
             PendingComponent::Normal(component) => {
                 let candidate = resolved.join(&component);
-                let metadata = dir.symlink_metadata(&candidate).map_err(|err| {
-                    path_error(format!(
-                        "failed to resolve `{}` within the repository: {err}",
-                        repo_path_display(path)
-                    ))
-                })?;
+                let metadata = dir
+                    .symlink_metadata(&candidate)
+                    .map_err(|err| unresolved(path, &err))?;
                 if !metadata.file_type().is_symlink() {
                     resolved.push(component);
                     continue;
                 }
                 followed += 1;
                 if followed > 40 {
-                    return Err(path_error(format!(
+                    return Err(CliError::unverified(format!(
                         "`{}` contains too many symbolic links",
                         repo_path_display(path)
                     )));
@@ -714,7 +760,7 @@ pub(super) fn resolve_capability_path(
                     Err(err) => {
                         #[cfg(not(windows))]
                         {
-                            return Err(path_error(format!(
+                            return Err(CliError::unverified(format!(
                                 "failed to resolve `{}` within the repository: {err}",
                                 repo_path_display(path)
                             )));
@@ -724,7 +770,7 @@ pub(super) fn resolve_capability_path(
                             let _ = err;
                             match read_symlink_via_ambient(repo_path, &candidate) {
                                 Ok(target) => target,
-                                Err(_) => return Err(outside_repository(path)),
+                                Err(_) => return Err(outside_repository(path, true)),
                             }
                         }
                     }
@@ -733,12 +779,15 @@ pub(super) fn resolve_capability_path(
                 let target = win32_from_nt_symlink_target(&target);
                 let target = if target.is_absolute() {
                     resolved.clear();
+                    // `canonicalize` folds a `..` the kernel's own walk refuses.
+                    #[cfg(unix)]
+                    fs::metadata(&target).map_err(|err| absolute_unreached(path, &target, &err))?;
                     contained_absolute_target(repo_path, &target)
-                        .ok_or_else(|| outside_repository(path))?
+                        .ok_or_else(|| absolute_uncontained(path, &target))?
                 } else {
                     target
                 };
-                let mut target_components = relative_components(&target)?;
+                let mut target_components = relative_components(&target, true)?;
                 while let Some(target_component) = target_components.pop_back() {
                     pending.push_front(target_component);
                 }
@@ -752,12 +801,66 @@ pub(super) fn resolve_capability_path(
     }
 }
 
+#[cfg(unix)]
+fn require_directory(dir: &Dir, resolved: &Path, path: &Path) -> Result<(), CliError> {
+    if resolved.as_os_str().is_empty() {
+        return Ok(());
+    }
+    dir.metadata(resolved.join("."))
+        .map(drop)
+        .map_err(|err| unresolved(path, &err))
+}
+
+/// A path that names nothing is the caller's to fix; a walk that stopped for
+/// any other reason is a look that did not finish (ADR-0043).
+fn unresolved(path: &Path, err: &io::Error) -> CliError {
+    let message = format!(
+        "failed to resolve `{}` within the repository: {err}",
+        repo_path_display(path)
+    );
+    if matches!(
+        err.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+    ) {
+        CliError::new(message)
+    } else {
+        CliError::unverified(message)
+    }
+}
+
 enum PendingComponent {
+    /// A trailing `/` or `/.`, which names a directory.
+    Here,
     Parent,
     Normal(OsString),
 }
 
-fn relative_components(path: &Path) -> Result<VecDeque<PendingComponent>, CliError> {
+/// Whether `path`'s own text, links unread, names a place above the root.
+fn written_to_leave(path: &Path) -> bool {
+    let mut depth = 0_usize;
+    path.components().any(|component| match component {
+        Component::Normal(_) => {
+            depth += 1;
+            false
+        }
+        Component::CurDir => false,
+        Component::ParentDir => match depth.checked_sub(1) {
+            Some(up) => {
+                depth = up;
+                false
+            }
+            None => true,
+        },
+        Component::RootDir | Component::Prefix(_) => true,
+    })
+}
+
+/// `through_link` says a symlink's target supplied `path`, so a root in it is a
+/// link carried out rather than a path written to leave.
+fn relative_components(
+    path: &Path,
+    through_link: bool,
+) -> Result<VecDeque<PendingComponent>, CliError> {
     let mut components = VecDeque::new();
     for component in path.components() {
         match component {
@@ -766,8 +869,20 @@ fn relative_components(path: &Path) -> Result<VecDeque<PendingComponent>, CliErr
             }
             Component::CurDir => {}
             Component::ParentDir => components.push_back(PendingComponent::Parent),
-            Component::RootDir | Component::Prefix(_) => return Err(outside_repository(path)),
+            Component::RootDir | Component::Prefix(_) => {
+                return Err(outside_repository(path, through_link));
+            }
         }
+    }
+    // `Path::components` drops the trailing separator the kernel reads.
+    let text = path.as_os_str().as_encoded_bytes();
+    let trailing = match text {
+        [.., last] if std::path::is_separator(char::from(*last)) => true,
+        [.., sep, b'.'] => std::path::is_separator(char::from(*sep)),
+        _ => false,
+    };
+    if trailing && matches!(components.back(), Some(PendingComponent::Normal(_))) {
+        components.push_back(PendingComponent::Here);
     }
     Ok(components)
 }
@@ -900,15 +1015,53 @@ pub(super) fn outside_repository_message(
     })
 }
 
-fn outside_repository(path: &Path) -> CliError {
-    path_error(format!(
-        "`{}` resolves outside the repository",
-        repo_path_display(path)
-    ))
+/// A missing absolute target cannot be placed inside or outside the
+/// repository, so it is named as the absolute link it is.
+fn absolute_uncontained(path: &Path, target: &Path) -> CliError {
+    match std::fs::symlink_metadata(target) {
+        Err(err)
+            if matches!(
+                err.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            ) =>
+        {
+            CliError::unverified(format!(
+                "`{}` is reached through a symlink to `{}`, an absolute target that does not exist, which oakum does not follow",
+                repo_path_display(path),
+                target.display()
+            ))
+        }
+        _ => outside_repository(path, true),
+    }
 }
 
-fn path_error(message: impl Into<String>) -> CliError {
-    CliError::new(message)
+#[cfg(unix)]
+fn absolute_unreached(path: &Path, target: &Path, err: &io::Error) -> CliError {
+    if matches!(
+        err.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+    ) {
+        absolute_uncontained(path, target)
+    } else {
+        CliError::unverified(format!(
+            "failed to resolve `{}` within the repository: {err}",
+            repo_path_display(path)
+        ))
+    }
+}
+
+/// A path written to leave the repository is refused; one a symlink carries
+/// out is a link oakum does not follow, so the look did not finish.
+fn outside_repository(path: &Path, through_link: bool) -> CliError {
+    let message = format!(
+        "`{}` resolves outside the repository",
+        repo_path_display(path)
+    );
+    if through_link {
+        CliError::unverified(message)
+    } else {
+        CliError::new(message)
+    }
 }
 
 #[cfg(test)]

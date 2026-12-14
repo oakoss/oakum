@@ -184,7 +184,11 @@ fn preference_template_files_must_exist_inside_the_repo() {
         cargo_package(&missing, "demo", "0.1.0");
         write_config(&missing, &format!("{key} = {{ file = \"notes.md\" }}\n"));
         let output = add_demo(&missing);
-        assert!(!output.status.success(), "{key} missing file should refuse");
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "{key} missing file should refuse"
+        );
         let err = String::from_utf8_lossy(&output.stderr);
         assert!(
             err.contains("failed to resolve template"),
@@ -199,13 +203,33 @@ fn preference_template_files_must_exist_inside_the_repo() {
         cargo_package(&escape, "demo", "0.1.0");
         write_config(&escape, &format!("{key} = {{ file = \"../secret.md\" }}\n"));
         let output = add_demo(&escape);
-        assert!(!output.status.success(), "{key} escape should refuse");
+        assert_eq!(output.status.code(), Some(1), "{key} escape should refuse");
         let err = String::from_utf8_lossy(&output.stderr);
         assert!(
             err.contains("outside the repository"),
             "{key} escape: {err}"
         );
     }
+}
+
+/// A template oakum could not read is a look that did not finish, not a
+/// refusal, through the config gate as through `--notes-file`.
+#[cfg(unix)]
+#[test]
+fn an_unreadable_template_file_is_unverified() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = temp_repo("tpl-unreadable");
+    cargo_package(&root, "demo", "0.1.0");
+    fs::write(root.join("notes.md"), "hello\n").expect("notes");
+    write_config(&root, "template = { file = \"notes.md\" }\n");
+    let notes = root.join("notes.md");
+    fs::set_permissions(&notes, fs::Permissions::from_mode(0o000)).expect("chmod");
+    let output = add_demo(&root);
+    fs::set_permissions(&notes, fs::Permissions::from_mode(0o644)).expect("restore");
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "{err}");
+    assert!(err.starts_with("unverified: template: "), "{err}");
 }
 
 /// The gate reads only the install pin [`temp_repo`] writes (ADR-0038).

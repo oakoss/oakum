@@ -124,6 +124,8 @@ Decided for `okm-271s`.
 
 **A Cargo member manifest that links to nothing is refused, not unverified.** The self-host pin asks `cargo metadata` for a member named `oakum`, and cargo fails on a member whose `Cargo.toml` links to nothing. That failure read as a pin that cannot be read (exit 2). Under the same rule, a manifest cargo names in its complaint that oakum finds, on disk, to be a link to a missing target is now refused (exit 1) naming the link and each hop. Any other cargo failure is still unverified.
 
+**A pin directory linked through a regular file is refused too (OKM-707).** `.github/workflows` or `.github/actions` whose link runs through a regular file names nothing, as a dangling one does, so every command that reads the pin exits 1 naming the link, where it read as a pin that cannot be read (exit 2). A loop, a link out of the repository or a permission error there stays unverified.
+
 ## More Information
 
 - Supersedes the pin model of [ADR-0007](0007-pin-the-tool-version-in-config.md): `tool-version`, its gate, and its self-host write. ADR-0007's install sites, three-outcome verification, `deny_unknown_fields`, version stamping, and "never self-upgrade in CI" stand.
