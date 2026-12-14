@@ -73,6 +73,19 @@ fn drift(
         .map_err(|why| CliError::unverified(format!("unverified: `{}`: {why}", lock.shown)))
 }
 
+/// The lockfile's projects whose manifest oakum does not read: their importers
+/// go uncompared, said rather than counted as drift, so `check`'s exit holds.
+fn not_read(workspace: &Workspace, lock_dir: &str) -> Vec<String> {
+    workspace
+        .unread_manifests()
+        .iter()
+        .filter(|path| lock_dir.is_empty() || path.starts_with(&format!("{lock_dir}/")))
+        .map(|path| {
+            format!("`{path}`: oakum does not read it; a `package.json` in its place lets it")
+        })
+        .collect()
+}
+
 fn install_fix(lock_dir: &str) -> String {
     if lock_dir.is_empty() {
         String::from("run `pnpm install` to update it")
@@ -109,20 +122,21 @@ fn pnpm_lock_report(repo: &Repository, workspace: &Workspace) -> Result<LookRepo
             lines: drift.unread,
         });
     }
-    if !refusals.is_empty() {
-        return Ok(LookReport::refusing(refusals));
-    }
     // A clean comparison stays silent; a skip is said, so it never reads as compared.
-    if drift.skipped == 0 {
-        return Ok(LookReport::default());
-    }
-    Ok(LookReport {
-        lines: vec![format!(
+    let mut lines = Vec::new();
+    if drift.skipped > 0 {
+        lines.push(format!(
             "lockfiles: `{shown}` compared importer and catalog specifiers; {} entr{} under overrides, ignoredOptionalDependencies, packageExtensions or an undeclared `runtime:` entry skipped",
             drift.skipped,
             plural(drift.skipped)
-        )],
-        ..LookReport::default()
+        ));
+    }
+    for entry in not_read(workspace, lock.dir) {
+        lines.push(format!("lockfiles: `{shown}` not compared for {entry}"));
+    }
+    Ok(LookReport {
+        lines,
+        ..LookReport::refusing(refusals)
     })
 }
 
@@ -139,7 +153,8 @@ pub(super) fn pnpm_unread(
     let Some(lock) = read_pnpm_lock(repo, workspace)? else {
         return Ok((String::from(PNPM_LOCK), Vec::new()));
     };
-    let unread = drift(repo, workspace, &lock)?.unread;
+    let mut unread = drift(repo, workspace, &lock)?.unread;
+    unread.extend(not_read(workspace, lock.dir));
     Ok((lock.shown, unread))
 }
 

@@ -249,14 +249,22 @@ pub(super) fn unlisted_member(git: &Git, workspace: &Workspace, name: &str) -> O
     unversioned(workspace, name).or_else(|| guessed_member(git, workspace, name))
 }
 
+/// pnpm before 12 names a `package.yaml` project, which oakum then sees
+/// as one with no `version`; its fix is the conversion, not a version.
 fn unversioned(workspace: &Workspace, name: &str) -> Option<String> {
-    workspace
-        .is_pass_through(&PackageId::new(Ecosystem::Npm, name))
-        .then(|| {
-            format!(
-                "pnpm lists `{name}` with no `version`, so oakum does not version it; give its `package.json` a `version`"
-            )
-        })
+    let dir = workspace.pass_through_dir(&PackageId::new(Ecosystem::Npm, name))?;
+    let unread = workspace
+        .unread_manifests()
+        .iter()
+        .find(|unread| unread.rsplit_once('/').map_or("", |(at, _)| at) == dir);
+    Some(match unread {
+        Some(unread) => format!(
+            "pnpm lists `{name}` from `{unread}`, a manifest oakum does not read; a `package.json` in its place, with the same name and dependencies and a `version`, lets oakum version it"
+        ),
+        None => format!(
+            "pnpm lists `{name}` with no `version`, so oakum does not version it; give its `package.json` a `version`"
+        ),
+    })
 }
 
 /// In a directory named for `name` beside the other pnpm projects, a
@@ -407,8 +415,47 @@ fn refusing_bare_twins(
 
 #[cfg(test)]
 mod tests {
-    use super::{absent_names, declared_name, refusing_bare_twins, CommitTags};
+    use super::{absent_names, declared_name, refusing_bare_twins, unversioned, CommitTags};
+    use oakum::plan::PassThrough;
     use std::collections::BTreeMap;
+
+    /// pnpm 11 names a `package.yaml` project; pnpm 12, which the
+    /// integration tests run, lists it with no name, so only this reaches it.
+    #[test]
+    fn a_named_project_oakum_cannot_read_is_told_to_convert_not_to_version() {
+        let npm = |name: &str| PackageId::new(Ecosystem::Npm, name);
+        let glue = |unread: Vec<String>| {
+            Workspace::new([Package::new(
+                npm("cli"),
+                Version::new(1, 0, 0),
+                ResolvesDependenciesAt::Install,
+                true,
+                vec![],
+            )])
+            .expect("workspace")
+            .with_pass_through(vec![PassThrough {
+                id: npm("glue"),
+                dir: "packages/glue".into(),
+                takes: vec![],
+                taken_by: vec![],
+            }])
+            .expect("pass-through")
+            .with_unread_manifests(unread)
+        };
+        let yaml =
+            unversioned(&glue(vec!["packages/glue/package.yaml".into()]), "glue").expect("seen");
+        assert!(
+            yaml.contains("from `packages/glue/package.yaml`, a manifest oakum does not read")
+                && yaml.contains("with the same name and dependencies"),
+            "{yaml}"
+        );
+        let elsewhere =
+            unversioned(&glue(vec!["packages/other/package.yaml".into()]), "glue").expect("seen");
+        assert!(
+            elsewhere.contains("give its `package.json` a `version`"),
+            "{elsewhere}"
+        );
+    }
 
     /// `gone-v1.0.0-v0.9.0` names the npm package `gone-v1.0.0` at 0.9.0;
     /// reparsed alone it reads as version `1.0.0-v0.9.0`, which would miss

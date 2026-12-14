@@ -58,7 +58,7 @@ A symlink to a file that does not exist, where `oakum version` needs a file (a r
 
 A bump file or commit scope naming a package the workspace lacks says what oakum can see of it: a pnpm project of that name with no `version`, or, in a directory named for it beside the other members, a `package.json` that links to nothing (pnpm then lists no project) or a `package.yaml` / `package.json5` oakum does not read, the last two as possible causes. A bump file keeps its typo-or-removal advice beside a guess. In `oakum status --json`, a commit scope's cause, when found, is the `cause` of its entry under `unresolved_scopes`.
 
-oakum reads a pnpm project's `package.json` only. When a workspace has a project whose manifest is a `package.json5` or `package.yaml`, a change that must travel up the npm graph (from an unversioned package or a `pnpm-lock.yaml` entry) makes `check`, `status`, `version` and `generate` exit 2 naming that manifest, whatever the commit's scope; converting it to `package.json` resolves it.
+oakum reads a pnpm project's `package.json` only. When a workspace has a project whose manifest is a `package.json5` or `package.yaml`, a change that must travel up the npm graph (from an unversioned package or a `pnpm-lock.yaml` entry) makes `check`, `status`, `version` and `generate` exit 2 naming that manifest, whatever the commit's scope; converting it to `package.json` resolves it. `check` also says its `pnpm-lock.yaml` importer was not compared, without changing its exit, and `status` lists it in `lockfile_unread`.
 
 ## Set up and upgrade
 

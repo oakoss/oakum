@@ -3219,6 +3219,7 @@ fn a_walk_past_a_manifest_oakum_does_not_read_is_unverified() {
             "{file} uncommitted\n{stderr}"
         );
         fs::write(root.join("pnpm-lock.yaml"), lock).expect("lock");
+        let uncompared = format!("not compared for `packages/glue/{file}`");
         for args in [
             &["check", "--strict", "--from", "HEAD~1"][..],
             &["status"],
@@ -3226,7 +3227,22 @@ fn a_walk_past_a_manifest_oakum_does_not_read_is_unverified() {
         ] {
             let (code, stdout, stderr) = oakum_exit(&root, args);
             assert_eq!(code, Some(0), "{file} {args:?}\n{stdout}{stderr}");
+            if args[0] == "check" {
+                assert!(
+                    stdout.contains(&uncompared) || stderr.contains(&uncompared),
+                    "{file} check\n{stdout}{stderr}"
+                );
+            }
         }
+        let (_, json, _) = oakum_exit(&root, &["status", "--json"]);
+        let state: serde_json::Value = serde_json::from_str(&json).expect("json");
+        assert_eq!(
+            state["lockfile_unread"][0]
+                .as_str()
+                .map(|entry| entry.starts_with(&format!("`packages/glue/{file}`"))),
+            Some(true),
+            "{file}: {json}"
+        );
     }
 }
 

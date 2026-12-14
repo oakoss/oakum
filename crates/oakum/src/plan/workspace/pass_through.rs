@@ -89,10 +89,16 @@ impl Workspace {
 
     #[must_use]
     pub fn is_pass_through(&self, id: &PackageId) -> bool {
+        self.pass_through_dir(id).is_some()
+    }
+
+    #[must_use]
+    pub fn pass_through_dir(&self, id: &PackageId) -> Option<&str> {
         self.pnpm
             .pass_through
             .iter()
-            .any(|project| project.id == *id)
+            .find(|project| project.id == *id)
+            .map(|project| project.dir.as_str())
     }
 
     /// Each runtime dependent of `id` across packages and pass-through
