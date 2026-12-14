@@ -835,7 +835,9 @@ fn refuse_dangling(dir: &Dir, path: &Path) -> Result<(), CliError> {
 
 /// [`read_resolved_text`] for a pin source, where a dangling symlink is not absence.
 fn read_pin_source(dir: &Dir, path: &Path) -> Result<Option<String>, CliError> {
-    let text = read_resolved_text(dir, path)?;
+    // A link through a file fails the read before it can read as absent.
+    let text = read_resolved_text(dir, path)
+        .map_err(|err| refuse_dangling(dir, path).err().unwrap_or(err))?;
     if text.is_none() {
         refuse_dangling(dir, path)?;
     }

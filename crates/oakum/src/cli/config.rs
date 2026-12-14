@@ -389,7 +389,8 @@ fn open_config_before_open(
         }
     }
     refuse_dangling_config(dir, changeset_link)?;
-    let changeset_path = resolve_capability_path(dir, repo_path, changeset_link)?;
+    let changeset_path =
+        resolve_capability_path(dir, repo_path, changeset_link).map_err(|err| unfollowed(&err))?;
     let changeset = dir.open_dir(&changeset_path).map_err(|err| {
         config_error(format!(
             "failed to open `.changeset` within the repository: {err}"
@@ -406,7 +407,8 @@ fn open_config_before_open(
     }
     refuse_dangling_config(dir, Path::new(CONFIG_PATH))?;
     let config_link = changeset_path.join("_config.toml");
-    let config_path = resolve_capability_path(dir, repo_path, &config_link)?;
+    let config_path =
+        resolve_capability_path(dir, repo_path, &config_link).map_err(|err| unfollowed(&err))?;
     let metadata = dir.metadata(&config_path).map_err(|err| {
         config_error(format!(
             "failed to inspect `{CONFIG_PATH}` within the repository: {err}"
@@ -441,6 +443,13 @@ fn refuse_dangling_config(dir: &Dir, path: &Path) -> Result<(), CliError> {
         ))),
         None => Ok(()),
     }
+}
+
+/// A relative link to nothing is refused before this; anything else that
+/// stops the resolve (a loop, an absolute link, a link out of the repository,
+/// a permission error) left the config unread.
+fn unfollowed(err: &CliError) -> CliError {
+    CliError::unverified(format!("unverified: {err}"))
 }
 
 fn config_error(message: impl Into<String>) -> CliError {

@@ -351,6 +351,7 @@ pub(super) fn ensure_changeset_dir(dir: &Dir) -> Result<(), CliError> {
 
 fn refuse_stray_workspace(repo: &repository::Repository) -> Result<PackageTally, CliError> {
     let path = repo.ambient_path()?;
+    super::workspace::refuse_unreadable_markers(repo, path)?;
     let count = package_count(path)?;
     let _ = repo.ambient_path()?;
     Ok(count)
