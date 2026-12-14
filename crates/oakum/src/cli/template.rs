@@ -102,6 +102,23 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_notes_file_stepping_back_out_of_a_file_is_refused() {
+        let root = Fixture::new("tpl", "back-through-file");
+        fs::write(root.join("README.md"), "readme\n").expect("readme");
+        fs::write(root.join("notes.md"), "decoy\n").expect("notes");
+        let dir = Dir::open_ambient_dir(&root, ambient_authority()).expect("dir");
+        let err = load_contained_file(&dir, &root, "README.md/../notes.md", "--notes-file")
+            .expect_err("refused");
+        assert!(
+            err.to_string()
+                .contains("failed to resolve --notes-file `README.md/../notes.md`"),
+            "{err}"
+        );
+        assert!(!err.to_string().contains("decoy"), "{err}");
+    }
+
     #[test]
     fn file_inside_the_repo_is_read() {
         let root = Fixture::new("tpl", "read");

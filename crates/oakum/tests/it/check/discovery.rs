@@ -227,14 +227,31 @@ fn a_dangling_config_is_refused_naming_its_link() {
             ".changeset/_config.toml",
             "file.toml/x.toml",
         ),
+        (
+            "back-through-file",
+            ".changeset/_config.toml",
+            "../README.md/../real.toml",
+        ),
+        (
+            "changeset-back-through-file",
+            ".changeset",
+            "README.md/../cs",
+        ),
     ] {
         let root = temp_git_repo(&format!("dangling-{label}"));
         cargo_package(&root, "demo", "0.1.0");
-        if label != "changeset" {
+        fs::write(root.join("README.md"), "readme\n").expect("readme");
+        if !label.starts_with("changeset") {
             fs::create_dir_all(root.join(".changeset")).expect("changeset");
         }
         if label == "through-file" {
             fs::write(root.join(".changeset/file.toml"), "").expect("file");
+        }
+        if label == "back-through-file" {
+            fs::write(root.join("real.toml"), "").expect("real config");
+        }
+        if label == "changeset-back-through-file" {
+            fs::create_dir_all(root.join("cs")).expect("cs");
         }
         symlink(to, root.join(link)).expect("dangling");
         commit(&root, "init");
@@ -357,4 +374,305 @@ fn a_nested_pnpm_workspace_skips_only_the_packages_below_it() {
     commit(&root, "real marker");
     let (code, _stdout, stderr) = oakum_exit(&root.join("web/packages/a"), &["status"]);
     assert_eq!(code, Some(0), "{stderr}");
+}
+
+/// A `.changeset` or config oakum cannot read is a look that did not finish,
+/// not a refusal.
+#[cfg(unix)]
+#[test]
+fn an_unreadable_config_is_unverified() {
+    use std::os::unix::fs::PermissionsExt;
+
+    for (label, target, restore) in [
+        ("changeset", ".changeset", 0o755),
+        ("config", ".changeset/_config.toml", 0o644),
+    ] {
+        let root = temp_git_repo(&format!("unreadable-{label}"));
+        cargo_package(&root, "demo", "0.1.0");
+        write_pinned_config(&root, BINARY_VERSION, "");
+        commit(&root, "init");
+        let path = root.join(target);
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).expect("chmod");
+        let runs: Vec<_> = ["check", "status"]
+            .iter()
+            .map(|command| (command, oakum_exit(&root, &[command])))
+            .collect();
+        fs::set_permissions(&path, fs::Permissions::from_mode(restore)).expect("restore");
+        for (command, (code, _stdout, stderr)) in runs {
+            assert_eq!(code, Some(2), "{label} {command}: {stderr}");
+            assert!(
+                stderr.contains("unverified:"),
+                "{label} {command}: {stderr}"
+            );
+            // No closing backtick: on Linux the first failure may be the config
+            // inside a directory oakum can still open.
+            assert!(
+                stderr.contains(&format!("`{target}")),
+                "{label} {command}: {stderr}"
+            );
+        }
+    }
+}
+
+/// The kernel cannot step back out of a directory it cannot search, so a link
+/// whose `..` follows one names nothing oakum may read instead.
+#[cfg(unix)]
+#[test]
+fn a_config_link_back_through_an_unsearchable_directory_is_unverified() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = temp_git_repo("config-back-through-locked");
+    cargo_package(&root, "demo", "0.1.0");
+    fs::create_dir_all(root.join(".changeset")).expect("changeset");
+    fs::create_dir_all(root.join("locked")).expect("locked");
+    fs::write(root.join("decoy.toml"), "decoy_key = 1\n").expect("decoy");
+    symlink(
+        "../locked/../decoy.toml",
+        root.join(".changeset/_config.toml"),
+    )
+    .expect("link");
+    commit(&root, "init");
+    let locked = root.join("locked");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).expect("chmod");
+    let (code, _stdout, stderr) = oakum_exit(&root, &["status"]);
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).expect("restore");
+    assert_eq!(code, Some(2), "{stderr}");
+    assert!(
+        stderr.contains("unverified: failed to resolve `.changeset/_config.toml`"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("decoy_key"), "{stderr}");
+}
+
+/// `init` looks in `.changeset` for unfinished writes before it reads the
+/// config, and a loop there is a look that did not finish there too.
+#[cfg(unix)]
+#[test]
+fn init_reads_a_changeset_loop_as_unverified() {
+    for args in [&["init"][..], &["migrate", "--yes"]] {
+        let command = args[0];
+        let root = temp_git_repo(&format!("{command}-changeset-loop"));
+        cargo_package(&root, "demo", "0.1.0");
+        symlink(".changeset", root.join(".changeset")).expect("loop");
+        commit(&root, "init");
+        let (code, _stdout, stderr) = oakum_exit(&root, args);
+        assert_eq!(code, Some(2), "{command}: {stderr}");
+        assert!(
+            stderr.contains("unverified: failed to read `.changeset`"),
+            "{command}: {stderr}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_pin_directory_link_through_a_file_is_refused() {
+    for (label, link, to) in [
+        ("github", ".github", "README.md/x"),
+        ("workflows", ".github/workflows", "../README.md/x"),
+    ] {
+        let root = temp_git_repo(&format!("pin-dir-through-file-{label}"));
+        write_config(&root, "");
+        cargo_package(&root, "demo", "0.1.0");
+        fs::write(root.join("README.md"), "readme\n").expect("readme");
+        if label == "workflows" {
+            fs::create_dir_all(root.join(".github")).expect(".github");
+        }
+        symlink(to, root.join(link)).expect("link");
+        commit(&root, "init");
+        let (code, _stdout, stderr) = oakum_exit(&root, &["check"]);
+        assert_eq!(code, Some(1), "{label}: {stderr}");
+        assert!(
+            stderr.contains(&format!(
+                "`{link}` is a symlink to `{to}`, which does not exist"
+            )),
+            "{label}: {stderr}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_bump_file_link_through_a_file_names_the_link() {
+    let root = pinned_repo("bump-through-file");
+    cargo_package(&root, "demo", "0.1.0");
+    fs::write(root.join("README.md"), "readme\n").expect("readme");
+    symlink("../README.md/x", root.join(".changeset/fix.md")).expect("link");
+    commit(&root, "init");
+    let (code, _stdout, stderr) = oakum_exit(&root, &["check"]);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(
+        stderr
+            .contains("`.changeset/fix.md` is a symlink to `../README.md/x`, which does not exist"),
+        "{stderr}"
+    );
+}
+
+/// A released package's changelog that links through a file names nothing,
+/// as a dangling one does.
+#[cfg(unix)]
+#[test]
+fn a_changelog_link_through_a_file_is_refused() {
+    let root = pinned_repo("changelog-through-file");
+    cargo_package(&root, "demo", "0.1.0");
+    fs::write(root.join("README.md"), "readme\n").expect("readme");
+    symlink("README.md/x", root.join("CHANGELOG.md")).expect("link");
+    support::repo_files::write_changeset(&root, "demo", "patch");
+    commit(&root, "init");
+    let named = "`CHANGELOG.md` is a symlink to `README.md/x`, which does not exist";
+    let (code, _stdout, stderr) = oakum_exit(&root, &["version"]);
+    assert_eq!(code, Some(1), "version: {stderr}");
+    assert!(stderr.contains(named), "version: {stderr}");
+    let (code, stdout, stderr) = oakum_exit(&root, &["status"]);
+    assert_eq!(code, Some(0), "status: {stderr}");
+    let blocked = stdout
+        .split_once("Blocked;")
+        .map(|(_, rest)| rest)
+        .unwrap_or_default();
+    assert!(blocked.contains(named), "status: {stdout}{stderr}");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_absolute_link_to_nothing_is_named_as_one() {
+    for (label, link, to) in [
+        ("changeset", ".changeset", "gone"),
+        ("config", ".changeset/_config.toml", "gone.toml"),
+        ("through-file", ".changeset", "README.md/x"),
+    ] {
+        let root = temp_git_repo(&format!("absolute-{label}"));
+        cargo_package(&root, "demo", "0.1.0");
+        fs::write(root.join("README.md"), "readme\n").expect("readme");
+        if label == "config" {
+            fs::create_dir_all(root.join(".changeset")).expect("changeset");
+        }
+        symlink(root.join(to), root.join(link)).expect("link");
+        commit(&root, "init");
+        let (code, _stdout, stderr) = oakum_exit(&root, &["check"]);
+        assert_eq!(code, Some(2), "{label}: {stderr}");
+        assert!(
+            stderr.contains("an absolute target that does not exist, which oakum does not follow"),
+            "{label}: {stderr}"
+        );
+        assert!(
+            !stderr.contains("resolves outside the repository"),
+            "{label}: {stderr}"
+        );
+    }
+}
+
+/// cargo reads a path dependency outside the repository too; one it could not
+/// open is a look that did not finish, named by the path cargo gave.
+#[cfg(unix)]
+#[test]
+fn an_unopenable_path_dependency_outside_the_repository_is_unverified() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = pinned_repo("outside-path-dependency");
+    let outside = sibling(&root, "outside-dep");
+    fs::create_dir_all(outside.join("src")).expect("outside dir");
+    fs::write(outside.join("src/lib.rs"), "").expect("lib");
+    fs::write(
+        outside.join("Cargo.toml"),
+        "[package]\nname = \"dep\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )
+    .expect("outside manifest");
+    fs::write(
+        root.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"crates/*\"]\nresolver = \"2\"\n",
+    )
+    .expect("workspace");
+    fs::create_dir_all(root.join("crates/a/src")).expect("member dir");
+    fs::write(root.join("crates/a/src/lib.rs"), "").expect("lib");
+    fs::write(
+        root.join("crates/a/Cargo.toml"),
+        format!(
+            "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\ndep = {{ path = \"{}\" }}\n",
+            outside.display()
+        ),
+    )
+    .expect("member");
+    commit(&root, "init");
+    let manifest = outside.join("Cargo.toml");
+    fs::set_permissions(&manifest, fs::Permissions::from_mode(0o000)).expect("chmod");
+    let (code, _stdout, stderr) = oakum_exit(&root, &["status"]);
+    fs::set_permissions(&manifest, fs::Permissions::from_mode(0o644)).expect("restore");
+    assert_eq!(code, Some(2), "{stderr}");
+    assert!(stderr.contains("unverified: failed to read `"), "{stderr}");
+    assert!(stderr.contains("outside-dep/Cargo.toml"), "{stderr}");
+}
+
+/// A local action whose link runs through a regular file names nothing, as a
+/// dangling one does.
+#[cfg(unix)]
+#[test]
+fn an_action_link_through_a_file_is_refused() {
+    let root = pinned_repo("action-through-file");
+    cargo_package(&root, "demo", "0.1.0");
+    fs::write(root.join("README.md"), "readme\n").expect("readme");
+    fs::create_dir_all(root.join(".github/actions")).expect("actions");
+    symlink("../../README.md/x", root.join(".github/actions/setup")).expect("link");
+    commit(&root, "init");
+    let (code, _stdout, stderr) = oakum_exit(&root, &["check"]);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(
+        stderr.contains(
+            "`.github/actions/setup` is a symlink to `../../README.md/x`, which does not exist"
+        ),
+        "{stderr}"
+    );
+}
+
+/// `init` looks for other release tools before anything else reads the
+/// workspace, and a manifest linked through a file names nothing there too.
+#[cfg(unix)]
+#[test]
+fn init_refuses_a_manifest_link_through_a_file() {
+    for args in [&["init"][..], &["migrate", "--yes"]] {
+        let command = args[0];
+        let root = temp_git_repo(&format!("{command}-through-file"));
+        fs::write(root.join("README.md"), "readme\n").expect("readme");
+        symlink("README.md/x", root.join("Cargo.toml")).expect("link");
+        commit(&root, "init");
+        let (code, _stdout, stderr) = oakum_exit(&root, args);
+        assert_eq!(code, Some(1), "{command}: {stderr}");
+        assert!(
+            stderr.contains("`Cargo.toml` is a symlink to `README.md/x`, which does not exist"),
+            "{command}: {stderr}"
+        );
+        assert!(
+            !root.join(".changeset").exists(),
+            "{command} wrote .changeset"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_pin_file_link_through_a_file_is_refused() {
+    for (label, link, to) in [
+        ("dot-mise", ".mise.toml", "README.md/x"),
+        ("mise", "mise.toml", "README.md/x"),
+        (
+            "action",
+            ".github/actions/setup/action.yml",
+            "../../../README.md/x",
+        ),
+    ] {
+        let root = temp_git_repo(&format!("pin-file-through-file-{label}"));
+        write_config(&root, "");
+        cargo_package(&root, "demo", "0.1.0");
+        fs::write(root.join("README.md"), "readme\n").expect("readme");
+        fs::create_dir_all(root.join(".github/actions/setup")).expect("action dir");
+        symlink(to, root.join(link)).expect("link");
+        commit(&root, "init");
+        let (code, _stdout, stderr) = oakum_exit(&root, &["check"]);
+        assert_eq!(code, Some(1), "{label}: {stderr}");
+        assert!(
+            stderr.contains(&format!(
+                "`{link}` is a symlink to `{to}`, which does not exist"
+            )),
+            "{label}: {stderr}"
+        );
+    }
 }

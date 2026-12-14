@@ -684,18 +684,12 @@ fn scan_workflows(dir: &Dir, pins: &mut Vec<FoundPin>) -> Result<(), CliError> {
             refuse_dangling(dir, Path::new(".github/workflows"))?;
             return Ok(());
         }
-        Err(err) => {
-            return Err(CliError::unverified(format!(
-                "unverified: failed to read `.github/workflows`: {err}"
-            )));
-        }
+        Err(err) => return Err(unread_dir(dir, ".github/workflows", &err)),
     };
     // Sorted so a message listing pins reads the same on every filesystem.
-    let mut entries = entries.collect::<Result<Vec<_>, _>>().map_err(|err| {
-        CliError::unverified(format!(
-            "unverified: failed to read `.github/workflows`: {err}"
-        ))
-    })?;
+    let mut entries = entries
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|err| unread_dir(dir, ".github/workflows", &err))?;
     entries.sort_by_key(cap_std::fs::DirEntry::file_name);
     for entry in entries {
         let name = entry.file_name();
@@ -738,17 +732,11 @@ fn scan_composite_actions(dir: &Dir, pins: &mut Vec<FoundPin>) -> Result<(), Cli
             refuse_dangling(dir, Path::new(".github/actions"))?;
             return Ok(());
         }
-        Err(err) => {
-            return Err(CliError::unverified(format!(
-                "unverified: failed to read `.github/actions`: {err}"
-            )));
-        }
+        Err(err) => return Err(unread_dir(dir, ".github/actions", &err)),
     };
-    let mut entries = entries.collect::<Result<Vec<_>, _>>().map_err(|err| {
-        CliError::unverified(format!(
-            "unverified: failed to read `.github/actions`: {err}"
-        ))
-    })?;
+    let mut entries = entries
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|err| unread_dir(dir, ".github/actions", &err))?;
     entries.sort_by_key(cap_std::fs::DirEntry::file_name);
     for entry in entries {
         let name = entry.file_name();
@@ -769,10 +757,15 @@ fn scan_composite_actions(dir: &Dir, pins: &mut Vec<FoundPin>) -> Result<(), Cli
                     false
                 }
                 Err(err) => {
-                    return Err(CliError::unverified(format!(
-                        "unverified: failed to inspect `{}`: {err}",
-                        repo_path_display(&action_dir)
-                    )));
+                    return Err(super::fs::unreadable(
+                        dir,
+                        &action_dir,
+                        "looks for its install pin",
+                        format!(
+                            "failed to inspect `{}`: {err}",
+                            repo_path_display(&action_dir)
+                        ),
+                    ));
                 }
             }
         } else {
@@ -814,6 +807,15 @@ fn push_yaml_pins(path: &Path, text: &str, pins: &mut Vec<FoundPin>) -> Result<(
         });
     }
     Ok(())
+}
+
+fn unread_dir(dir: &Dir, path: &str, err: &io::Error) -> CliError {
+    super::fs::unreadable(
+        dir,
+        Path::new(path),
+        "looks for its install pin",
+        format!("failed to read `{path}`: {err}"),
+    )
 }
 
 /// A pin source that resolved to nothing. A symlink to a missing target at

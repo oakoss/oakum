@@ -94,16 +94,19 @@ pub(super) fn is_consume_staging_name(name: &str) -> bool {
 ///
 /// A listing that cannot be read; a missing `sub` is an empty list.
 pub(super) fn stray_staging_files(dir: &Dir, sub: &str) -> Result<Vec<String>, CliError> {
+    let unread = |err: io::Error| {
+        let detail = outside_repository_message(dir, Path::new(sub), &err)
+            .unwrap_or_else(|| format!("failed to read `{sub}`: {err}"));
+        unreadable(dir, Path::new(sub), "looks for unfinished writes", detail)
+    };
     let entries = match dir.read_dir(sub) {
         Ok(entries) => entries,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(err) => {
-            return Err(CliError::new(format!("failed to read `{sub}`: {err}")));
-        }
+        Err(err) => return Err(unread(err)),
     };
     let mut strays = Vec::new();
     for entry in entries {
-        let entry = entry.map_err(|err| CliError::new(format!("failed to read `{sub}`: {err}")))?;
+        let entry = entry.map_err(unread)?;
         // The writer only ever creates regular files; a directory or symlink
         // with the name is not oakum's to speak for.
         let is_file = entry.metadata().is_ok_and(|meta| meta.is_file());
@@ -616,6 +619,20 @@ pub(super) fn refuse_dangling(dir: &Dir, path: &Path, place: &str) -> Result<(),
     }
 }
 
+/// What every reader reports for a path it could not read: a link to nothing
+/// is refused, as [`refuse_dangling`] words it; anything else is a look that
+/// did not finish (ADR-0043).
+pub(super) fn unreadable(
+    dir: &Dir,
+    path: &Path,
+    place: &str,
+    detail: impl std::fmt::Display,
+) -> CliError {
+    refuse_dangling(dir, path, place)
+        .err()
+        .unwrap_or_else(|| CliError::unverified(format!("unverified: {detail}")))
+}
+
 /// The text at `path`, or what stands there instead. The open is
 /// non-blocking and the file type is checked after it, so a FIFO swapped in
 /// mid-look cannot stall the read.
@@ -628,6 +645,15 @@ pub(super) fn read_regular(dir: &Dir, path: &Path) -> Result<Found, ReadFailure>
             } else {
                 Found::Absent
             });
+        }
+        // A link whose target runs through a regular file names nothing either.
+        Err(err)
+            if err.kind() == io::ErrorKind::NotADirectory
+                && dir
+                    .symlink_metadata(path)
+                    .is_ok_and(|meta| meta.is_symlink()) =>
+        {
+            return Ok(Found::Dangling(link_chain(dir, path)));
         }
         Err(err) => return Err(ReadFailure::Open(err)),
     };
@@ -689,7 +715,9 @@ pub(super) fn read_resolved(dir: &Dir, path: &Path) -> Result<Found, CliError> {
 }
 
 /// `repo_path` is the discovery-time canonical prefix for absolute symlink
-/// targets only; it is not reopened.
+/// targets only; it is not reopened. On Unix a `..` steps back only out of a
+/// directory `dir` can resolve `.` in: one it can search on Linux, one it can
+/// open and search on macOS. A regular file stops it on both.
 pub(super) fn resolve_capability_path(
     dir: &Dir,
     repo_path: &Path,
@@ -701,6 +729,15 @@ pub(super) fn resolve_capability_path(
     while let Some(component) = pending.pop_front() {
         match component {
             PendingComponent::Parent => {
+                #[cfg(unix)]
+                if !resolved.as_os_str().is_empty() {
+                    dir.metadata(resolved.join(".")).map_err(|err| {
+                        path_error(format!(
+                            "failed to resolve `{}` within the repository: {err}",
+                            repo_path_display(path)
+                        ))
+                    })?;
+                }
                 if !resolved.pop() {
                     return Err(outside_repository(path));
                 }
@@ -749,7 +786,7 @@ pub(super) fn resolve_capability_path(
                 let target = if target.is_absolute() {
                     resolved.clear();
                     contained_absolute_target(repo_path, &target)
-                        .ok_or_else(|| outside_repository(path))?
+                        .ok_or_else(|| absolute_uncontained(path, &target))?
                 } else {
                     target
                 };
@@ -913,6 +950,26 @@ pub(super) fn outside_repository_message(
             "`{shown}` is reached through a path that leaves the repository, or through a symlink with an absolute target, which oakum does not follow"
         )
     })
+}
+
+/// A missing absolute target cannot be placed inside or outside the
+/// repository, so it is named as the absolute link it is.
+fn absolute_uncontained(path: &Path, target: &Path) -> CliError {
+    match std::fs::symlink_metadata(target) {
+        Err(err)
+            if matches!(
+                err.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            ) =>
+        {
+            path_error(format!(
+                "`{}` is reached through a symlink to `{}`, an absolute target that does not exist, which oakum does not follow",
+                repo_path_display(path),
+                target.display()
+            ))
+        }
+        _ => outside_repository(path),
+    }
 }
 
 fn outside_repository(path: &Path) -> CliError {

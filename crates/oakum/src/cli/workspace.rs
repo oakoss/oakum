@@ -236,7 +236,14 @@ pub(super) fn unreadable_member_manifest(
             return None;
         }
         let parent = std::fs::canonicalize(path.parent()?).ok()?;
-        let relative = parent.strip_prefix(&root).ok()?.join("Cargo.toml");
+        let Ok(inside) = parent.strip_prefix(&root) else {
+            // Outside the repository, so named as cargo quoted it.
+            return Some(CliError::unverified(format!(
+                "unverified: failed to read `{}`: {unopened}",
+                path.display()
+            )));
+        };
+        let relative = inside.join("Cargo.toml");
         if let Some(dangling) = is_link.then(|| dangling_at(repo.dir(), &relative)).flatten() {
             return Some(CliError::new(format!(
                 "{dangling}, where cargo reads a workspace member's manifest: point the link at what it should name, or remove it"

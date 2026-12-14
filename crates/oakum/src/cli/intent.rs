@@ -531,8 +531,10 @@ fn load_change_files(
             Ok(_) => continue,
             // Listed, so present: a link to nowhere, not a file gone mid-read.
             Err(err)
-                if err.kind() == io::ErrorKind::NotFound
-                    && dir.symlink_metadata(&relative).is_ok() =>
+                if matches!(
+                    err.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                ) && dir.symlink_metadata(&relative).is_ok() =>
             {
                 return Err(CliError::new(dangling_link(
                     &relative,
