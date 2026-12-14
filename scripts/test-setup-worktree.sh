@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Smoke tests for scripts/setup-worktree.sh and claude-ensure-worktree-setup.sh.
 # Uses a disposable git worktree and a stubbed `mise` so CI stays fast and
-# offline-friendly (no toolchain install / beads clone).
+# offline-friendly (no toolchain install).
 set -euo pipefail
 
 SOURCE_ROOT=$(cd "$(dirname "$0")/.." && pwd -P)
@@ -244,7 +244,7 @@ fi
 WT_DIR="$MAIN_ROOT/.claude/worktrees/${WT_NAME}-é"
 TARGET_DIR="$MAIN_ROOT/target/wt-$(basename "$WT_DIR")"
 
-# Stub mise: install/setup succeed without network or beads.
+# Stub mise: install/setup succeed without network.
 cat >"$STUB_BIN/mise" <<'EOF'
 #!/usr/bin/env bash
 exit 0

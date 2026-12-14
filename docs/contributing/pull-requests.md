@@ -1,6 +1,6 @@
 # Pull Requests
 
-PR bodies follow [`.github/PULL_REQUEST_TEMPLATE.md`](../../.github/PULL_REQUEST_TEMPLATE.md): a `Summary` (problem first, then the change and why this approach), plus a `Notes` section only when something non-obvious earned it — rejected alternatives, accepted limitations, dismissed review findings with their evidence, follow-up beads.
+PR bodies follow [`.github/PULL_REQUEST_TEMPLATE.md`](../../.github/PULL_REQUEST_TEMPLATE.md): a `Summary` (problem first, then the change and why this approach), plus a `Notes` section only when something non-obvious earned it — rejected alternatives, accepted limitations, dismissed review findings with their evidence, follow-up Issues.
 
 - Squash-merge uses the PR title and body as the mainline commit message, so the body is permanent history — write it commit-worthy and delete the template's guidance comments. The canonical don't-include list lives in the template.
 - The PR title is the commit subject: `type(scope): summary`.

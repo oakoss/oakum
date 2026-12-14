@@ -113,11 +113,11 @@ EOF
 # marker so Claude's ensure hook can retry after a failed install.
 mise install
 
-# Soft-fail: Dolt may be briefly unreachable; cargo work still proceeds.
+# Soft-fail: cargo work still proceeds without the git hooks.
 SETUP_OK=1
 if ! mise run setup; then
   SETUP_OK=0
-  echo "warning: mise run setup incomplete (often bd remote unreachable)." >&2
+  echo "warning: mise run setup incomplete." >&2
 fi
 
 # Written only after mise install succeeds so a partial run is retried.
@@ -126,5 +126,5 @@ date -u +%Y-%m-%dT%H:%M:%SZ >"$MARKER"
 if [[ "$SETUP_OK" -eq 1 ]]; then
   echo "oakum worktree ready (CARGO target-dir → $TARGET_DIR)"
 else
-  echo "oakum worktree: target-dir set ($TARGET_DIR); mise run setup incomplete — run it before relying on beads hooks." >&2
+  echo "oakum worktree: target-dir set ($TARGET_DIR); mise run setup incomplete — run it before relying on git hooks." >&2
 fi

@@ -24,7 +24,7 @@ target/
 .claude/review-cycle/
 .claude/worktrees/
 
-# Written by `bd setup codex`, which this repository does not use
+# Codex config; this repository is worked in Claude Code
 .codex/
 .agents/
 
@@ -40,12 +40,11 @@ perf.data.old
 flamegraph.svg
 *.profraw
 
-# Beads / Dolt
-.dolt/
-*.db
-.beads-credential-key
-.beads/proxieddb/
-# bd 1.3.0 writes this at the root; its own .beads/.gitignore cannot reach it.
+# Beads state a clone from before the move to tm may still hold, its
+# credential key included
+/.beads/
+/.dolt/
+/.beads-credential-key
 /.beads.gate.lock
 
 # OS

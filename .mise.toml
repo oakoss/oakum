@@ -53,25 +53,9 @@ run = "cargo run -q -p oakum --"
 
 [tasks.setup]
 description = "Bootstrap a fresh clone"
-# `bd bootstrap`, not `bd init`. With BD_SYNC_REMOTE in `.beads/.env`,
-# bootstrap clones that remote; without it, it creates a fresh local
-# database. Either way it leaves core.hooksPath unset and AGENTS.md
-# untouched. `bd init` does neither — it sets core.hooksPath
-# (making git bypass lefthook silently), rewrites AGENTS.md, and creates
-# a commit whose message cog rejects.
-#
-# Skip bootstrap when `bd` is missing, `bd list` works, or `bd list`
-# fails for any reason other than `no beads database found`. With a
-# remote, re-running bootstrap plans a clone and dies (`database
-# exists`) even though help says an existing database "validates and
-# reports status". Missing `bd` used to exit 127 before lefthook ran.
-#
-# lefthook installs last and owns .git/hooks. mise installs the binary but
-# writes no hooks, so this breaks the chicken-and-egg on a fresh clone.
-run = [
-  "command -v bd >/dev/null || exit 0; if out=$(bd list 2>&1); then exit 0; fi; case \"$out\" in *'no beads database found'*) bd bootstrap --yes;; esac",
-  "lefthook install",
-]
+# lefthook owns .git/hooks. mise installs the binary but writes no hooks,
+# so this breaks the chicken-and-egg on a fresh clone.
+run = ["lefthook install"]
 
 [tasks.fmt]
 description = "Format everything"
@@ -97,11 +81,10 @@ description = "Static analysis — what CI's static-analysis job runs"
 #
 # shellcheck is the command, not an xargs payload: BSD xargs skips the utility
 # entirely on empty input. Keep the unquoted `$(git ls-files …)` form so each
-# tracked `*.sh` is an argv to shellcheck (hooks under `.beads/hooks/` plus
-# `scripts/*.sh`).
+# tracked `*.sh` is an argv to shellcheck.
 run = [
-  # `bd init` sets core.hooksPath, which makes git bypass lefthook with no
-  # visible symptom: formatting, cog verify, and shellcheck stop running.
+  # A set core.hooksPath makes git bypass lefthook with no visible symptom:
+  # formatting, cog verify, and shellcheck stop running.
   "test -z \"$(git config --get core.hooksPath || true)\" || { echo 'core.hooksPath is set — git is bypassing lefthook; run: git config --unset core.hooksPath'; exit 1; }",
   "cargo fmt --check",
   "cargo clippy --workspace --all-targets --locked -- -D warnings",
@@ -109,7 +92,7 @@ run = [
   "RUSTDOCFLAGS='-D warnings' cargo doc --workspace --no-deps --locked --document-private-items",
   "dprint check",
   "rumdl check .",
-  "shellcheck .beads/hooks/* $(git ls-files '*.sh')",
+  "shellcheck $(git ls-files '*.sh')",
   "jactionlint",
 ]
 

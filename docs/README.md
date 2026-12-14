@@ -37,7 +37,7 @@ Each of the first four has a `0000-template.md`. Use it.
 
 **A guide** when a user needs to do something. Guides describe behavior that exists; where it does not exist yet, say so at the top.
 
-**Contributing** when the audience is someone changing this repository (human or agent): process, invariants, PR shape, beads. Not product behavior.
+**Contributing** when the audience is someone changing this repository (human or agent): process, invariants, PR shape, task tracking. Not product behavior.
 
 ## Decisions
 

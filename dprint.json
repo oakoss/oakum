@@ -2,7 +2,6 @@
   "excludes": [
     "Cargo.lock",
     "crates/oakum/tests/fixtures/**/pnpm-lock.yaml",
-    ".beads/**",
     "**/*.md",
     "crates/oakum/src/manifest/fixtures/**"
   ],
