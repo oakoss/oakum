@@ -4,6 +4,8 @@ mod changelog;
 mod coverage;
 mod deadline;
 mod dependency_updates;
+#[cfg(unix)]
+mod discovery;
 mod explain;
 mod install_pin;
 mod intent;
