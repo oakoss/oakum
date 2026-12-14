@@ -302,14 +302,14 @@ fn push_blocked(out: &mut String, state: &ReleaseState) -> bool {
 }
 
 fn push_lockfile(out: &mut String, state: &ReleaseState) {
+    let lockfile = state.lockfile().unwrap_or("pnpm-lock.yaml");
     if let Some(why) = state.lockfile_failure() {
         let _ = writeln!(
             out,
-            "\nNot compared with `pnpm-lock.yaml`, so the plan may miss what it changed: {why}"
+            "\nNot compared with `{lockfile}`, so the plan may miss what it changed: {why}"
         );
         return;
     }
-    let lockfile = state.lockfile().unwrap_or("pnpm-lock.yaml");
     if !state.lockfile_drifted().is_empty() {
         let dir = lockfile.rsplit_once('/').map_or("", |(dir, _)| dir);
         let _ = write!(
@@ -503,7 +503,7 @@ mod renders {
     };
     use oakum::state::{
         Blocked, BlockedReason, ChangedPackage, CoverSource, Coverage, CoverageOutcome, HandSet,
-        LockfileFindings, ReleaseState, ReleasingCommit, RenderTarget,
+        LockfileFailure, LockfileFindings, ReleaseState, ReleasingCommit, RenderTarget,
     };
     use semver::Version;
 
@@ -980,9 +980,20 @@ mod renders {
                 "\n- `importers/./dependencies/a` records `1`",
             ),
             (
-                Err(String::from("`pnpm-lock.yaml`: no importers")),
+                Err(LockfileFailure {
+                    lockfile: None,
+                    why: String::from("`pnpm-lock.yaml`: no importers"),
+                }),
                 "Not compared with `pnpm-lock.yaml`",
                 "may miss what it changed: `pnpm-lock.yaml`: no importers",
+            ),
+            (
+                Err(LockfileFailure {
+                    lockfile: Some(String::from("web/pnpm-lock.yaml")),
+                    why: String::from("`web/pnpm-lock.yaml`: no importers"),
+                }),
+                "Not compared with `web/pnpm-lock.yaml`, so",
+                "may miss what it changed: `web/pnpm-lock.yaml`: no importers",
             ),
         ] {
             for target in [RenderTarget::Comment, RenderTarget::Summary] {

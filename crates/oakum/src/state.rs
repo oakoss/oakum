@@ -94,6 +94,13 @@ pub struct LockfileFindings {
     pub drifted: Vec<String>,
 }
 
+/// Why a lockfile comparison could not run, and the lockfile when it was found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LockfileFailure {
+    pub lockfile: Option<String>,
+    pub why: String,
+}
+
 /// Whether `status` compared `pnpm-lock.yaml` with the manifests, so empty
 /// `lockfile_unread` and `lockfile_drifted` read as compared and found
 /// nothing, could not compare, or never asked.
@@ -279,7 +286,7 @@ pub struct ReleaseState {
     /// or catalog. Empty unless `lockfile_look` is `Ran`.
     lockfile_drifted: Vec<String>,
     /// The lockfile compared, so a render can say where `pnpm install` runs.
-    /// Set only when `lockfile_look` is `Ran`.
+    /// Unset when `lockfile_look` is `NotAsked`, or `Failed` before it was found.
     lockfile: Option<String>,
     /// Set only when `lockfile_look` is `Failed`.
     lockfile_failure: Option<String>,
@@ -538,6 +545,8 @@ impl ReleaseState {
         if self.lockfile_look != LockfileLook::Ran {
             self.lockfile_unread.clear();
             self.lockfile_drifted.clear();
+        }
+        if self.lockfile_look == LockfileLook::NotAsked {
             self.lockfile = None;
         }
         if self.lockfile_look != LockfileLook::Failed {
@@ -620,7 +629,7 @@ impl ReleaseState {
     /// `Ok` is the entries the comparison could not read, `Err` why it could
     /// not run.
     #[must_use]
-    pub fn with_lockfile_look(mut self, look: Result<LockfileFindings, String>) -> Self {
+    pub fn with_lockfile_look(mut self, look: Result<LockfileFindings, LockfileFailure>) -> Self {
         match look {
             Ok(found) => {
                 self.lockfile_look = LockfileLook::Ran;
@@ -629,12 +638,12 @@ impl ReleaseState {
                 self.lockfile = Some(found.lockfile);
                 self.lockfile_failure = None;
             }
-            Err(why) => {
+            Err(failure) => {
                 self.lockfile_look = LockfileLook::Failed;
                 self.lockfile_unread = Vec::new();
                 self.lockfile_drifted = Vec::new();
-                self.lockfile = None;
-                self.lockfile_failure = Some(why);
+                self.lockfile = failure.lockfile;
+                self.lockfile_failure = Some(failure.why);
             }
         }
         self
@@ -1748,6 +1757,10 @@ mod tests {
         let ran = json.replace("not-asked", "ran");
         let state: ReleaseState = serde_json::from_str(&ran).expect("deserializes");
         assert_eq!(state.lockfile_drifted(), ["d"]);
+        let failed = json.replace("not-asked", "failed");
+        let state: ReleaseState = serde_json::from_str(&failed).expect("deserializes");
+        assert_eq!(state.lockfile_drifted(), [] as [String; 0]);
+        assert_eq!(state.lockfile(), Some("web/pnpm-lock.yaml"));
     }
 
     /// A document predating the `coverage` field meant nobody asked; the

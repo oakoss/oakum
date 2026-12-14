@@ -141,17 +141,18 @@ fn pnpm_lock_report(repo: &Repository, workspace: &Workspace) -> Result<LookRepo
     })
 }
 
-/// The lockfile as shown and the entries the lockfiles look could not compare,
-/// in its words; empty without a pnpm workspace or its lockfile.
+/// What the lockfiles look found, in its words; empty without a pnpm
+/// workspace or its lockfile.
 ///
 /// # Errors
 ///
-/// The comparison could not run, as the lockfiles look says it.
+/// The comparison could not run, as the lockfiles look says it, with the
+/// lockfile when it was found.
 pub(super) fn pnpm_findings(
     repo: &Repository,
     workspace: &Workspace,
-) -> Result<PnpmFindings, CliError> {
-    let Some(lock) = read_pnpm_lock(repo, workspace)? else {
+) -> Result<PnpmFindings, (Option<String>, CliError)> {
+    let Some(lock) = read_pnpm_lock(repo, workspace).map_err(|err| (None, err))? else {
         return Ok(PnpmFindings {
             fix: install_fix(""),
             found: LockfileFindings {
@@ -160,7 +161,7 @@ pub(super) fn pnpm_findings(
             },
         });
     };
-    let drift = drift(repo, workspace, &lock)?;
+    let drift = drift(repo, workspace, &lock).map_err(|err| (Some(lock.shown.clone()), err))?;
     let mut unread = drift.unread;
     unread.extend(not_read(workspace, lock.dir));
     Ok(PnpmFindings {

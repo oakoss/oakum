@@ -11,7 +11,8 @@ use oakum::plan::{
     Workspace,
 };
 use oakum::state::{
-    Blocked, Coverage, CoverageOutcome, LockfileFindings, ReleaseState, RenderTarget, Unlinked,
+    Blocked, Coverage, CoverageOutcome, LockfileFailure, LockfileFindings, ReleaseState,
+    RenderTarget, Unlinked,
 };
 
 use super::base_ref::BaseRef;
@@ -197,7 +198,7 @@ pub(super) fn release_state(
 fn lockfile_look(
     repo: &repository::Repository,
     workspace: &Workspace,
-) -> Result<LockfileFindings, String> {
+) -> Result<LockfileFindings, LockfileFailure> {
     let entries = |count: usize| if count == 1 { "y" } else { "ies" };
     match super::lockfiles::pnpm_findings(repo, workspace) {
         Ok(findings) => {
@@ -226,9 +227,12 @@ fn lockfile_look(
             }
             Ok(findings.found)
         }
-        Err(err) => {
+        Err((lockfile, err)) => {
             say_err(&err.to_string());
-            Err(err.detail())
+            Err(LockfileFailure {
+                lockfile,
+                why: err.detail(),
+            })
         }
     }
 }
