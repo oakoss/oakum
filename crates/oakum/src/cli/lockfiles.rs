@@ -8,6 +8,7 @@ use oakum::manifest::{
     pnpm_installed, pnpm_lock_drift, PnpmInstalled, PnpmLockDrift, PnpmManifest,
 };
 use oakum::plan::{PackageManager, Workspace};
+use oakum::state::LockfileFindings;
 
 use super::fs::{read_resolved_text, repo_path_display};
 use super::repository::Repository;
@@ -86,7 +87,7 @@ fn not_read(workspace: &Workspace, lock_dir: &str) -> Vec<String> {
         .collect()
 }
 
-fn install_fix(lock_dir: &str) -> String {
+pub(super) fn install_fix(lock_dir: &str) -> String {
     if lock_dir.is_empty() {
         String::from("run `pnpm install` to update it")
     } else {
@@ -146,16 +147,36 @@ fn pnpm_lock_report(repo: &Repository, workspace: &Workspace) -> Result<LookRepo
 /// # Errors
 ///
 /// The comparison could not run, as the lockfiles look says it.
-pub(super) fn pnpm_unread(
+pub(super) fn pnpm_findings(
     repo: &Repository,
     workspace: &Workspace,
-) -> Result<(String, Vec<String>), CliError> {
+) -> Result<PnpmFindings, CliError> {
     let Some(lock) = read_pnpm_lock(repo, workspace)? else {
-        return Ok((String::from(PNPM_LOCK), Vec::new()));
+        return Ok(PnpmFindings {
+            fix: install_fix(""),
+            found: LockfileFindings {
+                lockfile: String::from(PNPM_LOCK),
+                ..LockfileFindings::default()
+            },
+        });
     };
-    let mut unread = drift(repo, workspace, &lock)?.unread;
+    let drift = drift(repo, workspace, &lock)?;
+    let mut unread = drift.unread;
     unread.extend(not_read(workspace, lock.dir));
-    Ok((lock.shown, unread))
+    Ok(PnpmFindings {
+        fix: install_fix(lock.dir),
+        found: LockfileFindings {
+            lockfile: lock.shown,
+            unread,
+            drifted: drift.drifted.iter().map(ToString::to_string).collect(),
+        },
+    })
+}
+
+/// `check`'s fix for the lockfile's drift, and what it found.
+pub(super) struct PnpmFindings {
+    pub(super) fix: String,
+    pub(super) found: LockfileFindings,
 }
 
 /// What pnpm installed for each `(manifest dir, key)`, read only from a
