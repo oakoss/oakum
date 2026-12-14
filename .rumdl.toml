@@ -34,7 +34,6 @@ disable = [
 # markdownlint had deliberately left. Fixture prose outside those two directories
 # is ordinary and stays linted.
 exclude = [
-  ".beads",
   ".claude",
   "crates/oakum/tests/fixtures/**/in",
   "crates/oakum/tests/fixtures/**/out",

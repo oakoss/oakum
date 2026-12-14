@@ -207,7 +207,7 @@ fn signed_commits_is_the_only_pre_push_stdin_consumer() {
     assert!(
         command.contains("use_stdin: true"),
         "{} pre-push signed-commits must set use_stdin: true (moving it onto \
-         beads still satisfies a file-wide count): {command}",
+         another pre-push command still satisfies a file-wide count): {command}",
         path.display()
     );
     assert!(
