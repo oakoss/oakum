@@ -2,8 +2,23 @@
 
 use super::*;
 
+#[cfg(unix)]
 use std::os::unix::fs::symlink;
 
+/// The control for every refusal below: a manifest that is not there at all
+/// still reads as nothing to discover, not as a link.
+#[test]
+fn an_absent_root_manifest_reads_as_nothing_to_discover() {
+    let root = temp_git_repo("absent-manifest");
+    write_pinned_config(&root, BINARY_VERSION, "");
+    commit(&root, "init");
+    let (code, _stdout, stderr) = oakum_exit(&root, &["status"]);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(stderr.contains("nothing to discover"), "{stderr}");
+    assert!(!stderr.contains("symlink"), "{stderr}");
+}
+
+#[cfg(unix)]
 fn pinned_repo(label: &str) -> Fixture {
     let root = temp_git_repo(label);
     write_pinned_config(&root, BINARY_VERSION, "");
@@ -12,6 +27,7 @@ fn pinned_repo(label: &str) -> Fixture {
     root
 }
 
+#[cfg(unix)]
 fn refused_naming(root: &Path, commands: &[&str], named: &str) {
     for dir in [root.to_path_buf(), root.join("sub")] {
         for command in commands {
@@ -23,6 +39,7 @@ fn refused_naming(root: &Path, commands: &[&str], named: &str) {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn a_dangling_root_manifest_is_refused_naming_its_chain() {
     for (label, name, link_to, then) in [
@@ -54,6 +71,7 @@ fn a_dangling_root_manifest_is_refused_naming_its_chain() {
 
 /// `init` counts packages before it writes, so a dangling marker stops it
 /// with nothing written.
+#[cfg(unix)]
 #[test]
 fn init_refuses_a_dangling_workspace_marker_before_writing() {
     for name in ["Cargo.toml", "pnpm-workspace.yaml"] {
@@ -75,6 +93,7 @@ fn init_refuses_a_dangling_workspace_marker_before_writing() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn a_dangling_pnpm_workspace_file_is_refused() {
     let root = pinned_repo("dangling-pnpm-workspace");
@@ -88,6 +107,7 @@ fn a_dangling_pnpm_workspace_file_is_refused() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn an_unfollowable_manifest_link_is_unverified_not_absent() {
     let member_workspace = |root: &Path| {
@@ -139,6 +159,7 @@ fn an_unfollowable_manifest_link_is_unverified_not_absent() {
 
 /// cargo follows an absolute link and one out of the repository, so when the
 /// file it reaches is broken, cargo's own complaint is the finding.
+#[cfg(unix)]
 #[test]
 fn a_member_link_cargo_follows_keeps_cargos_error() {
     for label in ["absolute", "outside"] {
@@ -175,6 +196,7 @@ fn a_member_link_cargo_follows_keeps_cargos_error() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn a_dangling_member_manifest_is_refused_naming_its_chain() {
     let root = pinned_repo("dangling-member");
@@ -194,6 +216,7 @@ fn a_dangling_member_manifest_is_refused_naming_its_chain() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn a_dangling_config_is_refused_naming_its_link() {
     for (label, link, to) in [
@@ -228,6 +251,7 @@ fn a_dangling_config_is_refused_naming_its_link() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn a_config_link_oakum_does_not_follow_is_unverified() {
     for label in ["loop", "outside"] {
@@ -255,6 +279,7 @@ fn a_config_link_oakum_does_not_follow_is_unverified() {
 }
 
 /// A manifest cargo could not open is a look that did not finish, wherever it is.
+#[cfg(unix)]
 #[test]
 fn a_manifest_cargo_cannot_open_is_unverified() {
     use std::os::unix::fs::PermissionsExt;
@@ -297,6 +322,7 @@ fn a_manifest_cargo_cannot_open_is_unverified() {
 
 /// Discovery reads a `pnpm-workspace.yaml` only at the root: a nested one
 /// lists the packages below it, not the `package.json` beside it.
+#[cfg(unix)]
 #[test]
 fn a_nested_pnpm_workspace_skips_only_the_packages_below_it() {
     let root = pinned_repo("nested-pnpm");
