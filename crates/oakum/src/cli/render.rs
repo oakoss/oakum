@@ -137,6 +137,7 @@ pub(super) fn render_summary(state: &ReleaseState, next: Option<&NextStep>) -> S
     }
     push_unlinked(&mut out, state);
     push_unresolved_scopes(&mut out, state);
+    push_lockfile_unread(&mut out, state);
     if !state.awaiting_tag().is_empty() {
         let _ = write!(
             out,
@@ -300,6 +301,25 @@ fn push_blocked(out: &mut String, state: &ReleaseState) -> bool {
     true
 }
 
+fn push_lockfile_unread(out: &mut String, state: &ReleaseState) {
+    if let Some(why) = state.lockfile_failure() {
+        let _ = writeln!(
+            out,
+            "\nNot compared with `pnpm-lock.yaml`, so the plan may miss what it changed: {why}"
+        );
+        return;
+    }
+    if state.lockfile_unread().is_empty() {
+        return;
+    }
+    out.push_str(
+        "\nNot compared with `pnpm-lock.yaml`, so the plan may miss what they changed:\n\n",
+    );
+    for entry in state.lockfile_unread() {
+        let _ = writeln!(out, "- {entry}");
+    }
+}
+
 /// Filled for `status` alone (`release_state::unlinked`).
 fn push_unlinked(out: &mut String, state: &ReleaseState) {
     if let Some(why) = state.unlinked_failure() {
@@ -422,6 +442,7 @@ pub(super) fn render_comment(state: &ReleaseState, next: Option<&NextStep>) -> O
         }
     }
     push_unresolved_scopes(&mut out, state);
+    push_lockfile_unread(&mut out, state);
     push_listed(
         &mut out,
         "Released, awaiting its tag",
@@ -899,6 +920,41 @@ mod renders {
             CoverageOutcome::Ran(Coverage::default()),
         );
         assert_eq!(render_comment(&quiet), None);
+    }
+
+    /// Entries the lockfile comparison could not read, and a comparison that
+    /// could not run, reach the comment as they reach the summary.
+    #[test]
+    fn a_lockfile_comparison_short_of_complete_reaches_both_renders() {
+        for (look, said) in [
+            (
+                Ok(vec![String::from(
+                    "`packages/glue/package.json` does not parse",
+                )]),
+                "\n- `packages/glue/package.json` does not parse",
+            ),
+            (
+                Err(String::from("`pnpm-lock.yaml`: no importers")),
+                "may miss what it changed: `pnpm-lock.yaml`: no importers",
+            ),
+        ] {
+            for target in [RenderTarget::Comment, RenderTarget::Summary] {
+                let state =
+                    empty_state(target, CoverageOutcome::NotAsked).with_lockfile_look(look.clone());
+                let body = match target {
+                    RenderTarget::Comment => render_comment(&state).expect("worth saying"),
+                    _ => render_summary(&state),
+                };
+                assert!(
+                    body.contains("Not compared with `pnpm-lock.yaml`"),
+                    "{body}"
+                );
+                assert!(body.contains(said), "{body}");
+            }
+        }
+        let clean = empty_state(RenderTarget::Comment, CoverageOutcome::NotAsked)
+            .with_lockfile_look(Ok(Vec::new()));
+        assert!(!render_summary(&clean).contains("pnpm-lock.yaml"));
     }
 
     /// A look that failed is not a look that found nothing, and the render is

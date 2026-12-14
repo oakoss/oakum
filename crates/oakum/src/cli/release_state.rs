@@ -172,6 +172,14 @@ pub(super) fn release_state(
     } else {
         state
     };
+    let state = if matches!(
+        target,
+        RenderTarget::Status | RenderTarget::Comment | RenderTarget::Summary
+    ) {
+        state.with_lockfile_look(lockfile_look(repo, workspace))
+    } else {
+        state
+    };
     let state = if preconditions::manages_nothing(config, workspace) {
         state.managing_nothing()
     } else if preconditions::selection_is_empty(config, workspace) {
@@ -180,6 +188,33 @@ pub(super) fn release_state(
         state
     };
     Ok((state, next))
+}
+
+/// Said on stderr in `check`'s words as well as carried, so a run read only
+/// by its exit and stderr is not told the plan is complete.
+fn lockfile_look(
+    repo: &repository::Repository,
+    workspace: &Workspace,
+) -> Result<Vec<String>, String> {
+    match super::lockfiles::pnpm_unread(repo, workspace) {
+        Ok((shown, unread)) => {
+            if !unread.is_empty() {
+                say_err(&format!(
+                    "unverified: {} `{shown}` entr{} could not be compared",
+                    unread.len(),
+                    if unread.len() == 1 { "y" } else { "ies" }
+                ));
+                for entry in &unread {
+                    say_err(&format!("  {entry}"));
+                }
+            }
+            Ok(unread)
+        }
+        Err(err) => {
+            say_err(&err.to_string());
+            Err(err.detail())
+        }
+    }
 }
 
 /// For `status` alone: on a pull request's comment or job summary a deliberate

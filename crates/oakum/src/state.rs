@@ -85,6 +85,19 @@ pub enum UnlinkedLook {
     NotAsked,
 }
 
+/// Whether `status` compared `pnpm-lock.yaml` with the manifests, so an empty
+/// `lockfile_unread` reads as compared and found nothing, could not compare,
+/// or never asked.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "kebab-case")]
+pub enum LockfileLook {
+    Ran,
+    Failed,
+    #[default]
+    NotAsked,
+}
+
 /// A package the workspace no longer has, whose tags stay history (okm-16ak),
 /// by its newest release.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -248,6 +261,13 @@ pub struct ReleaseState {
     /// dependency updates are not read: no tag records what they last
     /// released, so no range says what moved since.
     updates_unread: Vec<PackageRef>,
+    lockfile_look: LockfileLook,
+    /// `pnpm-lock.yaml` entries `status` could not compare with the manifests,
+    /// as `check`'s lockfiles look names them. Empty unless `lockfile_look` is
+    /// `Ran`.
+    lockfile_unread: Vec<String>,
+    /// Set only when `lockfile_look` is `Failed`.
+    lockfile_failure: Option<String>,
     /// Planned packages whose version was set by hand: `version` refuses the
     /// plan until each is tagged or its changelog names it. Only planned ones,
     /// since a hand-set version the plan leaves alone does not stop it.
@@ -311,6 +331,12 @@ struct Wire {
     #[serde(default)]
     updates_unread: Vec<PackageRef>,
     #[serde(default)]
+    lockfile_look: LockfileLook,
+    #[serde(default)]
+    lockfile_unread: Vec<String>,
+    #[serde(default)]
+    lockfile_failure: Option<String>,
+    #[serde(default)]
     hand_set: Vec<HandSet>,
     #[serde(default)]
     blocked: Vec<Blocked>,
@@ -351,6 +377,9 @@ impl From<Wire> for ReleaseState {
             unresolved_scopes: wire.unresolved_scopes,
             awaiting_tag: wire.awaiting_tag,
             updates_unread: wire.updates_unread,
+            lockfile_look: wire.lockfile_look,
+            lockfile_unread: wire.lockfile_unread,
+            lockfile_failure: wire.lockfile_failure,
             hand_set: wire.hand_set,
             blocked: wire.blocked,
             unlinked: wire.unlinked,
@@ -390,6 +419,9 @@ impl ReleaseState {
             unresolved_scopes: Vec::new(),
             awaiting_tag: Vec::new(),
             updates_unread: Vec::new(),
+            lockfile_look: LockfileLook::NotAsked,
+            lockfile_unread: Vec::new(),
+            lockfile_failure: None,
             hand_set: Vec::new(),
             blocked: Vec::new(),
             unlinked: Vec::new(),
@@ -480,6 +512,12 @@ impl ReleaseState {
         if self.unlinked_look != UnlinkedLook::Failed {
             self.unlinked_failure = None;
         }
+        if self.lockfile_look != LockfileLook::Ran {
+            self.lockfile_unread.clear();
+        }
+        if self.lockfile_look != LockfileLook::Failed {
+            self.lockfile_failure = None;
+        }
         if self.retired_look != RetiredLook::Ran {
             self.retired.clear();
         }
@@ -552,6 +590,35 @@ impl ReleaseState {
     #[must_use]
     pub fn updates_unread(&self) -> &[PackageRef] {
         &self.updates_unread
+    }
+
+    /// `Ok` is the entries the comparison could not read, `Err` why it could
+    /// not run.
+    #[must_use]
+    pub fn with_lockfile_look(mut self, look: Result<Vec<String>, String>) -> Self {
+        match look {
+            Ok(unread) => {
+                self.lockfile_look = LockfileLook::Ran;
+                self.lockfile_unread = unread;
+                self.lockfile_failure = None;
+            }
+            Err(why) => {
+                self.lockfile_look = LockfileLook::Failed;
+                self.lockfile_unread = Vec::new();
+                self.lockfile_failure = Some(why);
+            }
+        }
+        self
+    }
+
+    #[must_use]
+    pub fn lockfile_unread(&self) -> &[String] {
+        &self.lockfile_unread
+    }
+
+    #[must_use]
+    pub fn lockfile_failure(&self) -> Option<&str> {
+        self.lockfile_failure.as_deref()
     }
 
     /// Marks the planned packages in `derived` whose release no bump file or
@@ -1345,6 +1412,9 @@ mod tests {
             unresolved_scopes: vec![],
             awaiting_tag: vec![],
             updates_unread: vec![],
+            lockfile_look: LockfileLook::NotAsked,
+            lockfile_unread: vec![],
+            lockfile_failure: None,
             hand_set: vec![],
             blocked: vec![],
             unlinked: vec![],

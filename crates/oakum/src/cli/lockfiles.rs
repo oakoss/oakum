@@ -126,6 +126,23 @@ fn pnpm_lock_report(repo: &Repository, workspace: &Workspace) -> Result<LookRepo
     })
 }
 
+/// The lockfile as shown and the entries the lockfiles look could not compare,
+/// in its words; empty without a pnpm workspace or its lockfile.
+///
+/// # Errors
+///
+/// The comparison could not run, as the lockfiles look says it.
+pub(super) fn pnpm_unread(
+    repo: &Repository,
+    workspace: &Workspace,
+) -> Result<(String, Vec<String>), CliError> {
+    let Some(lock) = read_pnpm_lock(repo, workspace)? else {
+        return Ok((String::from(PNPM_LOCK), Vec::new()));
+    };
+    let unread = drift(repo, workspace, &lock)?.unread;
+    Ok((lock.shown, unread))
+}
+
 /// What pnpm installed for each `(manifest dir, key)`, read only from a
 /// lockfile that agrees with the manifests; `Err` says why it was not read.
 pub(super) fn pnpm_installs(

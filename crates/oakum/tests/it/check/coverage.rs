@@ -3084,6 +3084,89 @@ fn a_lock_change_reaches_the_bin_past_a_project_with_no_version() {
     );
 }
 
+/// A manifest the lockfiles look cannot compare is said by `status` as it is
+/// by `check`, where a plan read as complete would hide what it missed.
+#[test]
+fn status_names_a_lockfile_entry_it_could_not_compare() {
+    let said = "unverified: 1 `pnpm-lock.yaml` entry could not be compared";
+    let listed = "Not compared with `pnpm-lock.yaml`";
+    for (label, glue, unread) in [
+        (
+            "lock-unread-glue",
+            r#"{"name":"glue","private":true,"dependencies":{"mid":"workspace:*"},"peerDependencies":["x"]}"#,
+            1,
+        ),
+        (
+            "lock-read-glue",
+            r#"{"name":"glue","private":true,"dependencies":{"mid":"workspace:*"}}"#,
+            0,
+        ),
+    ] {
+        let root = lock_past_unversioned(label, ("package.json", glue));
+        let (code, stdout, stderr) = oakum_exit(&root, &["check", "--strict", "--from", "HEAD~1"]);
+        assert_eq!(
+            code,
+            Some(if unread == 1 { 2 } else { 0 }),
+            "{label}: {stdout}{stderr}"
+        );
+        let (code, stdout, stderr) = oakum_exit(&root, &["status"]);
+        assert_eq!(code, Some(0), "{label}: {stdout}{stderr}");
+        assert_eq!(stderr.contains(said), unread == 1, "{label}: {stderr}");
+        assert_eq!(stdout.contains(listed), unread == 1, "{label}: {stdout}");
+        let (_, json, _) = oakum_exit(&root, &["status", "--json"]);
+        let state: serde_json::Value = serde_json::from_str(&json).expect("json");
+        assert_eq!(state["lockfile_look"], "ran", "{label}: {json}");
+        assert_eq!(
+            state["lockfile_unread"].as_array().map(Vec::len),
+            Some(unread),
+            "{label}: {json}"
+        );
+        pr_status_comment_names_the_lockfile(&root, unread == 1);
+    }
+}
+
+/// `ci pr-status` builds the comment and the job summary from the same state.
+fn pr_status_comment_names_the_lockfile(root: &Path, named: bool) {
+    let listed_line = "Not compared with `pnpm-lock.yaml`";
+    let server = MockServer::start();
+    server.mock(|when, then| {
+        when.method(GET)
+            .path("/repos/oakoss/oakum/issues/4/comments");
+        then.status(200).json_body(serde_json::json!([]));
+    });
+    let naming = server.mock(|when, then| {
+        when.method(POST)
+            .path("/repos/oakoss/oakum/issues/4/comments")
+            .body_includes(listed_line);
+        then.status(201).json_body(serde_json::json!({ "id": 1 }));
+    });
+    let posted = server.mock(|when, then| {
+        when.method(POST)
+            .path("/repos/oakoss/oakum/issues/4/comments");
+        then.status(201).json_body(serde_json::json!({ "id": 2 }));
+    });
+    let event = root.join("event.json");
+    fs::write(&event, r#"{"pull_request":{"number":4}}"#).expect("event");
+    let summary = root.join("summary.md");
+    let output = oakum(root)
+        .args(["ci", "pr-status", "--from", "HEAD~1"])
+        .env("GITHUB_API_URL", server.base_url())
+        .env("GITHUB_TOKEN", "token")
+        .env("GITHUB_REPOSITORY", "oakoss/oakum")
+        .env("GITHUB_EVENT_PATH", &event)
+        .env("GITHUB_STEP_SUMMARY", &summary)
+        .env_remove("GITHUB_HEAD_REF")
+        .env_remove("GITHUB_REF")
+        .env_remove("GH_TOKEN")
+        .output()
+        .expect("oakum ci pr-status");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(naming.calls() + posted.calls(), 1, "one comment: {stderr}");
+    assert_eq!(naming.calls(), usize::from(named), "{stderr}");
+    let summary = fs::read_to_string(&summary).unwrap_or_default();
+    assert_eq!(summary.contains(listed_line), named, "{summary}\n{stderr}");
+}
+
 /// pnpm lists a `package.json5` or `package.yaml` project with no name or
 /// version, so its edges are unknown: a walk that must cross it cannot finish,
 /// and one that starts at a managed package never asks.
