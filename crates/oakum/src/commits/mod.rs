@@ -181,10 +181,18 @@ pub fn path_crate_changes(
     out
 }
 
+/// A project with no version owns its paths as a package does (ADR-0045), so
+/// a change to its files walks to the packages that take it.
 fn package_dirs(workspace: &Workspace) -> Vec<(PackageId, String)> {
     workspace
         .packages()
         .map(|package| (package.id().clone(), package.manifest_dir().to_owned()))
+        .chain(
+            workspace
+                .pass_through()
+                .iter()
+                .map(|project| (project.id.clone(), project.dir.clone())),
+        )
         .collect()
 }
 

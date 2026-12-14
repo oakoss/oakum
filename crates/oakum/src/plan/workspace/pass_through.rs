@@ -93,6 +93,11 @@ impl Workspace {
     }
 
     #[must_use]
+    pub fn pass_through(&self) -> &[PassThrough] {
+        &self.pnpm.pass_through
+    }
+
+    #[must_use]
     pub fn pass_through_dir(&self, id: &PackageId) -> Option<&str> {
         self.pnpm
             .pass_through

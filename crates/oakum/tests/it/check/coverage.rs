@@ -2917,6 +2917,60 @@ fn is_odd_moves(lock: &str) -> Sides {
     ]
 }
 
+/// A range a project with no version moves is covered as an update, and the
+/// note names what the lock resolved, as for a lock row alone.
+#[test]
+fn a_range_moved_under_a_project_with_no_version_is_named_from_the_lock() {
+    let moves = |lock: &str| -> Sides {
+        [
+            (lock.to_owned(), LIB_DEPENDENCIES.to_owned()),
+            (
+                lock.replace("specifier: ^3.0.0", "specifier: ^3.0.2")
+                    .replace("3.0.1", "3.0.2"),
+                r#""is-odd":"^3.0.2""#.to_owned(),
+            ),
+        ]
+    };
+    let root = unversioned_locked_workspace("unversioned-range", "dependencies", &[], moves);
+    covered_by_update(
+        &root,
+        "HEAD~1",
+        "cli (npm) (via pnpm-lock.yaml: lib > is-odd)",
+    );
+
+    // A link between two such projects is the workspace's, not a dependency
+    // update: an edit to it asks for intent.
+    let hops = unversioned_locked_workspace("unversioned-link", "dependencies", &["glue"], moves);
+    git(&hops, &["reset", "--hard", "HEAD~1"]);
+    let respecify = |path: &str, from: &str, to: &str| {
+        let text = fs::read_to_string(hops.join(path)).expect("read");
+        fs::write(hops.join(path), text.replace(from, to)).expect("write");
+    };
+    respecify(
+        "packages/glue/package.json",
+        r#""lib":"workspace:*""#,
+        r#""lib":"workspace:^""#,
+    );
+    respecify(
+        "pnpm-lock.yaml",
+        "      lib:\n        specifier: workspace:*",
+        "      lib:\n        specifier: workspace:^",
+    );
+    commit(&hops, "fix(glue): link lib by range");
+    let (code, stdout, stderr) = oakum_exit(&hops, &["check", "--strict", "--from", "HEAD~1"]);
+    assert_eq!(code, Some(1), "{stdout}{stderr}");
+    assert!(
+        stderr.contains("cli (npm): changed (via glue) with no covering intent"),
+        "{stdout}{stderr}"
+    );
+
+    let (code, stdout, stderr) = oakum_exit(&root, &["version"]);
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    let changelog = fs::read_to_string(root.join("packages/cli/CHANGELOG.md")).expect("changelog");
+    assert!(changelog.contains("- is-odd 3.0.1 → 3.0.2"), "{changelog}");
+    assert!(!changelog.contains("^3.0.0 →"), "{changelog}");
+}
+
 #[test]
 fn a_lock_entry_reaches_through_unversioned_projects() {
     for (label, hops, through) in [
@@ -3080,6 +3134,131 @@ fn a_lock_change_reaches_the_bin_past_a_project_with_no_version() {
     assert_eq!(code, Some(0), "{stdout}{stderr}");
     assert!(
         stdout.contains("cli (npm) 1.0.0 -> 1.0.1"),
+        "{stdout}{stderr}"
+    );
+}
+
+const UNVERSIONED_GLUE: &str =
+    r#"{"name":"glue","private":true,"dependencies":{"mid":"workspace:*"}}"#;
+
+/// [`lock_past_unversioned`] with `glue` unversioned, before its lock commit.
+fn unversioned_glue(label: &str) -> Fixture {
+    let root = lock_past_unversioned(label, ("package.json", UNVERSIONED_GLUE));
+    git(&root, &["reset", "--hard", "HEAD~1"]);
+    root
+}
+
+/// `glue`'s manifest with `from` replaced by `to`.
+fn edit_glue(root: &Path, from: &str, to: &str) {
+    fs::write(
+        root.join("packages/glue/package.json"),
+        format!("{}\n", UNVERSIONED_GLUE.replace(from, to)),
+    )
+    .expect("manifest");
+}
+
+const DEV_LINK: (&str, &str) = (
+    r#""dependencies""#,
+    r#""devDependencies":{"lib":"workspace:*"},"dependencies""#,
+);
+
+/// A project with no version owns its files as a versioned, excluded one
+/// would: a change to them reaches the bin above.
+#[test]
+fn a_change_to_a_project_with_no_version_reaches_the_bin_above_it() {
+    let fresh = unversioned_glue;
+    let root = fresh("unversioned-own-files");
+    fs::write(root.join("packages/glue/index.js"), "x\n").expect("source");
+    commit(&root, "fix(glue): a change of its own");
+    let (code, stdout, stderr) = oakum_exit(&root, &["check", "--strict", "--from", "HEAD~1"]);
+    assert_eq!(code, Some(1), "{stdout}{stderr}");
+    assert!(
+        stderr.contains("cli (npm): changed (via glue) with no covering intent"),
+        "{stdout}{stderr}"
+    );
+    let (code, stdout, stderr) = oakum_exit(&root, &["generate", "--from", "HEAD~1", "--dry-run"]);
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    assert!(stdout.contains("cli: patch"), "{stdout}{stderr}");
+    assert!(!stderr.contains("names no workspace package"), "{stderr}");
+
+    let root = lock_past_unversioned(
+        "unversioned-beside-yaml",
+        ("package.yaml", "name: glue\nprivate: true"),
+    );
+    git(&root, &["reset", "--hard", "HEAD~1"]);
+    fs::write(root.join("packages/lib/index.js"), "x\n").expect("source");
+    commit(&root, "fix(lib): a change of its own");
+    let (code, stdout, stderr) = oakum_exit(&root, &["check", "--strict", "--from", "HEAD~1"]);
+    assert_eq!(code, Some(2), "{stdout}{stderr}");
+    assert!(
+        stderr.contains("oakum does not read `packages/glue/package.yaml`"),
+        "{stdout}{stderr}"
+    );
+
+    let root = fresh("unversioned-root-path");
+    fs::write(root.join("README.md"), "x\n").expect("readme");
+    commit(&root, "fix: a root file");
+    let (code, stdout, stderr) = oakum_exit(&root, &["check", "--strict", "--from", "HEAD~1"]);
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    assert!(
+        stdout.contains("coverage: no version-managed package changed"),
+        "{stdout}{stderr}"
+    );
+}
+
+/// Its manifest is read for what moved, as a package's is: a devDependency
+/// edit asks nothing, with or without its lock row, and an edit outside its
+/// dependencies asks for intent.
+#[test]
+fn an_edit_to_the_manifest_of_a_project_with_no_version_is_read_for_what_moved() {
+    let root = unversioned_glue("unversioned-dev-edit");
+    edit_glue(&root, DEV_LINK.0, DEV_LINK.1);
+    let lock = fs::read_to_string(root.join("pnpm-lock.yaml")).expect("lock");
+    fs::write(
+        root.join("pnpm-lock.yaml"),
+        lock.replace(
+            "  packages/glue:\n    dependencies:\n",
+            "  packages/glue:\n    devDependencies:\n      lib:\n        specifier: workspace:*\n        version: link:../lib\n    dependencies:\n",
+        ),
+    )
+    .expect("lock");
+    commit(&root, "chore(deps): a dev edit");
+    let (code, stdout, stderr) = oakum_exit(&root, &["check", "--strict", "--from", "HEAD~1"]);
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    assert!(
+        stdout.contains("coverage: no version-managed package changed"),
+        "{stdout}{stderr}"
+    );
+
+    // The manifest alone, its lock row left behind: the lockfiles look fails
+    // that, but coverage still reads the edit as development-only.
+    let root = unversioned_glue("unversioned-dev-edit-alone");
+    edit_glue(&root, DEV_LINK.0, DEV_LINK.1);
+    let (_, stdout, stderr) = oakum_exit(&root, &["check", "--strict", "--from", "HEAD"]);
+    assert!(
+        !stderr.contains("changed (via glue) outside"),
+        "uncommitted\n{stdout}{stderr}"
+    );
+    commit(&root, "fix(glue): a dev edit");
+    let (_, stdout, stderr) = oakum_exit(&root, &["check", "--strict", "--from", "HEAD~1"]);
+    assert!(
+        stdout.contains("coverage: no version-managed package changed"),
+        "{stdout}{stderr}"
+    );
+    let (_, stdout, stderr) = oakum_exit(&root, &["generate", "--from", "HEAD~1", "--dry-run"]);
+    assert!(
+        stdout.contains("no bump file written") || stderr.contains("no bump file written"),
+        "{stdout}{stderr}"
+    );
+    assert!(!stdout.contains("cli: patch"), "{stdout}{stderr}");
+
+    let root = unversioned_glue("unversioned-entry-point");
+    edit_glue(&root, r#""private""#, r#""main":"glue.js","private""#);
+    commit(&root, "chore(glue): a new entry point");
+    let (code, stdout, stderr) = oakum_exit(&root, &["check", "--strict", "--from", "HEAD~1"]);
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    assert!(
+        stdout.contains("covered by commits that release nothing (chore): cli (npm) (via glue)"),
         "{stdout}{stderr}"
     );
 }
