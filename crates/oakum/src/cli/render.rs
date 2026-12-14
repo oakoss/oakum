@@ -791,6 +791,7 @@ mod renders {
             .with_unresolved_scopes(vec![oakum::state::UnresolvedScope {
                 commit: String::from("0123456789abcdef"),
                 scope: String::from("gamma"),
+                cause: None,
             }]);
         let line = "- commit 0123456 asks for a release under scope `gamma`";
         let body = render_comment(&state).expect("a dropped release is worth saying");

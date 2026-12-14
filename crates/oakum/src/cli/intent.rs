@@ -5,7 +5,9 @@ use std::io;
 use std::path::Path;
 
 use clap::Args;
-use oakum::changeset::{is_bump_file_name, load_bump_files, MalformedBumpFile, UnknownReason};
+use oakum::changeset::{
+    is_bump_file_name, load_bump_files, LoadAbort, MalformedBumpFile, UnknownPackage, UnknownReason,
+};
 use oakum::config::DependencyUpdates;
 use oakum::plan::{BumpFile, BumpLevel, DependencyUpdate, Package, PackageId, Workspace};
 use oakum::state::{ReleaseState, ReleasingCommit, UnresolvedScope};
@@ -24,6 +26,7 @@ use super::fs::{dangling_link, repo_path_display, resolve_capability_path};
 use super::generate::{commit_intents, CommitIntents, CommitRanges, CommitTypes};
 use super::git::Git;
 use super::repository::{self, Repository};
+use super::retired::Absence;
 use super::tags::TagHistory;
 use super::update_release::dependency_update_releases;
 use super::workspace::discover_validated;
@@ -303,7 +306,7 @@ fn load_intent(
     match config.plan_intent_source()? {
         PlanIntentSource::ChangeFiles => Ok(PlanIntent {
             files: load_change_files(repo, workspace, |name| {
-                history.lost_manifest(git, workspace, name)
+                history.absence(git, workspace, name)
             })?,
             updates,
             commit_types: None,
@@ -483,12 +486,11 @@ fn ranges_since(
     Ok((CommitRanges::new(bases), awaiting_tag))
 }
 
-/// `lost` says why a package a bump file names, absent from the workspace,
-/// may only have lost its manifest.
+/// `absence` says why a package a bump file names is absent from the workspace.
 fn load_change_files(
     repo: &Repository,
     workspace: &Workspace,
-    lost: impl Fn(&str) -> Result<Option<String>, CliError>,
+    absence: impl Fn(&str) -> Result<Absence, CliError>,
 ) -> Result<Vec<BumpFile>, CliError> {
     let dir = repo.dir();
     match dir.symlink_metadata(".changeset") {
@@ -566,24 +568,47 @@ fn load_change_files(
             .map(|(name, body)| (name.as_str(), body.as_str())),
         workspace,
     )
-    .map_err(|err| {
-        if err.unknown.reason != UnknownReason::Missing {
-            return CliError::new(err.to_string());
-        }
-        // The refusal stands whatever the lookup finds; it only adds a cause.
-        match lost(&err.unknown.name) {
-            Ok(Some(lost)) => CliError::new(format!("{err}; also {lost}")),
-            Ok(None) => CliError::new(err.to_string()),
-            Err(unread) => CliError::new(format!(
-                "{err}; also could not read whether `{}` only lost its manifest: {}",
-                err.unknown.name,
-                unread.detail()
-            )),
-        }
-    })?;
+    .map_err(|err| unknown_package_refusal(&err, &absence))?;
 
     refuse_malformed(&loaded.malformed)?;
     Ok(loaded.files)
+}
+
+/// The refusal stands whatever the lookup finds; it only says why.
+fn unknown_package_refusal(
+    err: &LoadAbort,
+    absence: impl Fn(&str) -> Result<Absence, CliError>,
+) -> CliError {
+    if err.unknown.reason != UnknownReason::Missing {
+        return CliError::new(err.to_string());
+    }
+    let also =
+        |guess: Option<String>| guess.map_or_else(String::new, |guess| format!("; also {guess}"));
+    let fix = match absence(&err.unknown.name) {
+        Ok(Absence::Lost(lost)) => return CliError::new(format!("{err}; also {lost}")),
+        Ok(Absence::Removed(guess)) => return CliError::new(format!("{err}{}", also(guess))),
+        Ok(Absence::Unversioned(seen)) => seen,
+        Ok(Absence::Untagged(guess)) => format!(
+            "check the name, or, if it was removed, delete its line from the file, or the file when it names nothing else{}",
+            also(guess)
+        ),
+        Err(unread) => {
+            return CliError::new(format!(
+                "{err}; also could not read `{}`'s tags: {}",
+                err.unknown.name,
+                unread.detail()
+            ))
+        }
+    };
+    let UnknownPackage { file, name, .. } = &err.unknown;
+    let also: String = err
+        .malformed
+        .iter()
+        .flat_map(|malformed| ["; also ".to_owned(), malformed.to_string()])
+        .collect();
+    CliError::new(format!(
+        "bump file `{file}` names package `{name}`, which is not in the workspace; {fix}{also}"
+    ))
 }
 
 /// The library collects malformed bodies; every command refuses them. A

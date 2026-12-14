@@ -29,6 +29,11 @@ impl Workspace {
         self
     }
 
+    #[must_use]
+    pub fn unread_manifests(&self) -> &[String] {
+        &self.pnpm.unread
+    }
+
     /// # Errors
     ///
     /// A project that is not npm, whose id a package or another project has,

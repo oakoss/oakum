@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use oakum::plan::{Ecosystem, Package, PackageId, Workspace};
+use oakum::plan::{Ecosystem, Package, PackageId, PackageManager, Workspace};
 use oakum::state::RetiredPackage;
 use oakum::tags::{absent_package_tag, prefixed_package};
 use semver::Version;
@@ -198,24 +198,101 @@ fn renamed_to<'a>(
     Ok(None)
 }
 
-/// Why `name`, absent from the workspace, may not be gone: the manifest that
-/// last declared it is now a link to nowhere, which discovery skips.
+/// Why a name the workspace lacks is absent.
+pub(super) enum Absence {
+    /// Released, and the manifest that declared it is now a link to nowhere.
+    Lost(String),
+    /// A pnpm project of that name with no `version`, which replaces the
+    /// advice a removal or a typo would get.
+    Unversioned(String),
+    /// Released and gone: its tags are history. A guess rides the advice,
+    /// since it can be wrong.
+    Removed(Option<String>),
+    /// No reachable tag in a shape oakum parses records it, with a guess.
+    Untagged(Option<String>),
+}
+
+/// What is known of `name` outranks a guess: a pnpm project with no
+/// `version`, then a released manifest now a link to nowhere, then
+/// [`guessed_member`].
 ///
 /// # Errors
 ///
 /// A tag's commit or a manifest at it that cannot be read.
-pub(super) fn lost_manifest(
+pub(super) fn absence(
     git: &Git,
     workspace: &Workspace,
     groups: &[CommitTags],
     name: &str,
-) -> Result<Option<String>, CliError> {
+) -> Result<Absence, CliError> {
+    if let Some(seen) = unversioned(workspace, name) {
+        return Ok(Absence::Unversioned(seen));
+    }
+    let guess = || guessed_member(git, workspace, name);
     let Some(found) = absent_names(groups, workspace).remove(name) else {
-        return Ok(None);
+        return Ok(Absence::Untagged(guess()));
     };
     let commit = Commit::from_tag_listing(found.commit)?;
-    Ok(declared(git, name, &commit)?
-        .and_then(|declared| lost(git, name, &declared.manifests, found.tag)))
+    Ok(
+        match declared(git, name, &commit)?
+            .and_then(|declared| lost(git, name, &declared.manifests, found.tag))
+        {
+            Some(lost) => Absence::Lost(lost),
+            None => Absence::Removed(guess()),
+        },
+    )
+}
+
+/// What oakum can see of `name` that is not a package, as [`absence`] ranks
+/// it, for a commit scope that names it.
+pub(super) fn unlisted_member(git: &Git, workspace: &Workspace, name: &str) -> Option<String> {
+    unversioned(workspace, name).or_else(|| guessed_member(git, workspace, name))
+}
+
+fn unversioned(workspace: &Workspace, name: &str) -> Option<String> {
+    workspace
+        .is_pass_through(&PackageId::new(Ecosystem::Npm, name))
+        .then(|| {
+            format!(
+                "pnpm lists `{name}` with no `version`, so oakum does not version it; give its `package.json` a `version`"
+            )
+        })
+}
+
+/// In a directory named for `name` beside the other pnpm projects, a
+/// manifest that links to nothing or one oakum does not read. Only the
+/// directory's name ties it to `name`, so the hint reads as a guess.
+fn guessed_member(git: &Git, workspace: &Workspace, name: &str) -> Option<String> {
+    let root = workspace.lock(PackageManager::Pnpm)?.dir();
+    let dir = git.tree_dir()?;
+    let leaf = name.rsplit('/').next()?;
+    let parents: BTreeSet<&str> = workspace
+        .pnpm_projects()
+        .iter()
+        .filter(|project| project.as_str() != root)
+        .map(|project| project.rsplit_once('/').map_or("", |(parent, _)| parent))
+        .collect();
+    parents.into_iter().find_map(|parent| {
+        let member = if parent.is_empty() {
+            leaf.to_owned()
+        } else {
+            format!("{parent}/{leaf}")
+        };
+        let manifest = Path::new(&member).join(PackageManager::Pnpm.manifest_name());
+        if let Ok(Found::Dangling(target)) = read_regular(dir, &manifest) {
+            return Some(format!(
+                "{}; if `{name}` lives there, point the link at its manifest",
+                dangling_link(&manifest, target.as_deref())
+            ));
+        }
+        workspace
+            .unread_manifests()
+            .iter()
+            .find(|unread| unread.rsplit_once('/').map(|(at, _)| at) == Some(member.as_str()))
+            .map(|unread| {
+                format!("`{unread}` is a manifest oakum does not read; if it declares `{name}`, a `package.json` in its place lets oakum see it")
+            })
+    })
 }
 
 /// The first of `manifests` the working tree has as a link to nowhere.

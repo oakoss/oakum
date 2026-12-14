@@ -722,6 +722,9 @@ pub enum RenderTarget {
 pub struct UnresolvedScope {
     pub commit: String,
     pub scope: String,
+    /// What keeps a package the scope names out of the workspace, when found.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cause: Option<String>,
 }
 
 /// A changed, version-managed package and what covers it, as the coverage

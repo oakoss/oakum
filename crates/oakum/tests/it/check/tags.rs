@@ -1020,6 +1020,257 @@ fn a_lost_manifest_is_found_past_an_example_declaring_the_name() {
     );
 }
 
+/// `packages/a` tagged in a pnpm workspace under `config`, then a commit
+/// `message` adding `file` after `setup` has shaped the repository root.
+#[cfg(unix)]
+fn member_beside(
+    label: &str,
+    config: &str,
+    setup: impl Fn(&Path),
+    message: &str,
+    file: (&str, &str),
+) -> Fixture {
+    let root = temp_git_repo(label);
+    write_pinned_config(&root, BINARY_VERSION, config);
+    fs::write(
+        root.join("package.json"),
+        "{\"name\":\"root\",\"private\":true}\n",
+    )
+    .expect("root");
+    fs::write(
+        root.join("pnpm-workspace.yaml"),
+        "packages:\n  - 'packages/*'\n",
+    )
+    .expect("workspace");
+    fs::create_dir_all(root.join("packages/a")).expect("a");
+    fs::write(
+        root.join("packages/a/package.json"),
+        "{\"name\":\"a\",\"version\":\"1.0.0\"}\n",
+    )
+    .expect("manifest");
+    commit(&root, "init");
+    git(&root, &["tag", "-a", "a@1.0.0", "-m", "a@1.0.0"]);
+    setup(&root);
+    fs::write(root.join(file.0), file.1).expect("file");
+    commit(&root, message);
+    root
+}
+
+#[cfg(unix)]
+fn dangling_at(dir: &str) -> impl Fn(&Path) + '_ {
+    move |root: &Path| {
+        fs::create_dir_all(root.join(dir)).expect("dir");
+        std::os::unix::fs::symlink("nowhere.json", root.join(dir).join("package.json"))
+            .expect("link");
+    }
+}
+
+#[cfg(unix)]
+fn written<'a>(path: &'a str, text: &'a str) -> impl Fn(&Path) + 'a {
+    move |root: &Path| {
+        let path = root.join(path);
+        fs::create_dir_all(path.parent().expect("parent")).expect("dir");
+        fs::write(path, text).expect("write");
+    }
+}
+
+#[cfg(unix)]
+fn bump(name: &str) -> String {
+    let key = if name.starts_with('@') {
+        format!("\"{name}\"")
+    } else {
+        name.to_owned()
+    };
+    format!("---\n{key}: patch\n---\n\nfix\n")
+}
+
+/// A name the workspace lacks is named with what oakum can see of it: a
+/// project with no `version`, or a guess by directory name beside the other
+/// members; otherwise a typo or a removed package, either possible.
+#[cfg(unix)]
+#[test]
+fn a_bump_file_naming_a_package_the_workspace_lacks_says_why() {
+    let check_the_name = "which is not in the workspace; check the name, or, if it was removed";
+    for (label, name, setup, why, not) in [
+        (
+            "bump-dangling",
+            "b",
+            &dangling_at("packages/b") as &dyn Fn(&Path),
+            "or the file when it names nothing else; also `packages/b/package.json` is a symlink to `nowhere.json`, which does not exist; if `b` lives there, point the link at its manifest",
+            "its tags stay",
+        ),
+        (
+            "bump-scoped",
+            "@s/b",
+            &dangling_at("packages/b"),
+            "; also `packages/b/package.json` is a symlink to `nowhere.json`, which does not exist; if `@s/b` lives there",
+            "its tags stay",
+        ),
+        (
+            "bump-yaml",
+            "b",
+            &written("packages/b/package.yaml", "name: b\n"),
+            "or the file when it names nothing else; also `packages/b/package.yaml` is a manifest oakum does not read; if it declares `b`",
+            "its tags stay",
+        ),
+        (
+            "bump-unversioned",
+            "b",
+            &written("packages/b/package.json", "{\"name\":\"b\"}\n"),
+            "pnpm lists `b` with no `version`, so oakum does not version it",
+            "check the name",
+        ),
+        (
+            "bump-not-the-dir",
+            "b",
+            &written("packages/bc/package.yaml", "name: bc\n"),
+            check_the_name,
+            "packages/bc",
+        ),
+        (
+            "bump-not-a-member-dir",
+            "b",
+            &dangling_at("b"),
+            check_the_name,
+            "nowhere.json",
+        ),
+        ("bump-typo", "b", &|_: &Path| {}, check_the_name, "lives there"),
+    ] {
+        let file = bump(name);
+        let root = member_beside(label, "", setup, "fix: x", (".changeset/b.md", &file));
+        for command in ["status", "version", "check"] {
+            let (code, _, stderr) = oakum_exit(&root, &[command]);
+            assert_eq!(code, Some(1), "{label} {command}: {stderr}");
+            assert!(stderr.contains(why), "{label} {command}: {stderr}");
+            assert!(!stderr.contains(not), "{label} {command}: {stderr}");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_released_package_the_workspace_lacks_says_what_is_left_of_it() {
+    // A guess rides the removal advice, as it can be wrong; a project with no
+    // `version` is known, so it replaces the advice and outranks a link.
+    let with_b = |label: &str, left: &dyn Fn(&Path)| {
+        let root = member_beside(
+            label,
+            "",
+            written(
+                "packages/b/package.json",
+                "{\"name\":\"b\",\"version\":\"1.0.0\"}\n",
+            ),
+            "feat: b",
+            ("notes.txt", "x\n"),
+        );
+        git(&root, &["tag", "-a", "b@1.0.0", "-m", "b@1.0.0"]);
+        fs::remove_dir_all(root.join("packages/b")).expect("remove b");
+        left(&root);
+        fs::write(root.join(".changeset/b.md"), bump("b")).expect("bump");
+        commit(&root, "lose b");
+        root
+    };
+    for (label, left, said, unsaid) in [
+        (
+            "removed",
+            &(|_: &Path| {}) as &dyn Fn(&Path),
+            "if it was removed, its tags stay as history",
+            "check the name",
+        ),
+        (
+            "removed-left-yaml",
+            &written("packages/b/package.yaml", "name: b\n"),
+            "its tags stay as history: delete its line from the file, or the file when it names nothing else; also `packages/b/package.yaml` is a manifest oakum does not read",
+            "check the name",
+        ),
+        (
+            "moved-unversioned",
+            &|root: &Path| {
+                dangling_at("packages/b")(root);
+                written("packages/c/package.json", "{\"name\":\"b\"}\n")(root);
+            },
+            "which is not in the workspace; pnpm lists `b` with no `version`",
+            "nowhere.json",
+        ),
+    ] {
+        let root = with_b(label, left);
+        let (code, _, stderr) = oakum_exit(&root, &["status"]);
+        assert_eq!(code, Some(1), "{label}: {stderr}");
+        assert!(stderr.contains(said), "{label}: {stderr}");
+        assert!(!stderr.contains(unsaid), "{label}: {stderr}");
+    }
+}
+
+/// The pnpm workspace's own project is no member, wherever it sits: a
+/// directory beside it is not one pnpm would list.
+#[cfg(unix)]
+#[test]
+fn a_guess_looks_beside_members_of_a_workspace_in_a_subdirectory() {
+    let root = temp_git_repo("hint-subdirectory");
+    write_pinned_config(&root, BINARY_VERSION, "");
+    fs::write(
+        root.join("package.json"),
+        "{\"name\":\"top\",\"private\":true}\n",
+    )
+    .expect("top");
+    written("web/package.json", "{\"name\":\"root\",\"private\":true}\n")(&root);
+    written("web/pnpm-workspace.yaml", "packages:\n  - 'packages/*'\n")(&root);
+    written(
+        "web/packages/a/package.json",
+        "{\"name\":\"a\",\"version\":\"1.0.0\"}\n",
+    )(&root);
+    commit(&root, "init");
+    git(&root, &["tag", "-a", "a@1.0.0", "-m", "a@1.0.0"]);
+    dangling_at("b")(&root);
+    fs::write(root.join(".changeset/b.md"), bump("b")).expect("bump");
+    commit(&root, "add b");
+    let (code, _, stderr) = oakum_exit(&root.join("web"), &["status"]);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(stderr.contains("check the name"), "{stderr}");
+    assert!(!stderr.contains("nowhere.json"), "{stderr}");
+
+    dangling_at("web/packages/b")(&root);
+    let (_, _, stderr) = oakum_exit(&root.join("web"), &["status"]);
+    assert!(
+        stderr.contains("`web/packages/b/package.json` is a symlink to `nowhere.json`"),
+        "{stderr}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_commit_scope_naming_nothing_says_why() {
+    let commits = "change-files = false\nconventional-commits = true\n";
+    for (label, setup, why) in [
+        (
+            "scope-dangling",
+            &dangling_at("packages/b") as &dyn Fn(&Path),
+            Some("`packages/b/package.json` is a symlink to `nowhere.json`, which does not exist; if `b` lives there"),
+        ),
+        (
+            "scope-yaml",
+            &written("packages/b/package.yaml", "name: b\n"),
+            Some("`packages/b/package.yaml` is a manifest oakum does not read; if it declares `b`"),
+        ),
+        ("scope-nothing", &|_: &Path| {}, None),
+    ] {
+        let root = member_beside(label, commits, setup, "fix(b): x", ("notes.txt", "x\n"));
+        let (code, stdout, stderr) = oakum_exit(&root, &["status"]);
+        assert_eq!(code, Some(0), "{label}: {stdout}{stderr}");
+        let line = "which names no workspace package, so nothing releases from it; ";
+        let tail = why.unwrap_or("a scope names one package");
+        assert!(stdout.contains(&format!("{line}{tail}")), "{label}: {stdout}");
+        let (_, json, _) = oakum_exit(&root, &["status", "--json"]);
+        let state: serde_json::Value = serde_json::from_str(&json).expect("json");
+        let cause = state["unresolved_scopes"][0].get("cause");
+        assert_eq!(
+            cause.and_then(serde_json::Value::as_str).map(|cause| cause.starts_with(tail)),
+            why.map(|_| true),
+            "{label}: {json}"
+        );
+    }
+}
+
 /// A lost manifest is one finding among the tags look's, not one that hides
 /// the rest: `b` moved and renamed `c` still owes its first tag.
 #[cfg(unix)]

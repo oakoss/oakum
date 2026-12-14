@@ -484,6 +484,9 @@
     },
     "UnresolvedScope": {
       "properties": {
+        "cause": {
+          "type": "string"
+        },
         "commit": {
           "type": "string"
         },

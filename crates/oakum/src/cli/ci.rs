@@ -1621,6 +1621,7 @@ mod tests {
                 unresolved: vec![UnresolvedScope {
                     commit: String::from("0123456789abcdef"),
                     scope: String::from("gamma"),
+                    cause: None,
                 }],
                 awaiting_tag: Vec::new(),
                 updates_unread: Vec::new(),

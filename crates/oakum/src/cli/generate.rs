@@ -308,6 +308,7 @@ pub(super) fn commit_intents(
                 Some(scope) if names_nothing && reading.in_every_range => {
                     unresolved.push(UnresolvedScope {
                         commit: commit.hash.clone(),
+                        cause: super::retired::unlisted_member(git, workspace, &scope),
                         scope,
                     });
                 }
