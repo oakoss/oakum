@@ -20,8 +20,8 @@ Always-loaded copy of [docs/contributing/invariants.md](docs/contributing/invari
 
 ## Project defaults
 
-- Prefer `bd bootstrap` to `bd init`. Do not run `bd setup codex`. Details: [docs/contributing/task-tracking.md](docs/contributing/task-tracking.md).
-- A bead carries a version label for what it does to a user (`version:patch`, `version:` and the next minor, `version:none`; `kind:regression` beside it when the last tag worked). A branch is named `<type>/okm-<id>-<theme>` after the bead it carries, or after a parent bead when it carries several, and is `<type>/<theme>` when it carries none; order is a dependency, urgency is priority. Details: [docs/contributing/task-tracking.md](docs/contributing/task-tracking.md).
+- Work is tracked in tm; `okm-xxxx` ids in history are beads ids, which `tm list okm-xxxx --all` finds. Details: [docs/contributing/task-tracking.md](docs/contributing/task-tracking.md).
+- An Issue carries a version label for what it does to a user (`version:patch`, `version:` and the next minor, `version:none`; `kind:regression` beside it when the last tag worked). A branch is named `<type>/okm-<n>-<theme>` after the Issue it carries, or after a parent Issue when it carries several, and is `<type>/<theme>` when it carries none; order is a `blocks` link, urgency is priority. Details: [docs/contributing/task-tracking.md](docs/contributing/task-tracking.md).
 - The agent skill, [`crates/oakum/skills/oakum/SKILL.md`](crates/oakum/skills/oakum/SKILL.md), describes commands, flags, exit codes and `--json` fields; a branch that changes one it describes updates the skill too. Tests catch a name that no longer exists, not a behavior that changed.
 - Commit messages: `type(scope): summary`. Details: [docs/contributing/conventions.md](docs/contributing/conventions.md).
 - This repo dogfoods oakum with change files and conventional commits both on. A PR that changes published `oakum` behavior needs a bump file (`mise run oakum -- add …`); the plan reads only bump files, and a branch whose commits under `crates/oakum` all release nothing (`test:`, `refactor:`, `chore:`, …) needs none. Any other branch touching `crates/oakum` needs one, `oakum: none` when nothing user-visible changed; take the level from the version-label table, not from the level `check` suggests or `oakum generate` writes. Details: [docs/guide/coverage.md](docs/guide/coverage.md).
@@ -35,3 +35,7 @@ Always-loaded copy of [docs/contributing/invariants.md](docs/contributing/invari
 - Decision records (check before proposing something already decided against): [docs/decisions/](docs/decisions/)
 - Pull requests: [docs/contributing/pull-requests.md](docs/contributing/pull-requests.md)
 - Commits and branches: [docs/contributing/conventions.md](docs/contributing/conventions.md)
+
+<!-- tm:start -->
+This repo tracks its work in tm. Run `tm guide` for how to work with it.
+<!-- tm:end -->

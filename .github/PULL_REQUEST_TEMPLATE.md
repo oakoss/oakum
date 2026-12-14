@@ -16,11 +16,11 @@
 ## Summary
 
 <!-- The problem first, as an observable symptom — then the change and
-     why this approach. Reference beads: "Closes okm-xxx." -->
+     why this approach. Reference tm Issues: "Closes OKM-123." -->
 
 ## Notes
 
 <!-- Only what earned its place: why not the obvious alternative,
      accepted limitations, review findings dismissed with the evidence,
-     follow-up beads filed. Delete this section if there's nothing
+     follow-up Issues filed. Delete this section if there's nothing
      non-obvious. -->
