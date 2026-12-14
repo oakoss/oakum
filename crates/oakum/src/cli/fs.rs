@@ -601,6 +601,21 @@ pub(super) fn dangling_at(dir: &Dir, path: &Path) -> Option<String> {
     (is_link && missing).then(|| dangling_link(path, &link_chain(dir, path)))
 }
 
+/// Refuses a link to nothing at `path` or a directory above it, naming the
+/// link and each hop; `place` says what oakum was looking for there.
+pub(super) fn refuse_dangling(dir: &Dir, path: &Path, place: &str) -> Result<(), CliError> {
+    let dangling = path
+        .ancestors()
+        .filter(|prefix| !prefix.as_os_str().is_empty())
+        .find_map(|prefix| dangling_at(dir, prefix));
+    match dangling {
+        Some(dangling) => Err(CliError::new(format!(
+            "{dangling}, where oakum {place}: point the link at what it should name, or remove it"
+        ))),
+        None => Ok(()),
+    }
+}
+
 /// The text at `path`, or what stands there instead. The open is
 /// non-blocking and the file type is checked after it, so a FIFO swapped in
 /// mid-look cannot stall the read.

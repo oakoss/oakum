@@ -14,7 +14,7 @@ use cap_std::fs::Dir;
 use oakum::discover::cargo_members;
 use semver::Version;
 
-use super::fs::{dangling_at, read_resolved_text, repo_path_display};
+use super::fs::{read_resolved_text, repo_path_display};
 use super::repository::Repository;
 use super::workflow::npm_workspace;
 use super::CliError;
@@ -820,17 +820,7 @@ fn push_yaml_pins(path: &Path, text: &str, pins: &mut Vec<FoundPin>) -> Result<(
 /// `path` or any parent could hide a pin that disagrees with the others, so it
 /// is refused rather than read as absent (ADR-0038, as amended).
 fn refuse_dangling(dir: &Dir, path: &Path) -> Result<(), CliError> {
-    for prefix in path
-        .ancestors()
-        .filter(|prefix| !prefix.as_os_str().is_empty())
-    {
-        if let Some(dangling) = dangling_at(dir, prefix) {
-            return Err(CliError::new(format!(
-                "{dangling}, where oakum looks for its install pin: point the link at what it should name, or remove it"
-            )));
-        }
-    }
-    Ok(())
+    super::fs::refuse_dangling(dir, path, "looks for its install pin")
 }
 
 /// [`read_resolved_text`] for a pin source, where a dangling symlink is not absence.

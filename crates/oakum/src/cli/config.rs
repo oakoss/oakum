@@ -10,7 +10,7 @@ use oakum::plan::{BumpLevel, PackageId};
 use oakum::state::UnresolvedScope;
 
 use super::coverage::Standing;
-use super::fs::{dangling_at, open_read_only, resolve_capability_path};
+use super::fs::{open_read_only, refuse_dangling, resolve_capability_path};
 use super::repository::Repository;
 use super::CliError;
 
@@ -437,12 +437,7 @@ fn open_config_before_open(
 }
 
 fn refuse_dangling_config(dir: &Dir, path: &Path) -> Result<(), CliError> {
-    match dangling_at(dir, path) {
-        Some(dangling) => Err(config_error(format!(
-            "{dangling}, where oakum reads its config: point the link at what it should name, or remove it"
-        ))),
-        None => Ok(()),
-    }
+    refuse_dangling(dir, path, "reads its config")
 }
 
 /// A relative link to nothing is refused before this; anything else that
