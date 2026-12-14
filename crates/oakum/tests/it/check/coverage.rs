@@ -2918,9 +2918,9 @@ fn is_odd_moves(lock: &str) -> Sides {
 }
 
 /// A range a project with no version moves is covered as an update, and the
-/// note names what the lock resolved, as for a lock row alone.
+/// note names the range, as for a project `exclude` leaves out.
 #[test]
-fn a_range_moved_under_a_project_with_no_version_is_named_from_the_lock() {
+fn a_range_moved_under_a_project_with_no_version_is_named_as_declared() {
     let moves = |lock: &str| -> Sides {
         [
             (lock.to_owned(), LIB_DEPENDENCIES.to_owned()),
@@ -2967,8 +2967,43 @@ fn a_range_moved_under_a_project_with_no_version_is_named_from_the_lock() {
     let (code, stdout, stderr) = oakum_exit(&root, &["version"]);
     assert_eq!(code, Some(0), "{stdout}{stderr}");
     let changelog = fs::read_to_string(root.join("packages/cli/CHANGELOG.md")).expect("changelog");
-    assert!(changelog.contains("- is-odd 3.0.1 → 3.0.2"), "{changelog}");
-    assert!(!changelog.contains("^3.0.0 →"), "{changelog}");
+    assert!(
+        changelog.contains("- is-odd ^3.0.0 → ^3.0.2"),
+        "{changelog}"
+    );
+    assert!(!changelog.contains("3.0.1 →"), "{changelog}");
+
+    // Taken by an alias, the lock row and the declaration are still one note.
+    let aliased = unversioned_locked_workspace("unversioned-alias", "dependencies", &[], moves);
+    git(&aliased, &["reset", "--hard", "HEAD~1"]);
+    let alias = |text: String| {
+        text.replace(r#""lib":"workspace:*""#, r#""l":"workspace:lib@*""#)
+            .replace(
+                "      lib:\n        specifier: workspace:*",
+                "      l:\n        specifier: workspace:lib@*",
+            )
+    };
+    for file in ["packages/cli/package.json", "pnpm-lock.yaml"] {
+        let text = fs::read_to_string(aliased.join(file)).expect("read");
+        fs::write(aliased.join(file), alias(text)).expect("write");
+    }
+    commit(&aliased, "chore: take lib by an alias");
+    git(&aliased, &["tag", "-f", "cli/v1.0.0"]);
+    let lock = fs::read_to_string(aliased.join("pnpm-lock.yaml")).expect("lock");
+    let [_, (head_lock, head_dependencies)] = moves(&lock);
+    fs::write(aliased.join("pnpm-lock.yaml"), head_lock).expect("lock");
+    fs::write(
+        aliased.join("packages/lib/package.json"),
+        format!("{{\"name\":\"lib\",\"private\":true,\"dependencies\":{{{head_dependencies}}}}}\n"),
+    )
+    .expect("lib manifest");
+    commit(&aliased, "fix(deps): refresh the lock");
+    let (code, stdout, stderr) = oakum_exit(&aliased, &["version"]);
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    let changelog =
+        fs::read_to_string(aliased.join("packages/cli/CHANGELOG.md")).expect("changelog");
+    let notes: Vec<&str> = changelog.lines().filter(|l| l.starts_with("- ")).collect();
+    assert_eq!(notes, ["- is-odd ^3.0.0 → ^3.0.2"], "{changelog}");
 }
 
 #[test]
@@ -3261,6 +3296,83 @@ fn an_edit_to_the_manifest_of_a_project_with_no_version_is_read_for_what_moved()
         stdout.contains("covered by commits that release nothing (chore): cli (npm) (via glue)"),
         "{stdout}{stderr}"
     );
+}
+
+/// A catalog entry a project with no version takes reaches the bin above as a
+/// package's does, with or without a lockfile, and `version` names the range
+/// once.
+#[test]
+fn a_catalog_entry_a_project_with_no_version_takes_reaches_the_bin_above() {
+    for locked in [false, true] {
+        let root = lock_past_unversioned(
+            &format!("unversioned-catalog-{locked}"),
+            (
+                "package.json",
+                r#"{"name":"glue","private":true,"dependencies":{"mid":"workspace:*","is-even":"catalog:"}}"#,
+            ),
+        );
+        git(&root, &["reset", "--hard", "HEAD~1"]);
+        let original = fs::read_to_string(root.join("pnpm-lock.yaml")).expect("lock");
+        let catalog = |range: &str| {
+            fs::write(
+                root.join("pnpm-workspace.yaml"),
+                format!("packages:\n  - 'packages/*'\ncatalog:\n  is-even: ^{range}\n"),
+            )
+            .expect("workspace");
+            if locked {
+                fs::write(root.join("pnpm-lock.yaml"), even_locked(&original, range))
+                    .expect("lock");
+            } else {
+                let _ = fs::remove_file(root.join("pnpm-lock.yaml"));
+            }
+        };
+        catalog("1.0.0");
+        commit(&root, "chore: take is-even from the catalog");
+        git(&root, &["tag", "-f", "cli/v1.0.0"]);
+        git(&root, &["tag", "-f", "mid/v1.0.0"]);
+        catalog("1.0.1");
+        commit(&root, "fix(deps): bump is-even");
+        let (code, stdout, stderr) = oakum_exit(&root, &["check", "--strict", "--from", "HEAD~1"]);
+        assert_eq!(code, Some(0), "{locked}: {stdout}{stderr}");
+        assert!(
+            stdout.contains("covered by a dependency update: cli (npm) (via ")
+                && stdout.contains("pnpm-workspace.yaml: is-even)"),
+            "{locked}: {stdout}{stderr}"
+        );
+        let (code, stdout, stderr) = oakum_exit(&root, &["version"]);
+        assert_eq!(code, Some(0), "{locked}: {stdout}{stderr}");
+        let changelog =
+            fs::read_to_string(root.join("packages/cli/CHANGELOG.md")).expect("changelog");
+        let notes: Vec<&str> = changelog.lines().filter(|l| l.starts_with("- ")).collect();
+        assert_eq!(
+            notes,
+            ["- is-even ^1.0.0 → ^1.0.1"],
+            "{locked}: {changelog}"
+        );
+    }
+}
+
+/// [`lock_past_unversioned`]'s lockfile with `glue` taking `is-even` at
+/// `version` from the default catalog.
+fn even_locked(lock: &str, version: &str) -> String {
+    let lock = lock
+        .replace(
+            "importers:\n",
+            &format!(
+                "catalogs:\n  default:\n    is-even:\n      specifier: ^{version}\n      version: {version}\n\nimporters:\n"
+            ),
+        )
+        .replace(
+            "  packages/glue:\n    dependencies:\n",
+            &format!(
+                "  packages/glue:\n    dependencies:\n      is-even:\n        specifier: 'catalog:'\n        version: {version}\n"
+            ),
+        )
+        .replace(
+            "\nsnapshots:\n",
+            &format!("  is-even@{version}:\n    resolution: {{integrity: sha512-even}}\n\nsnapshots:\n"),
+        );
+    lock + &format!("\n  is-even@{version}: {{}}\n")
 }
 
 /// A manifest the lockfiles look cannot compare is said by `status` as it is

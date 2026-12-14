@@ -344,7 +344,7 @@ fn owners(workspace: &Workspace, paths: &[String]) -> BTreeMap<PackageId, bool> 
 }
 
 /// A package's manifest, or a project with no version's `package.json`.
-fn manifest_path(workspace: &Workspace, id: &PackageId) -> Option<String> {
+pub(super) fn manifest_path(workspace: &Workspace, id: &PackageId) -> Option<String> {
     workspace.get(id).map(Package::manifest_path).or_else(|| {
         workspace
             .pass_through_dir(id)
@@ -447,11 +447,8 @@ pub(super) fn verdicts_for(
         .into_iter()
         .filter_map(|(id, only)| match scope {
             Scope::Coverage => only.then_some(id),
-            // A project with no version's moves reach `version` through its
-            // lock rows (`update_release`), which name what was resolved.
-            Scope::Release => workspace
-                .get(&id)
-                .is_some_and(|package| paths.contains(&package.manifest_path()))
+            Scope::Release => manifest_path(workspace, &id)
+                .is_some_and(|own| paths.contains(&own))
                 .then_some(id),
         })
         .collect();
