@@ -21,11 +21,11 @@ use semver::Version;
 use serde::Serialize;
 
 use super::config::LoadedConfig;
-use super::fs::{read_regular, read_resolved, repo_path_display, Found, LinkFault};
+use super::fs::{read_resolved, repo_path_display, Found, LinkFault};
 use super::git::Git;
 use super::markdown::{as_commonmark_reads_it, indent_columns, Hidden};
 use super::refusals::{Refusals, Stop};
-use super::write_set::{read_planned, read_text, PlannedWrite};
+use super::write_set::{read_found, read_planned, PlannedWrite};
 use super::CliError;
 
 const CHANGELOG_NAME: &str = "CHANGELOG.md";
@@ -1173,20 +1173,17 @@ pub(super) fn foreign_changelogs(
 ) -> ForeignChangelogs {
     let mut found = ForeignChangelogs::default();
     for path in changelog_paths(workspace, managed) {
-        // A broken link is refused by the write `version` plans, and only for
-        // a package it releases; absent is one it will create.
-        if matches!(read_regular(dir, &path), Ok(Found::Broken(_))) {
-            continue;
-        }
-        match read_text(dir, &path) {
-            Ok(Some(text)) => {
+        match read_found(dir, &path) {
+            Ok(Found::Text(text)) => {
                 if let Some(refusal) = splice_refusal(&text) {
                     found
                         .refused
                         .push(format!("{}; {}", refusal.reason(&path), refusal.fix()));
                 }
             }
-            Ok(None) => {}
+            // A broken link is refused by the write `version` plans, and only
+            // for a package it releases; absent is one it will create.
+            Ok(Found::Absent | Found::Broken(_)) => {}
             Err(err) => found.unread.push(err),
         }
     }

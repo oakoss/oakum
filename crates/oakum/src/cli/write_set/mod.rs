@@ -159,7 +159,7 @@ pub(super) fn read_text(
     }
 }
 
-fn read_found(dir: &Dir, path: &Path) -> Result<Found, Box<dyn std::error::Error>> {
+pub(super) fn read_found(dir: &Dir, path: &Path) -> Result<Found, Box<dyn std::error::Error>> {
     let shown = repo_path_display(path);
     let found = read_regular(dir, path).map_err(|failure| -> Box<dyn std::error::Error> {
         let err = match failure {
