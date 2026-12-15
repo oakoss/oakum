@@ -15,10 +15,11 @@ field() {
   sed -n "s/^$1 = \"\(.*\)\"$/\1/p" "$2" | head -1
 }
 desc=$(field description "$manifest")
-homepage=$(field homepage "$root_manifest")
+# The formula's homepage is the repository: cargo warns that a `homepage`
+# equal to `repository` is redundant, so the manifests carry only the latter.
 repository=$(field repository "$root_manifest")
 license=$(field license "$root_manifest")
-for value in desc homepage repository license; do
+for value in desc repository license; do
   [ -n "${!value}" ] || { echo "homebrew-formula: no $value in the manifests" >&2; exit 1; }
 done
 
@@ -42,7 +43,7 @@ linux_intel=$(archive x86_64-unknown-linux-gnu)
 cat <<EOF
 class Oakum < Formula
   desc "$desc"
-  homepage "$homepage"
+  homepage "$repository"
   version "$version"
   if OS.mac?
     if Hardware::CPU.arm?
