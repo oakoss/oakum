@@ -40,6 +40,59 @@ fn remote_ok_when_advertised_tags_match_local() {
     assert!(stderr.is_empty(), "{stderr}");
 }
 
+/// Git accepts a remote name that starts or ends in a no-break space; read as
+/// written, it is the remote whose URL and tags `check` asks for.
+#[test]
+fn a_remote_name_with_whitespace_git_accepts_is_read_as_written() {
+    for (label, name) in [("trailing", "up\u{a0}"), ("leading", "\u{a0}up")] {
+        let origin = tagged_cargo(&format!("remote-nbsp-{label}-origin"), &["0.1.0"]);
+        let dest = clone_of(&origin, &format!("remote-nbsp-{label}-dest"));
+        git(&dest, &["remote", "rename", "origin", name]);
+        let (ok, stdout, stderr) = checked(&dest, &["check", "--remote"]);
+        assert!(ok, "{label}: {stdout}{stderr}");
+        assert!(stderr.is_empty(), "{label}: {stderr}");
+    }
+}
+
+/// The push and fetch `check --remote` suggests for such a remote, pasted into
+/// a POSIX shell, name that remote: the terminal escapes the no-break space,
+/// so the command spells it in a form that survives.
+#[cfg(unix)]
+#[test]
+fn the_suggested_commands_name_a_remote_the_terminal_escapes() {
+    for (label, name) in [("nbsp", "\u{a0}up"), ("hyphen", "-\u{a0}up")] {
+        for (hint, gone) in [("push", "origin"), ("fetch", "dest")] {
+            let origin = tagged_cargo(&format!("remote-{label}-{hint}-origin"), &["0.1.0"]);
+            let dest = clone_of(&origin, &format!("remote-{label}-{hint}-dest"));
+            git(&dest, &["remote", "rename", "--", "origin", name]);
+            if gone == "origin" {
+                git(&origin, &["tag", "-d", "v0.1.0"]);
+            } else {
+                git(&dest, &["tag", "-d", "v0.1.0"]);
+            }
+            let (ok, _, stderr) = checked(&dest, &["check", "--remote"]);
+            assert!(!ok, "{label} {hint}: {stderr}");
+            let Some((argument, _)) = stderr
+                .split_once(&format!("`git {hint} --tags -- "))
+                .and_then(|(_, rest)| rest.split_once('`'))
+            else {
+                panic!("{label}: no {hint} hint: {stderr}");
+            };
+            let resolved = std::process::Command::new("sh")
+                .arg("-c")
+                .arg(format!("git remote get-url -- {argument}"))
+                .current_dir(&dest)
+                .output()
+                .expect("sh");
+            assert!(
+                resolved.status.success(),
+                "{label} {hint} {argument}: {}",
+                String::from_utf8_lossy(&resolved.stderr)
+            );
+        }
+    }
+}
+
 #[test]
 fn remote_fails_closed_without_a_remote() {
     let root = tagged_cargo("remote-none", &["0.1.0"]);

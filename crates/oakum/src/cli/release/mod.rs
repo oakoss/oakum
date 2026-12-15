@@ -797,7 +797,8 @@ fn refuse_unread_for_package(
         return Err(CliError::unverified(format!(
             "unverified: tag `{rendered}` for {package_name} {version} exists on \
              remote {remote:?} but not locally, so the release scan never read it; \
-             run `git fetch {remote} tag {rendered}` and rerun"
+             run `{}` and rerun",
+            fetch_tag(remote, &rendered)
         )));
     }
     if let Some(err) = scan_resolved_tags(
@@ -810,21 +811,33 @@ fn refuse_unread_for_package(
                 "unverified: remote {remote:?} has tag `{name}`, which names \
                  {package_name} {version}, but the tag-format renders \
                  `{rendered}`; the release scan never read it — fetch it \
-                 (`git fetch {remote} tag {name}`) or reconcile the tag-format"
+                 (`{}`) or reconcile the tag-format",
+                fetch_tag(remote, name)
             ))
         },
         |name| {
             CliError::unverified(format!(
                 "unverified: remote {remote:?} has tag `{name}`, which looks \
                  like a version but could not be attributed to a package; the \
-                 release scan never read it — fetch it (`git fetch {remote} \
-                 tag {name}`) or reconcile the tag names"
+                 release scan never read it — fetch it (`{}`) or reconcile \
+                 the tag names",
+                fetch_tag(remote, name)
             ))
         },
     ) {
         return Err(err);
     }
     Ok(())
+}
+
+/// The fetch of one tag that a refusal names; `--` keeps a remote that starts
+/// with `-` from reading as an option.
+fn fetch_tag(remote: &str, tag: &str) -> String {
+    format!(
+        "git fetch -- {} tag {}",
+        tags::shell_quote(remote),
+        tags::shell_quote(tag)
+    )
 }
 
 type ResolvedTags = Vec<(

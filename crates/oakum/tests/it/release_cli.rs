@@ -4381,7 +4381,10 @@ fn a_remote_only_tag_is_unverified_not_nothing() {
     assert!(!stdout.contains("nothing to release"), "{stdout}");
     assert!(stderr.contains("unverified"), "{stderr}");
     assert!(stderr.contains("exists on remote"), "{stderr}");
-    assert!(stderr.contains("git fetch"), "{stderr}");
+    assert!(
+        stderr.contains("`git fetch -- origin tag v0.1.0`"),
+        "{stderr}"
+    );
 }
 
 #[test]

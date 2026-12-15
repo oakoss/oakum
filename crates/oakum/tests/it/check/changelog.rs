@@ -1228,7 +1228,7 @@ fn a_clone_filtered_past_file_contents_is_refused_until_refetched() {
         assert!(
             stderr.contains(&format!(
                 "unverified: this clone fetches `origin` with `--filter={filter}`"
-            )) && stderr.contains("git fetch --refetch --filter=blob:none origin")
+            )) && stderr.contains("git fetch --refetch --filter=blob:none -- origin")
                 && stderr.contains("git config remote.origin.partialclonefilter blob:none")
                 && stderr.contains("; in CI, check out with no filter"),
             "{stderr}"
