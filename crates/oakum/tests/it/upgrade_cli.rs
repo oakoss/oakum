@@ -389,6 +389,39 @@ fn an_unreadable_readme_is_unverified() {
     }
 }
 
+/// A schema `upgrade` may not read is not stale: it is refused, unverified,
+/// and neither it nor the config is written.
+#[cfg(unix)]
+#[test]
+fn an_unreadable_schema_is_not_regenerated() {
+    use crate::support::fixture::Sealed;
+    let root = temp_repo("schema-unreadable");
+    write_install_pin(&root, BINARY_VERSION);
+    write_config(
+        &root,
+        "tool-version = \"999.0.0\"\nversioning = \"semver\"\n",
+    );
+    let config = fs::read_to_string(root.join(".changeset/_config.toml")).expect("config");
+    let schema = root.join(".changeset/_schema.json");
+    fs::write(&schema, oakum::config::schema_json()).expect("schema");
+    let output = {
+        let _sealed = Sealed::set(&schema, 0o000);
+        oakum(&root).arg("upgrade").output().expect("run")
+    };
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(output.status.code(), Some(2), "{said}");
+    assert!(said.contains(".changeset/_schema.json"), "{said}");
+    assert!(!said.contains("regenerated"), "{said}");
+    assert_eq!(
+        fs::read_to_string(root.join(".changeset/_config.toml")).expect("config"),
+        config
+    );
+}
+
 #[test]
 fn upgrade_is_idempotent() {
     let root = temp_repo("idempotent");
@@ -694,26 +727,24 @@ fn staging_leftovers(root: &std::path::Path) -> Vec<String> {
 }
 
 #[test]
-fn failed_rename_cleans_up_the_staging_file() {
-    let root = temp_repo("failed-rename");
+fn a_directory_at_the_schema_path_is_refused_before_any_write() {
+    let root = temp_repo("schema-dir");
     let body = "tool-version = \"999.0.0\"\n";
     write_config(&root, body);
-    // A directory at the schema path makes the rename fail after staging.
     fs::create_dir_all(root.join(".changeset/_schema.json")).expect("blocking dir");
 
-    let (ok, stdout, stderr) = run_upgrade(&root);
-    assert!(!ok, "{stdout}");
-    assert!(stderr.contains("_schema.json"), "{stderr}");
+    let output = oakum(&root).arg("upgrade").output().expect("run");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("`.changeset/_schema.json` is not a regular file"),
+        "{stderr}"
+    );
     assert_eq!(
         fs::read_to_string(root.join(".changeset/_config.toml")).expect("config"),
-        body,
-        "the config write must not happen after the schema write fails"
+        body
     );
-    assert_eq!(
-        staging_leftovers(&root),
-        Vec::<String>::new(),
-        "the staging file must be cleaned up after a failed rename"
-    );
+    assert_eq!(staging_leftovers(&root), Vec::<String>::new());
 }
 
 #[test]

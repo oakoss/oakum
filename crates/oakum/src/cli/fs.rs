@@ -1171,6 +1171,22 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_failed_rename_leaves_no_staging_file() {
+        let root = crate::test_fixture::Fixture::new("fs", "failed-rename");
+        std::fs::create_dir_all(root.join("target.json/inner")).unwrap();
+        let dir = cap_std::fs::Dir::open_ambient_dir(&root, cap_std::ambient_authority()).unwrap();
+
+        assert!(super::write_file_via_rename(&dir, Path::new("target.json"), "{}").is_err());
+
+        let mut left: Vec<_> = std::fs::read_dir(&*root)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        left.sort();
+        assert_eq!(left, ["target.json"]);
+    }
+
     /// Opening a socket fails before the type check on the opened file, so the
     /// refusal has to come from the failed open. Bound under the temp dir:
     /// a worktree's `target/` is too deep for macOS's 104-byte `sun_path`.

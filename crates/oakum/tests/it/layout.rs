@@ -480,7 +480,7 @@ fn every_member_inherits_the_shared_toolchain_keys() {
 }
 
 /// `_schema.json` is generated, and no ordinary command regenerates it:
-/// `schema_state` is reached from `init`, `migrate` and `upgrade` only, so a
+/// `write_schema` is reached from `init`, `migrate` and `upgrade` only, so a
 /// description edited in `config/mod.rs` ships a file that contradicts the
 /// binary and misleads every editor reading the `#:schema` directive. Measured
 /// before this test existed: a corrupted `_schema.json` passed all five gates.

@@ -10,7 +10,7 @@ use super::config::{contain_template_sources, read_config_source, resolve_siblin
 use super::fs::write_file_via_rename;
 use super::install_pin::{self, PinPolicy};
 use super::owned_files::{
-    refresh_readme, schema_state, write_schema, Records, SchemaOutcome, SchemaState,
+    read_schema_state, refresh_readme, write_schema, Records, SchemaOutcome, SchemaState,
 };
 use super::repository;
 use super::CliError;
@@ -49,7 +49,7 @@ pub(super) fn run() -> Result<(), CliError> {
     })?;
 
     let schema_path = resolve_sibling_write_target(&repo, source.changeset_path(), "_schema.json")?;
-    let state = schema_state(repo.dir(), &schema_path);
+    let state = read_schema_state(repo.dir(), &schema_path)?;
     // Schema first, so an interrupted run never leaves a migrated config beside
     // a stale schema; one opted out for another schema stays out (ADR-0038).
     let schema =
