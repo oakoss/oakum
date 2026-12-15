@@ -80,8 +80,10 @@ fn a_cascade_onto_an_unversioned_dependent_reads_as_carried() {
     let root = core_patched("explain-unmanaged", "exclude = [\"cli\"]\n");
     let (_, out, err) = oakum_exit(&root, &["check", "--explain"]);
     assert!(
-        out.contains("→ cli (cargo) (normal as core): always → carry on (not version-managed)"),
-        "{out}\n{err}"
+        out.contains(
+            "→ cli (cargo) (normal as core): always → carry on (not version-managed); the plan took no path past it"
+        ),
+        "nothing versioned takes `cli`: {out}\n{err}"
     );
     assert!(!out.contains("bump cli"), "{out}\n{err}");
 }
@@ -254,7 +256,10 @@ fn a_cascade_through_a_project_with_no_version_names_each_hop() {
         "edge mid (npm) → glue (npm) (carried) → carry on (not version-managed)",
         "edge glue (npm) → cli (npm) (carried) → cascade patch",
     ] {
-        assert!(out.contains(line), "{line}\n{out}\n{err}");
+        assert!(
+            out.lines().any(|printed| printed.trim() == line),
+            "{line}\n{out}\n{err}"
+        );
     }
 }
 

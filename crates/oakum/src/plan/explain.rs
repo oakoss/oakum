@@ -163,6 +163,8 @@ pub enum EdgeAction {
     /// The edge fires onto a package the config does not version, and the
     /// cascade carries on along the runtime edges onto that package.
     CarryUnmanaged,
+    /// [`EdgeAction::CarryUnmanaged`] onto a node no planned cascade went past.
+    CarryUnmanagedNowhere,
 }
 
 impl fmt::Display for EdgeAction {
@@ -174,6 +176,9 @@ impl fmt::Display for EdgeAction {
             Self::SkipRangeSatisfied => f.write_str("skip (range still satisfied)"),
             Self::SkipNoPublishedRange => f.write_str("skip (no declared range)"),
             Self::CarryUnmanaged => f.write_str("carry on (not version-managed)"),
+            Self::CarryUnmanagedNowhere => {
+                f.write_str("carry on (not version-managed); the plan took no path past it")
+            }
         }
     }
 }
@@ -205,6 +210,20 @@ where
     // A firing edge the plan has no package for is one compose carried on
     // past; only a cascade that bumps carries.
     let bumps = cascade_as.bump_level().is_some();
+    // Every node on a path the plan took; it went past no other.
+    let taken: BTreeSet<&PackageId> = plan
+        .changes()
+        .values()
+        .filter_map(PlannedChange::carried)
+        .flat_map(|(_, via)| via)
+        .collect();
+    let carry = |onto: &PackageId| {
+        if taken.contains(onto) {
+            EdgeAction::CarryUnmanaged
+        } else {
+            EdgeAction::CarryUnmanagedNowhere
+        }
+    };
 
     for change in plan.changes().values() {
         entries.push(bump_entry(change));
@@ -217,7 +236,7 @@ where
                 edge_entry(change, dependent, edge, cascade_as, &mut published_range_of);
             if let ExplainEntry::Edge { action, .. } = &mut entry {
                 if matches!(action, EdgeAction::Cascade(_)) && plan.get(dependent.id()).is_none() {
-                    *action = EdgeAction::CarryUnmanaged;
+                    *action = carry(dependent.id());
                 }
             }
             entries.push(entry);
@@ -228,8 +247,8 @@ where
                     .into_iter()
                     .map(|project| ExplainEntry::Carried {
                         trigger: change.id().clone(),
+                        action: carry(&project),
                         dependent: project,
-                        action: EdgeAction::CarryUnmanaged,
                     }),
             );
         }
@@ -1022,6 +1041,39 @@ mod tests {
             hop("glue", "cli"),
             "`cli` taking the project back hides nothing"
         );
+
+        // `a` and `b` both reach `glue`, and the plan names `cli` from `a`:
+        // the plan still went past `glue` for `b`'s hop onto it.
+        let workspace = Workspace::new(["a", "b", "cli"].map(|name| {
+            Package::new(
+                npm(name),
+                Version::new(0, 1, 0),
+                ResolvesDependenciesAt::Install,
+                true,
+                vec![],
+            )
+        }))
+        .expect("workspace")
+        .with_pass_through(vec![project("glue", &["a", "b"], &["cli"])])
+        .expect("pass-through");
+        let plan = compose_managed(
+            &workspace,
+            &intent(vec![
+                (npm("a"), BumpLevel::Patch),
+                (npm("b"), BumpLevel::Patch),
+            ]),
+            |_| Versioning::ZeroMajor,
+            CascadeAs::Patch,
+            |_| true,
+        )
+        .expect("plan");
+        let explain = explain_plan(&workspace, &plan, CascadeAs::Patch, |_, _| None);
+        assert!(
+            !edge_actions(&explain)
+                .iter()
+                .any(|(_, _, action)| **action == EdgeAction::CarryUnmanagedNowhere),
+            "{explain}"
+        );
         for first in ["m", "y"] {
             assert_eq!(
                 landing(
@@ -1048,7 +1100,11 @@ mod tests {
         );
         assert_eq!(
             edge_actions(&traced_through_glue(&["core"], CascadeAs::Patch)),
-            [(&npm("core"), &npm("glue"), &EdgeAction::CarryUnmanaged)],
+            [(
+                &npm("core"),
+                &npm("glue"),
+                &EdgeAction::CarryUnmanagedNowhere
+            )],
             "the hop back onto `core` cascades nothing"
         );
     }
@@ -1197,14 +1253,21 @@ mod tests {
             else {
                 continue;
             };
-            if *action == EdgeAction::CarryUnmanaged && managed(dependent) {
+            if matches!(
+                action,
+                EdgeAction::CarryUnmanaged | EdgeAction::CarryUnmanagedNowhere
+            ) && managed(dependent)
+            {
                 return Some(alloc::format!(
                     "{trigger} -> {dependent} read as unmanaged onto a managed package"
                 ));
             }
             let lands = matches!(
                 action,
-                EdgeAction::Cascade(_) | EdgeAction::RewriteOnly | EdgeAction::CarryUnmanaged
+                EdgeAction::Cascade(_)
+                    | EdgeAction::RewriteOnly
+                    | EdgeAction::CarryUnmanaged
+                    | EdgeAction::CarryUnmanagedNowhere
             );
             *fired.entry((trigger, dependent)).or_default() |= lands;
         }

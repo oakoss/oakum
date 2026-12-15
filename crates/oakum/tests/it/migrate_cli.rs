@@ -4025,6 +4025,10 @@ exit 0
         stderr.contains("oakum does not read `packages/glue/package.yaml`"),
         "stdout={stdout}\nstderr={stderr}"
     );
+    assert!(
+        !root.join(".changeset/_config.toml").exists(),
+        "refused before writing: stdout={stdout}\nstderr={stderr}"
+    );
 }
 
 /// A tool that answers and exits while something it started still holds its

@@ -127,7 +127,7 @@ impl fmt::Display for ComposeError {
                 let named: Vec<String> = ids.iter().map(ToString::to_string).collect();
                 write!(
                     f,
-                    "{} take each other through pnpm projects with no version, so none can release after the others",
+                    "{} take each other through pnpm projects with no version, so none can release after the others; give one of the projects between them a `version`, or drop one of the links",
                     named.join(", ")
                 )
             }
@@ -1450,10 +1450,17 @@ mod tests {
                 project("q", &["a"], &["z"]),
             ])
             .expect("pass-through");
+        let refused = plan(&across).expect_err("a loop between packages");
         assert_eq!(
-            plan(&across),
-            Err(ComposeError::Cycle(vec![npm("a"), npm("z")])),
+            refused,
+            ComposeError::Cycle(vec![npm("a"), npm("z")]),
             "`c` only sits above the loop"
+        );
+        assert!(
+            refused.to_string().ends_with(
+                "give one of the projects between them a `version`, or drop one of the links"
+            ),
+            "{refused}"
         );
     }
 

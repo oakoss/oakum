@@ -163,6 +163,7 @@ pub(super) fn run(args: &MigrateArgs) -> Result<(), CliError> {
         workspace.as_ref(),
     )?;
     let before_files = prepared.bump_files();
+    refuse_an_unverified_plan(workspace.as_ref(), &before_files, versioning, knope)?;
     let before = resolve_before_proof(
         &repo,
         workspace.as_ref(),
@@ -774,6 +775,20 @@ enum BeforeProof {
         tool_label: String,
         reason: String,
     },
+}
+
+/// A plan oakum cannot verify refuses before anything is written, under the
+/// versioning the migration writes; any other failure surfaces after the write.
+fn refuse_an_unverified_plan(
+    workspace: Option<&Workspace>,
+    files: &[BumpFile],
+    versioning: Versioning,
+    knope: bool,
+) -> Result<(), CliError> {
+    match workspace.map(|workspace| compose_plan(workspace, files, versioning, knope)) {
+        Some(Err(err)) if err.is_unverified() => Err(err),
+        _ => Ok(()),
+    }
 }
 
 fn resolve_before_proof(
