@@ -62,20 +62,18 @@ fn shown_as_written(ch: char, newline: bool) -> bool {
         // orthographically required in Persian, Urdu and Indic scripts and in
         // emoji sequences.
         '\t' | '"' | '\'' | '\\' | '\u{200C}' | '\u{200D}' => true,
-        _ => printable_after_a_base(ch),
+        _ => printable(ch),
     }
 }
 
-/// Rust's own printability table, which escapes Cc, Cf, Cs, Co, Cn, Zl and Zp:
-/// every hand-written range list tried here missed a carrier, tag characters
-/// and U+2028 among them. `str::escape_debug` also escapes a grapheme extender
-/// even after a base character, so a mark is shown by its general category
-/// instead, keeping Vietnamese, Hebrew and Devanagari marks readable.
-fn printable_after_a_base(ch: char) -> bool {
-    let mut pair = String::with_capacity(5);
-    pair.push('a');
-    pair.push(ch);
-    pair.escape_debug().count() == 2 || (is_mark(ch) && !invisible_mark(ch))
+/// `escape_debug` escapes every grapheme extender, so marks go by category; the
+/// rest stays on Rust's table, since every hand-written range list missed a carrier.
+fn printable(ch: char) -> bool {
+    if is_mark(ch) {
+        !invisible_mark(ch)
+    } else {
+        ch.escape_debug().count() == 1
+    }
 }
 
 fn is_mark(ch: char) -> bool {
