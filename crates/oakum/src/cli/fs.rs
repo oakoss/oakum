@@ -933,8 +933,11 @@ pub(super) fn read_followed_text(
     match walk(dir, path, Absolute::FollowedInside(repo_path)) {
         Ok(resolved) => read_resolved_text(dir, &resolved),
         Err(Stop::Fault(fault @ LinkFault::Unfollowed(_))) => Err(CliError::new(fault.with_fix())),
+        Err(Stop::Unverified(message)) => Err(CliError::unverified(message)),
         // Absent or a link to nothing reads as the plain read reads it.
-        Err(_) => read_resolved_text(dir, path),
+        Err(Stop::Fault(LinkFault::Dangling { .. }) | Stop::Refused(_)) => {
+            read_resolved_text(dir, path)
+        }
     }
 }
 
