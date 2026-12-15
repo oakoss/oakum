@@ -236,11 +236,14 @@ pub(super) fn plan_changelog_writes(
     let mut writes = Vec::new();
     let mut notes = Vec::new();
     for (path, entries) in sections_by_path {
-        let about = (BlockedReason::Changelog, None);
-        if let Some((write, read_back)) = refusals.keep(
-            about,
-            plan_changelog_write(dir, workspace, input, path, &entries),
-        )? {
+        let planned = plan_changelog_write(dir, workspace, input, path.clone(), &entries);
+        if planned.is_err() {
+            refusals.changelog_failed(path);
+        }
+        // A shared file names no one package.
+        if let Some((write, read_back)) =
+            refusals.keep((BlockedReason::Changelog, None), planned)?
+        {
             writes.push(write);
             notes.extend(read_back);
         }
@@ -465,7 +468,7 @@ pub(super) fn section_for_version(text: &str, owner: Owner, version: &Version) -
     })
 }
 
-fn changelog_path(package: &Package) -> PathBuf {
+pub(super) fn changelog_path(package: &Package) -> PathBuf {
     PathBuf::from(package.file_path(CHANGELOG_NAME))
 }
 
@@ -1019,7 +1022,11 @@ fn splice(
     tool_version: &str,
 ) -> Result<String, CliError> {
     if let Some(refusal) = splice_refusal(existing) {
-        return Err(CliError::new(refusal.reason(path)));
+        return Err(CliError::new(format!(
+            "{}; {}",
+            refusal.reason(path),
+            refusal.fix()
+        )));
     }
     let body = strip_oakum_footer(existing);
     let new_sections = sections.join("\n");

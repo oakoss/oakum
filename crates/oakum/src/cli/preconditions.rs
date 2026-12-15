@@ -174,6 +174,7 @@ pub(super) fn run(args: &CheckArgs) -> Result<(), CliError> {
         base: scope.base.as_deref().map_err(String::as_str),
         notes_file: args.notes_file.as_deref(),
         pins: OnceCell::new(),
+        planning: OnceCell::new(),
     };
     let (verdict, evaluation) = plan.look(&context);
     for (_, line) in verdict.said() {
@@ -384,12 +385,18 @@ struct LookContext<'a> {
     /// Read by the first look that asks, so the install-pin and schema looks
     /// judge one reading of the pins.
     pins: OnceCell<Result<Option<install_pin::Pins>, CliError>>,
+    /// Planned once, so the version and changelogs looks judge one plan.
+    planning: OnceCell<Result<PlanningLook, CliError>>,
 }
 
 impl LookContext<'_> {
     fn pins(&self) -> &Result<Option<install_pin::Pins>, CliError> {
         self.pins
             .get_or_init(|| install_pin::read_pin(self.invocation.repo))
+    }
+
+    fn planning(&self) -> &Result<PlanningLook, CliError> {
+        self.planning.get_or_init(|| planning_look(self))
     }
 
     fn pending(&self) -> Result<&PendingPlan, CliError> {
@@ -935,8 +942,19 @@ fn staging_refusal(invocation: &Invocation) -> Result<LookReport, CliError> {
 /// before the version job fails in CI. Only `check` asks: `release` never
 /// reads the title line; it takes the `## <version>` section and falls back
 /// to the release title only when that section is missing or empty.
+/// A changelog the version look names is its to say: the refusal that decides
+/// the run, not a second line here.
 fn evaluate_changelogs(context: &LookContext<'_>) -> LookReport {
-    LookReport::refusing(foreign_changelogs(context.invocation).into_iter().collect())
+    let named = context
+        .planning()
+        .as_ref()
+        .map(|look| look.changelogs.clone())
+        .unwrap_or_default();
+    LookReport::refusing(
+        foreign_changelogs(context.invocation, &named)
+            .into_iter()
+            .collect(),
+    )
 }
 
 /// What `oakum version` would refuse for the pending plan, read from
@@ -951,9 +969,9 @@ const VERSION: Look = Look {
 /// passes, and its note names what stood in: a pull request cannot supply
 /// them.
 fn evaluate_version(context: &LookContext<'_>) -> LookReport {
-    let look = match planning_look(context) {
-        Ok(look) => look,
-        Err(err) => return LookReport::refusing(vec![Refusal::bare(err)]),
+    let look = match context.planning() {
+        Ok(look) => look.clone(),
+        Err(err) => return LookReport::refusing(vec![Refusal::bare(err.clone())]),
     };
     let lines: Vec<String> = look
         .blocked
@@ -994,11 +1012,14 @@ fn planning_look(context: &LookContext<'_>) -> Result<PlanningLook, CliError> {
     Ok(Planning::of(context.invocation, merge_into, context.notes_file)?.look())
 }
 
-fn foreign_changelogs(invocation: &Invocation) -> Option<Refusal> {
+fn foreign_changelogs(invocation: &Invocation, named: &BTreeSet<PathBuf>) -> Option<Refusal> {
     let reports = match changelog::foreign_changelogs(
         invocation.repo.dir(),
         &invocation.workspace,
-        |package| invocation.config.version_managed(package),
+        |package| {
+            invocation.config.version_managed(package)
+                && !named.contains(&changelog::changelog_path(package))
+        },
     ) {
         Ok(reports) => reports,
         Err(err) => {
@@ -1133,6 +1154,7 @@ pub(super) fn run_tags_only() -> Result<(), CliError> {
         base: Err("tag-drift does not diff"),
         notes_file: None,
         pins: OnceCell::new(),
+        planning: OnceCell::new(),
     };
     LookPlan::tag_drift().decide(&context).map(|_| ())
 }
@@ -1149,6 +1171,7 @@ pub(super) fn evaluate(
         base: base.as_deref().map_err(String::as_str),
         notes_file: None,
         pins: OnceCell::from(pins),
+        planning: OnceCell::new(),
     };
     LookPlan::release().decide(&context)
 }
