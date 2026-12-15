@@ -20,6 +20,7 @@ mod git_boundary;
 mod init_cli;
 mod io_boundary;
 mod layout;
+mod link_matrix;
 mod migrate_cli;
 mod no_std_probe;
 mod one_binary;
