@@ -234,7 +234,9 @@ fn row(verdict: &Verdict, asked: &[&'static str], name: &'static str) -> LookRow
         .map(|(_, line)| line.to_owned())
         .collect();
     let outcome = worst.map_or(
-        if reports.is_empty() {
+        if verdict.unfinished(name) {
+            LookOutcome::Unverified
+        } else if reports.is_empty() {
             LookOutcome::Ok
         } else {
             LookOutcome::Reported

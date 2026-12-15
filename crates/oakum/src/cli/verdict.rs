@@ -17,6 +17,33 @@ pub(super) struct LookReport {
     pub(super) changed: Option<Vec<ChangedPackage>>,
     /// The tag look's packages whose tags stay history: listed, never said.
     pub(super) retired: Option<Vec<RetiredPackage>>,
+    /// A look that never refuses, whose `lines` say it could not finish: the
+    /// document reads it as unverified while the exit code stays its own.
+    pub(super) unfinished: bool,
+}
+
+/// One line a look that never refuses says, and whether it says the look
+/// could not finish; only [`Note::unverified`] marks one, with the line's
+/// `unverified:` opening.
+pub(super) struct Note {
+    line: String,
+    unfinished: bool,
+}
+
+impl Note {
+    pub(super) fn said(line: String) -> Self {
+        Self {
+            line,
+            unfinished: false,
+        }
+    }
+
+    pub(super) fn unverified(line: &str) -> Self {
+        Self {
+            line: format!("unverified: {line}"),
+            unfinished: true,
+        }
+    }
 }
 
 /// A refusal and the evidence beneath it: one block of the verdict.
@@ -42,6 +69,15 @@ impl LookReport {
     pub(super) fn refusing(refusals: Vec<Refusal>) -> Self {
         Self {
             refusals,
+            ..Self::default()
+        }
+    }
+
+    /// A look that never refuses: unfinished exactly when a note says so.
+    pub(super) fn noting(notes: Vec<Note>) -> Self {
+        Self {
+            unfinished: notes.iter().any(|note| note.unfinished),
+            lines: notes.into_iter().map(|note| note.line).collect(),
             ..Self::default()
         }
     }
@@ -87,6 +123,7 @@ pub(super) struct Verdict {
     said: Vec<(&'static str, String)>,
     changed: Vec<(&'static str, Vec<ChangedPackage>)>,
     retired: Vec<(&'static str, Vec<RetiredPackage>)>,
+    unfinished: Vec<&'static str>,
     blocks: Vec<Block>,
     /// Indexes `blocks`; `None` exactly when nothing refused. Private, so the
     /// index cannot be read back and dereferenced by a caller that might hold
@@ -112,6 +149,10 @@ impl Verdict {
             .iter()
             .find(|(name, _)| *name == look)
             .map(|(_, retired)| retired.as_slice())
+    }
+
+    pub(super) fn unfinished(&self, look: &str) -> bool {
+        self.unfinished.contains(&look)
     }
 
     /// Every refusal with whether it decided the exit code.
@@ -153,8 +194,12 @@ pub(super) fn carry(reports: Vec<(&'static str, LookReport)>) -> Verdict {
     let mut said = Vec::new();
     let mut changed = Vec::new();
     let mut retired = Vec::new();
+    let mut unfinished = Vec::new();
     let mut blocks: Vec<Block> = Vec::new();
     for (look, report) in reports {
+        if report.unfinished {
+            unfinished.push(look);
+        }
         said.extend(report.lines.into_iter().map(|line| (look, line)));
         changed.extend(report.changed.map(|packages| (look, packages)));
         retired.extend(report.retired.map(|packages| (look, packages)));
@@ -187,6 +232,7 @@ pub(super) fn carry(reports: Vec<(&'static str, LookReport)>) -> Verdict {
         said,
         changed,
         retired,
+        unfinished,
         blocks,
         deciding,
     }

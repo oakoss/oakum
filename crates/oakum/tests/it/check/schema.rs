@@ -57,6 +57,92 @@ fn a_stale_schema_is_a_note_that_leaves_the_exit_code_alone() {
     }
 }
 
+/// `check --strict` and the `schema` row with `name` in `.changeset` unreadable
+/// one of two ways: linked into a directory oakum may not search, which fails
+/// while the link is followed, or a file of its own oakum may not read, which
+/// fails at the read.
+#[cfg(unix)]
+fn checked_with_unreadable(name: &str) -> Vec<(Option<i32>, String, serde_json::Value)> {
+    use crate::support::fixture::Sealed;
+    let fixture = |shape: &str| {
+        schema_fixture(
+            &format!("owned-{shape}-{name}"),
+            NAMES_SCHEMA,
+            (name != "_schema.json")
+                .then(oakum::config::schema_json)
+                .as_deref(),
+        )
+    };
+    let run = |root: &Path| {
+        let (code, _, stderr) = oakum_exit(root, &["check", "--strict"]);
+        (code, stderr, schema_row(root))
+    };
+
+    let linked = fixture("linked");
+    let locked = linked.join("locked");
+    fs::create_dir_all(&locked).expect("locked dir");
+    fs::write(locked.join(name), "x\n").expect("target");
+    std::os::unix::fs::symlink(locked.join(name), linked.join(".changeset").join(name))
+        .expect("symlink");
+    let through_link = {
+        let _sealed = Sealed::set(&locked, 0o000);
+        run(&linked)
+    };
+
+    let own = fixture("own");
+    let file = own.join(".changeset").join(name);
+    fs::write(&file, "x\n").expect("file");
+    let unreadable_file = {
+        let _sealed = Sealed::set(&file, 0o000);
+        run(&own)
+    };
+    vec![through_link, unreadable_file]
+}
+
+/// A schema oakum could not read is a look that did not finish: the look reads
+/// `unverified` where a readable one reads `ok`, and the exit stays 0, since
+/// it never refuses (ADR-0038).
+#[cfg(unix)]
+#[test]
+fn an_unreadable_schema_is_unverified_not_ok() {
+    let readable = schema_fixture(
+        "owned-readable-schema",
+        NAMES_SCHEMA,
+        Some(&oakum::config::schema_json()),
+    );
+    assert_eq!(schema_row(&readable)["outcome"], "ok");
+    for (code, stderr, row) in checked_with_unreadable("_schema.json") {
+        assert_eq!(code, Some(0), "a note, not a refusal: {stderr}");
+        assert!(
+            stderr.contains("unverified: `.changeset/_schema.json` could not be read"),
+            "{stderr}"
+        );
+        assert_eq!(row["outcome"], "unverified", "{row}");
+    }
+}
+
+/// A README oakum could not read is said as unverified, where a readable one
+/// says nothing.
+#[cfg(unix)]
+#[test]
+fn an_unreadable_readme_is_unverified_not_ok() {
+    let readable = schema_fixture(
+        "owned-readable-readme",
+        NAMES_SCHEMA,
+        Some(&oakum::config::schema_json()),
+    );
+    fs::write(readable.join(".changeset/README.md"), "# Ours\n").expect("readme");
+    assert_eq!(schema_row(&readable)["outcome"], "ok");
+    for (code, stderr, row) in checked_with_unreadable("README.md") {
+        assert_eq!(code, Some(0), "a note, not a refusal: {stderr}");
+        assert!(
+            stderr.contains("unverified: `.changeset/README.md` could not be read"),
+            "{stderr}"
+        );
+        assert_eq!(row["outcome"], "unverified", "{row}");
+    }
+}
+
 /// A README an earlier release wrote is a note naming `upgrade`, never an exit
 /// code; one of the user's own, or the current one, says nothing.
 #[test]
@@ -163,7 +249,7 @@ fn a_schema_that_cannot_be_read_is_not_reported_as_current() {
         "{stderr}"
     );
     let unread = schema_row(&root);
-    assert_eq!(unread["outcome"], "reported", "{unread}");
+    assert_eq!(unread["outcome"], "unverified", "{unread}");
     assert_ne!(unread, schema_row(&current));
 }
 

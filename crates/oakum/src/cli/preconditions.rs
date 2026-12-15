@@ -537,8 +537,8 @@ const SCHEMA: Look = Look {
     name: "schema",
     run: Run::Plain(|context| {
         let standing = install_pin::standing(context.pins());
-        LookReport {
-            lines: owned_files::schema_note(
+        LookReport::noting(
+            owned_files::schema_note(
                 context.invocation.repo,
                 context.invocation.config.names_committed_schema(),
                 &standing,
@@ -546,8 +546,7 @@ const SCHEMA: Look = Look {
             .into_iter()
             .chain(owned_files::readme_note(context.invocation.repo, &standing))
             .collect(),
-            ..LookReport::default()
-        }
+        )
     }),
 };
 
@@ -1758,6 +1757,7 @@ fn coverage_refusals(
             .collect(),
         changed: Some(changed),
         retired: None,
+        unfinished: false,
     })
 }
 

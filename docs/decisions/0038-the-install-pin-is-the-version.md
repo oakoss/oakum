@@ -126,6 +126,12 @@ Decided for `okm-271s`.
 
 **A pin directory linked through a regular file is refused too (OKM-707).** `.github/workflows` or `.github/actions` whose link runs through a regular file names nothing, as a dangling one does, so every command that reads the pin exits 1 naming the link, where it read as a pin that cannot be read (exit 2). A loop, a link out of the repository or a permission error there stays unverified.
 
+## Amendment (2026-12-15)
+
+Decided for OKM-709.
+
+**A schema or README oakum could not read is unverified, not reported.** The schema and README looks never refuse, `--strict` included, so a file oakum could not read (a permission error, or a link it cannot follow out of the repository) used to read as a note (`"outcome": "reported"`), or as nothing for the README. `check` now says it on a line opening `unverified:`, and the `schema` look reads `unverified` in `--json`, with the exit code unchanged; the document's top-level `outcome` still follows the exit code (ADR-0036). A missing file, one that is not a regular file, or a README that links to nothing stays as before: a note for the schema, silence for the README, which oakum cannot claim. `upgrade` exits 2 on a README it could not read, since refreshing that file is its own job, and keeps any schema it already regenerated.
+
 ## More Information
 
 - Supersedes the pin model of [ADR-0007](0007-pin-the-tool-version-in-config.md): `tool-version`, its gate, and its self-host write. ADR-0007's install sites, three-outcome verification, `deny_unknown_fields`, version stamping, and "never self-upgrade in CI" stand.
