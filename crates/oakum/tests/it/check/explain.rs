@@ -76,11 +76,11 @@ fn explain_states_each_cascade_and_each_skip_with_its_range() {
 }
 
 #[test]
-fn a_cascade_onto_an_unversioned_dependent_reads_as_skipped() {
+fn a_cascade_onto_an_unversioned_dependent_reads_as_carried() {
     let root = core_patched("explain-unmanaged", "exclude = [\"cli\"]\n");
     let (_, out, err) = oakum_exit(&root, &["check", "--explain"]);
     assert!(
-        out.contains("→ cli (cargo) (normal as core): always → skip (not version-managed)"),
+        out.contains("→ cli (cargo) (normal as core): always → carry on (not version-managed)"),
         "{out}\n{err}"
     );
     assert!(!out.contains("bump cli"), "{out}\n{err}");
@@ -103,7 +103,7 @@ fn a_cascade_onto_a_private_dependent_reads_as_unversioned() {
     commit(&root, "private cli");
     let (_, out, err) = oakum_exit(&root, &["check", "--explain"]);
     assert!(
-        out.contains("→ cli (cargo) (normal as core): always → skip (not version-managed)"),
+        out.contains("→ cli (cargo) (normal as core): always → carry on (not version-managed)"),
         "{out}\n{err}"
     );
 }
@@ -153,8 +153,8 @@ fn binaries_over_core(label: &str, members: &[(&str, &[&str])]) -> Fixture {
     root
 }
 
-/// `a` is excluded and sorts before `z`, so the walk reaches `leaf` through it
-/// first; `leaf` still releases, through `z`.
+/// `a` is excluded and sorts before `z`; both reach `leaf` in two steps, and
+/// the path through no unversioned package names its trigger.
 #[test]
 fn a_managed_dependent_another_trigger_reaches_survives_an_excluded_one() {
     let root = binaries_over_core(
@@ -169,8 +169,8 @@ fn a_managed_dependent_another_trigger_reaches_survives_an_excluded_one() {
     );
     assert!(
         out.contains(
-            "edge core (cargo) → a (cargo) (normal as core): always → skip (not version-managed)"
-        ),
+            "edge core (cargo) → a (cargo) (normal as core): always → carry on (not version-managed)"
+        ) && out.contains("edge a (cargo) → leaf (cargo) (normal as a): always → cascade patch"),
         "{out}\n{err}"
     );
 
@@ -186,10 +186,11 @@ fn a_managed_dependent_another_trigger_reaches_survives_an_excluded_one() {
     assert!(leaf.contains("version = \"0.1.1\""), "{leaf}");
 }
 
-/// `m` is managed but reachable only through the excluded `a`, so it stays
-/// out, and `leaf` releases through `y`.
+/// `m` is managed and reachable only through the excluded `a`, so it releases
+/// from `core`; `leaf` is three steps from `core` through `m` and through `y`,
+/// and releases through `y`, whose path holds no unversioned package.
 #[test]
-fn nothing_cascades_through_an_excluded_package_down_a_chain() {
+fn a_cascade_carries_through_an_excluded_package_down_a_chain() {
     let root = binaries_over_core(
         "explain-chain",
         &[
@@ -205,7 +206,56 @@ fn nothing_cascades_through_an_excluded_package_down_a_chain() {
         out.contains("bump leaf (cargo): 0.1.0 → 0.1.1 (patch); cascade from y (cargo)"),
         "{out}\n{err}"
     );
-    assert!(!out.contains("bump m (cargo)"), "{out}\n{err}");
+    assert!(
+        out.contains("bump m (cargo): 0.1.0 → 0.1.1 (patch); cascade from core (cargo)"),
+        "{out}\n{err}"
+    );
+}
+
+/// A pnpm project with no version is known by its edges' names only, so its
+/// hops say so rather than name a section and a range.
+#[test]
+fn a_cascade_through_a_project_with_no_version_names_each_hop() {
+    let root = temp_git_repo("explain-project");
+    write_pinned_config(&root, BINARY_VERSION, "");
+    fs::write(
+        root.join("package.json"),
+        "{\"name\":\"root\",\"private\":true}\n",
+    )
+    .expect("root");
+    fs::write(
+        root.join("pnpm-workspace.yaml"),
+        "packages:\n  - 'packages/*'\n",
+    )
+    .expect("workspace");
+    for (name, manifest) in [
+        (
+            "cli",
+            r#"{"name":"cli","version":"1.0.0","bin":{"cli":"index.js"},"dependencies":{"glue":"workspace:*"}}"#,
+        ),
+        (
+            "glue",
+            r#"{"name":"glue","private":true,"dependencies":{"mid":"workspace:*"}}"#,
+        ),
+        ("mid", r#"{"name":"mid","version":"1.0.0"}"#),
+    ] {
+        fs::create_dir_all(root.join("packages").join(name)).expect("project");
+        fs::write(
+            root.join("packages").join(name).join("package.json"),
+            format!("{manifest}\n"),
+        )
+        .expect("manifest");
+    }
+    write_patch_changeset(&root, "mid");
+    commit(&root, "init");
+    let (_, out, err) = oakum_exit(&root, &["check", "--explain"]);
+    for line in [
+        "bump cli (npm): 1.0.0 → 1.0.1 (patch); cascade from mid (npm)",
+        "edge mid (npm) → glue (npm) (through a project with no version) → carry on (not version-managed)",
+        "edge glue (npm) → cli (npm) (through a project with no version) → cascade patch",
+    ] {
+        assert!(out.contains(line), "{line}\n{out}\n{err}");
+    }
 }
 
 #[test]

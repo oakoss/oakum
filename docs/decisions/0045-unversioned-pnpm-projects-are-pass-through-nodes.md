@@ -39,7 +39,7 @@ An edge to an unversioned project is a `workspace:` dependency only: no registry
 Out of scope, each its own question:
 
 - An unversioned project's own files reach nothing still (`okm-lhf1`, since amended below), and a catalog entry it takes is a declaration in one of them. Owning them would make `check --strict` refuse a change there that passes today, under change files without conventional commits: measured, exit 0 becomes 1. That is the next minor, where this is a fix.
-- A release cascading past a non-managed dependent ([ADR-0008](0008-cascade-only-along-runtime-edges.md); `okm-46sj`): it stops at an unmanaged dependent with a version today too.
+- A release cascading past a non-managed dependent ([ADR-0008](0008-cascade-only-along-runtime-edges.md); `okm-46sj`): it stops at an unmanaged dependent with a version today too. Decided in [ADR-0046](0046-cascade-past-packages-oakum-does-not-version.md): it carries on past both.
 
 ### Consequences
 

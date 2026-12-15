@@ -4163,7 +4163,7 @@ fn version_drops_cascade_into_an_excluded_dependent() {
 /// A managed leaf must not release solely because cascade walked through an
 /// excluded intermediate that would have bumped in an unfiltered plan.
 #[test]
-fn version_does_not_cascade_through_an_excluded_intermediate() {
+fn version_cascades_through_an_excluded_intermediate() {
     let root = temp_repo("exclude-mid-cascade");
     for name in ["core", "mid", "leaf"] {
         fs::create_dir_all(root.join(format!("crates/{name}/src"))).unwrap();
@@ -4211,11 +4211,15 @@ fn version_does_not_cascade_through_an_excluded_intermediate() {
     assert!(fs::read_to_string(root.join("crates/mid/Cargo.toml"))
         .unwrap()
         .contains("version = \"0.1.0\""));
+    let leaf = fs::read_to_string(root.join("crates/leaf/Cargo.toml")).unwrap();
     assert!(
-        fs::read_to_string(root.join("crates/leaf/Cargo.toml"))
-            .unwrap()
-            .contains("version = \"0.1.0\""),
-        "leaf must not bump through excluded mid"
+        leaf.contains("version = \"0.1.1\""),
+        "leaf builds core in through mid: {leaf}"
+    );
+    let mid = fs::read_to_string(root.join("crates/mid/Cargo.toml")).unwrap();
+    assert!(
+        mid.contains("version = \"0.1.0\"") && mid.contains("version = \"=0.1.1\""),
+        "mid keeps its version and takes the new core: {mid}"
     );
     assert_consumed(&root);
 }

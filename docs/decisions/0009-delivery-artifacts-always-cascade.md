@@ -65,3 +65,4 @@ Reproduce linesmith's history: all eight missed deliveries must be predicted, wi
 - [ADR-0008](0008-cascade-only-along-runtime-edges.md) — which edges are eligible in the first place
 - [ADR-0010](0010-derive-cascade-from-declared-ranges.md) — the range gate this rule overrides for artifacts
 - [Workspace discovery](../research/workspace-discovery.md) — how targets are resolved
+- Amended by [ADR-0046](0046-cascade-past-packages-oakum-does-not-version.md): a bin that takes the released package through packages oakum does not version cascades too.

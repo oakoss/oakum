@@ -3173,6 +3173,31 @@ fn a_lock_change_reaches_the_bin_past_a_project_with_no_version() {
     );
 }
 
+/// The bin builds `mid` in through `glue`, which oakum does not version, with
+/// or without a version of its own, so `mid`'s release is the bin's too.
+#[test]
+fn a_release_cascades_past_an_unversioned_project_to_the_bin_above() {
+    for (label, glue) in [
+        ("cascade-past-unversioned", UNVERSIONED_GLUE.to_owned()),
+        (
+            "cascade-past-private",
+            UNVERSIONED_GLUE.replace(r#""private""#, r#""version":"0.1.0","private""#),
+        ),
+    ] {
+        let root = unversioned_glue(label);
+        fs::write(root.join("packages/glue/package.json"), format!("{glue}\n")).expect("glue");
+        support::repo_files::write_patch_changeset(&root, "mid");
+        commit(&root, "fix(mid): a fix");
+        let (code, stdout, stderr) = oakum_exit(&root, &["version"]);
+        assert_eq!(code, Some(0), "{label}: {stdout}{stderr}");
+        assert!(
+            stdout.contains("mid (npm) 1.0.0 -> 1.0.1")
+                && stdout.contains("cli (npm) 1.0.0 -> 1.0.1 (cascaded from mid (npm))"),
+            "{label}: {stdout}{stderr}"
+        );
+    }
+}
+
 const UNVERSIONED_GLUE: &str =
     r#"{"name":"glue","private":true,"dependencies":{"mid":"workspace:*"}}"#;
 
