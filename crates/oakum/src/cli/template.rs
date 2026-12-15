@@ -73,14 +73,13 @@ fn unread(dir: &Dir, relative: &str, noun: &str, unverified: bool, detail: Strin
 
 #[cfg(test)]
 mod tests {
-    use super::{load_contained_file, load_template_body, resolve_capability_path};
+    use super::{load_contained_file, load_template_body};
 
     use crate::test_fixture::Fixture;
     use cap_std::ambient_authority;
     use cap_std::fs::Dir;
     use oakum::template::TemplateSource;
     use std::fs;
-    use std::path::Path;
 
     #[test]
     fn parent_escape_is_refused() {
@@ -349,6 +348,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_trailing_dot_requires_a_directory() {
+        use super::resolve_capability_path;
+        use std::path::Path;
+
         let root = Fixture::new("tpl", "trailing-dot");
         fs::write(root.join("README.md"), "readme\n").expect("readme");
         fs::create_dir(root.join("docs")).expect("docs");
