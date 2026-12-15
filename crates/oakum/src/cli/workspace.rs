@@ -526,6 +526,37 @@ mod tests {
     use crate::test_fixture::Fixture;
     use oakum::discover::DiscoverError;
 
+    /// Above a member cargo skips a manifest that names nothing and takes the
+    /// member as its own root, so the link is no refusal; without a member
+    /// below, that link was the workspace. Run without cargo, whose climb on
+    /// CI would leave the fixture for oakum's own checkout.
+    #[cfg(unix)]
+    #[test]
+    fn a_manifest_link_to_nothing_above_a_member_is_skipped() {
+        for target in ["nowhere.toml", "../nowhere-outside.toml"] {
+            let root = Fixture::new("workspace", "skip-above-member");
+            std::fs::create_dir(root.join(".git")).expect("git marker");
+            std::fs::create_dir_all(root.join("crates/a")).expect("member");
+            std::fs::write(
+                root.join("crates/a/Cargo.toml"),
+                "[package]\nname = \"a\"\nversion = \"0.1.0\"\n",
+            )
+            .expect("plain member");
+            std::os::unix::fs::symlink(target, root.join("Cargo.toml")).expect("link");
+            let repo = super::super::repository::discover_from(&root).expect("repository");
+
+            let from_member = super::refuse_unreadable_markers(&repo, &root.join("crates/a"));
+            let from_root = super::refuse_unreadable_markers(&repo, &root);
+
+            assert!(from_member.is_ok(), "{target}: {:?}", from_member.err());
+            let refused = from_root.expect_err("nothing below the link");
+            assert!(
+                refused.to_string().contains("`Cargo.toml`"),
+                "{target}: {refused}"
+            );
+        }
+    }
+
     fn catalog_miss() -> DiscoverError {
         DiscoverError::UnresolvedCatalog {
             package: String::from("@x/core"),
