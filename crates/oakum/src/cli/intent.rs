@@ -22,7 +22,10 @@ use super::config::{
 };
 use super::coverage::Standing;
 use super::deliver_out;
-use super::fs::{dangling_link, link_chain, repo_path_display, resolve_capability_path};
+use super::fs::{
+    dangling_link, link_chain, refuse_unfollowed, repo_path_display, resolve_capability_path,
+    unfollowed_at, Absolute,
+};
 use super::generate::{commit_intents, CommitIntents, CommitRanges, CommitTypes};
 use super::git::Git;
 use super::repository::{self, Repository};
@@ -548,6 +551,9 @@ fn load_change_files(
                 )));
             }
             Err(err) => {
+                if let Some(unfollowed) = unfollowed_at(dir, &relative, Absolute::Unfollowed) {
+                    return Err(refuse_unfollowed(&unfollowed, "reads bump files"));
+                }
                 return Err(CliError::new(format!(
                     "failed to inspect `{}`: {err}",
                     repo_path_display(&relative)

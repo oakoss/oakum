@@ -284,8 +284,9 @@ fn a_literal_member_directory_oakum_cannot_follow_is_refused() {
 #[cfg(unix)]
 #[test]
 fn every_reader_family_refuses_a_link_it_does_not_follow() {
-    let families: [(&str, &str, &[&str]); 4] = [
+    let families: [(&str, &str, &[&str]); 5] = [
         ("action", ".github/actions/setup/action.yml", &["check"]),
+        ("bump", ".changeset/other.md", &["check"]),
         (
             "notes",
             "release-notes.md",
