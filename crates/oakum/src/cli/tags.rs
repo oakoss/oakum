@@ -372,14 +372,29 @@ pub(super) fn is_shallow(git: &Git) -> Result<bool, CliError> {
 
 /// Quotes a value for the copy-pasteable diagnostic. Plain names stay bare
 /// so the common command also pastes cleanly into non-POSIX shells (cmd.exe,
-/// PowerShell); anything else gets POSIX single-quoting.
+/// PowerShell); anything else gets POSIX single-quoting. A value the terminal
+/// would show escaped is spelled in octal through `printf`, since the escaped
+/// text pasted back is not the value.
 pub(super) fn shell_quote(value: &str) -> String {
     let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/' | '~');
     // A leading `~` is a home directory to the shell; inside a word, a literal.
     if !value.is_empty() && !value.starts_with('~') && value.chars().all(plain) {
         return value.to_owned();
     }
-    format!("'{}'", value.replace('\'', r"'\''"))
+    if super::printable::shown_as_is(value) {
+        return format!("'{}'", value.replace('\'', r"'\''"));
+    }
+    let mut octal = String::new();
+    for (at, byte) in value.bytes().enumerate() {
+        // A leading `-` would make the format an option to `printf`.
+        let literal = byte.is_ascii_graphic() && !matches!(byte, b'\'' | b'\\' | b'%');
+        if literal && !(at == 0 && byte == b'-') || byte == b' ' {
+            octal.push(char::from(byte));
+        } else {
+            let _ = std::fmt::Write::write_fmt(&mut octal, format_args!("\\{byte:03o}"));
+        }
+    }
+    format!("\"$(printf '{octal}')\"")
 }
 
 /// The two `tagOpt` values git acts on; it ignores any other.
@@ -594,16 +609,12 @@ pub(crate) fn first_remote(git: &Git) -> Result<Option<String>, CliError> {
     Ok(preferred_remote(&git.remote_names()?))
 }
 
+/// Names are git's, byte for byte: one may end in whitespace git accepts.
 fn preferred_remote(remotes: &[String]) -> Option<String> {
-    let remotes: Vec<&str> = remotes
-        .iter()
-        .map(|name| name.trim())
-        .filter(|name| !name.is_empty())
-        .collect();
-    if remotes.contains(&"origin") {
+    if remotes.iter().any(|name| name == "origin") {
         return Some(String::from("origin"));
     }
-    remotes.first().map(|name| (*name).to_owned())
+    remotes.first().cloned()
 }
 
 /// Peeled `^{}` suffixes are stripped so a peeled-only listing still yields
@@ -1382,6 +1393,12 @@ mod tests {
         assert_eq!(shell_quote(""), "''");
         assert_eq!(shell_quote("HEAD~1"), "HEAD~1");
         assert_eq!(shell_quote("~1"), "'~1'");
+        assert_eq!(shell_quote("\u{a0}up"), r#""$(printf '\302\240up')""#);
+        assert_eq!(shell_quote("-\u{a0}up"), r#""$(printf '\055\302\240up')""#);
+        assert_eq!(
+            shell_quote("a'b\u{202e}%"),
+            r#""$(printf 'a\047b\342\200\256\045')""#
+        );
         assert_eq!(
             shell_quote("HEAD@{2026-10-23 17:00:00 +0000}"),
             "'HEAD@{2026-10-23 17:00:00 +0000}'"
@@ -1465,6 +1482,6 @@ mod tests {
         assert_eq!(pick(&["extra", "origin"]).as_deref(), Some("origin"));
         assert_eq!(pick(&["upstream"]).as_deref(), Some("upstream"));
         assert_eq!(pick(&[]), None);
-        assert_eq!(pick(&["upstream\u{a0}"]).as_deref(), Some("upstream"));
+        assert_eq!(pick(&["upstream\u{a0}"]).as_deref(), Some("upstream\u{a0}"));
     }
 }

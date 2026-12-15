@@ -627,7 +627,7 @@ impl Git {
     }
 
     pub(super) fn remote_names(&self) -> Result<Vec<String>, CliError> {
-        Ok(log::parse_remote_names(&self.text(Op::RemoteNames)?))
+        Ok(log::parse_remote_names(&self.line(Op::RemoteNames)?))
     }
 
     pub(super) fn shallow(
@@ -1554,7 +1554,7 @@ impl Git {
         // read rather than hanging.
         let parsed = self.remote_names().and_then(|names| {
             let names: Vec<&str> = names.iter().map(String::as_str).collect();
-            let listing = self.text(Op::RemoteUrls)?;
+            let listing = self.line(Op::RemoteUrls)?;
             reach::parse_remote_urls(&listing, &names)
         });
         let mut cache = self

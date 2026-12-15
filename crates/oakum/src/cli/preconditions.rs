@@ -1800,7 +1800,8 @@ fn evaluate_remote(
         }
         return Err(CliError::unverified(format!(
             "unverified: remote {remote:?} advertises tags but none are reachable locally; \
-             run `git fetch --tags -- {remote}` (a prior fetch --no-tags leaves no local tagOpt to detect)"
+             run `git fetch --tags -- {}` (a prior fetch --no-tags leaves no local tagOpt to detect)",
+            tags::shell_quote(&remote)
         )));
     }
     let lookback = remote_lookback as usize;
@@ -1813,8 +1814,9 @@ fn evaluate_remote(
     }
     Err(CliError::unverified(format!(
         "unverified: newest local tags missing from remote {remote:?}: {}; \
-         push the tags (`git push --tags -- {remote}`) or confirm the remote did not drop them",
-        missing.join(", ")
+         push the tags (`git push --tags -- {}`) or confirm the remote did not drop them",
+        missing.join(", "),
+        tags::shell_quote(&remote)
     )))
 }
 

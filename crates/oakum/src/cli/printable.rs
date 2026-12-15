@@ -30,6 +30,11 @@ pub(super) fn for_terminal(text: &str) -> Cow<'_, str> {
     Cow::Owned(escaped)
 }
 
+/// Whether [`Printable`] leaves `text` as it is.
+pub(super) fn shown_as_is(text: &str) -> bool {
+    text.chars().all(|ch| shown_as_written(ch, false))
+}
+
 pub(super) fn say(mut out: impl Write, line: &str) -> io::Result<()> {
     writeln!(out, "{}", for_terminal(line))
 }
