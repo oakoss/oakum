@@ -514,4 +514,13 @@ mod tests {
         let stop = Path::new(r"\\?\C:\a\oakum\oakum\target\tmp\pin-npm");
         assert_eq!(super::find_manifest_dir(start, stop, "Cargo.toml"), None);
     }
+
+    #[test]
+    fn find_manifest_dir_stops_at_the_root_below_a_parent_workspace() {
+        let repo = crate::test_fixture::Fixture::new("workspace", "nested-repo");
+        std::fs::write(repo.container().join("Cargo.toml"), "[workspace]\n").unwrap();
+        let start = repo.join("sub");
+        std::fs::create_dir(&start).unwrap();
+        assert_eq!(super::find_manifest_dir(&start, &repo, "Cargo.toml"), None);
+    }
 }
