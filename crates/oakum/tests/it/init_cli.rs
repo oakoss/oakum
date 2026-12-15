@@ -1920,6 +1920,28 @@ fn pnpm_version_probe_failure_is_unverified_and_writes_nothing() {
     assert_no_oakum_files(&root);
 }
 
+/// A schema `init` may not read is not stale: it is refused, unverified,
+/// before anything is written.
+#[cfg(unix)]
+#[test]
+fn an_unreadable_schema_is_not_replaced() {
+    use crate::support::fixture::Sealed;
+    let root = temp_repo("unreadable-schema");
+    fs::create_dir(root.join(".changeset")).expect("changeset");
+    let schema = root.join(".changeset/_schema.json");
+    fs::write(&schema, oakum::config::schema_json()).expect("schema");
+    let output = {
+        let _sealed = Sealed::set(&schema, 0o000);
+        init(&root)
+    };
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "{stdout}{stderr}");
+    assert!(stderr.contains(".changeset/_schema.json"), "{stderr}");
+    assert!(!stdout.contains("replaced"), "{stdout}");
+    assert!(!root.join(".changeset/_config.toml").exists(), "{stdout}");
+}
+
 #[test]
 fn a_stale_schema_is_replaced_and_said_so() {
     let root = temp_repo("stale-schema");

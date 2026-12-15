@@ -102,9 +102,7 @@ pub(super) enum SchemaOutcome {
     Unchanged,
 }
 
-/// How `_schema.json` stands against the bundled schema, by bytes. A file
-/// that cannot be read counts as stale: the rename replaces it without
-/// reading, and reports if it cannot.
+/// How `_schema.json` stands against the bundled schema, by bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum SchemaState {
     Absent,
@@ -145,16 +143,15 @@ fn read_owned(dir: &Dir, path: &Path, rel: &str) -> Result<Owned, CliError> {
     Ok(Owned::Bytes(bytes))
 }
 
-pub(super) fn schema_state(dir: &Dir, path: &Path) -> SchemaState {
-    read_schema_state(dir, path).unwrap_or(SchemaState::Stale)
-}
-
-/// [`schema_state`] with the unreadable case kept apart, for a reader that
-/// replaces nothing and so must not call an unread file stale.
-fn read_schema_state(dir: &Dir, path: &Path) -> Result<SchemaState, CliError> {
+/// The committed schema against this binary's. A file that cannot be read is
+/// an error, never stale: a writer that replaced it would say it had
+/// regenerated a file it never looked at.
+pub(super) fn read_schema_state(dir: &Dir, path: &Path) -> Result<SchemaState, CliError> {
     match read_owned(dir, path, SCHEMA_REL)? {
         Owned::Absent => Ok(SchemaState::Absent),
-        Owned::NotRegular => Err(CliError::new("not a regular file")),
+        Owned::NotRegular => Err(CliError::new(format!(
+            "`{SCHEMA_REL}` is not a regular file"
+        ))),
         Owned::Bytes(bytes) if bytes == config::schema_json().as_bytes() => {
             Ok(SchemaState::Current)
         }
@@ -377,7 +374,7 @@ impl OwnedPlan {
     /// A path that exists but is not a regular file, or cannot be read.
     pub(super) fn probe(dir: &Dir) -> Result<Self, Box<dyn std::error::Error>> {
         let schema = if regular_file_exists(dir, SCHEMA_REL)? {
-            schema_state(dir, Path::new(SCHEMA_REL))
+            read_schema_state(dir, Path::new(SCHEMA_REL))?
         } else {
             SchemaState::Absent
         };
@@ -759,7 +756,7 @@ mod written_config {
 
 #[cfg(test)]
 mod schema_seam {
-    use super::{schema_state, write_schema, SchemaOutcome, SCHEMA_REL};
+    use super::{read_schema_state, write_schema, SchemaOutcome, SCHEMA_REL};
     use crate::test_fixture::Fixture;
     use cap_std::fs::Dir;
     use std::path::Path;
@@ -776,16 +773,16 @@ mod schema_seam {
         let dir = Dir::open_ambient_dir(&root, cap_std::ambient_authority()).expect("dir");
         let path = Path::new(SCHEMA_REL);
         assert_eq!(
-            write_schema(&dir, path, schema_state(&dir, path)).expect("first"),
+            write_schema(&dir, path, read_schema_state(&dir, path).expect("read")).expect("first"),
             SchemaOutcome::Created
         );
         assert_eq!(
-            write_schema(&dir, path, schema_state(&dir, path)).expect("again"),
+            write_schema(&dir, path, read_schema_state(&dir, path).expect("read")).expect("again"),
             SchemaOutcome::Unchanged
         );
         std::fs::write(root.join(SCHEMA_REL), "{\"stale\": true}\n").expect("stale");
         assert_eq!(
-            write_schema(&dir, path, schema_state(&dir, path)).expect("stale"),
+            write_schema(&dir, path, read_schema_state(&dir, path).expect("read")).expect("stale"),
             SchemaOutcome::Replaced
         );
         assert_eq!(

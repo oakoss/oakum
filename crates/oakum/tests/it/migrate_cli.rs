@@ -5020,6 +5020,37 @@ fn a_schema_that_is_a_symlink_refuses_before_any_write() {
     assert!(!config_path(&root).exists());
 }
 
+/// A schema `migrate` may not read is not stale: it is refused, unverified,
+/// before anything is written.
+#[cfg(unix)]
+#[test]
+fn an_unreadable_schema_is_refused_before_any_write() {
+    use crate::support::fixture::Sealed;
+    let root = temp_repo("schema-unreadable");
+    cargo_package(&root, "core", "0.1.0");
+    fs::create_dir(root.join(".changeset")).expect("dir");
+    let schema = root.join(".changeset/_schema.json");
+    fs::write(&schema, "{}\n").expect("schema");
+    fs::write(
+        root.join(".changeset/feat.md"),
+        "---\n\"core\": minor\n---\nnote\n",
+    )
+    .expect("bump");
+    fs::write(root.join(".changeset/config.json"), "{}").expect("config");
+    let output = {
+        let _sealed = Sealed::set(&schema, 0o000);
+        migrate(&root)
+    };
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains(".changeset/_schema.json"), "{stderr}");
+    assert_eq!(
+        fs::read_to_string(root.join(".changeset/feat.md")).expect("bump"),
+        "---\n\"core\": minor\n---\nnote\n"
+    );
+    assert!(!config_path(&root).exists());
+}
+
 /// A three-member all-private workspace tagged the way a changesets or bumpy
 /// monorepo tags: `<name>@<version>`.
 fn tagged_monorepo(label: &str, tags: &[(&str, &str)]) -> Fixture {
