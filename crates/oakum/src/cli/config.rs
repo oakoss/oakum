@@ -523,9 +523,12 @@ mod tests {
         }
         #[cfg(windows)]
         {
-            // `_config.toml` is the only file symlink this suite creates;
-            // every other link is a directory (including dangling `.changeset`).
-            if link.file_name().is_some_and(|name| name == "_config.toml") {
+            // A dangling link takes its kind from its name: `_config.toml` is
+            // a file, anything else (`.changeset` included) a directory.
+            let target = link
+                .parent()
+                .map_or_else(|| original.to_path_buf(), |parent| parent.join(original));
+            if target.is_file() || link.file_name().is_some_and(|name| name == "_config.toml") {
                 std::os::windows::fs::symlink_file(original, link)
             } else {
                 std::os::windows::fs::symlink_dir(original, link)
@@ -1044,6 +1047,9 @@ mod tests {
         }
     }
 
+    // Windows folds `..` in an absolute link target as text, so `away` is
+    // never walked there.
+    #[cfg(unix)]
     #[test]
     fn a_link_inside_that_leaves_is_named_past_an_absolute_link() {
         let fixture = fixture("absolute-past-leaving");
