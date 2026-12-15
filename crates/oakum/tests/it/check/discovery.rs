@@ -624,15 +624,12 @@ fn a_manifest_link_to_nothing_cargo_climbs_past_is_skipped() {
     let workspace = "[workspace]\nmembers = [\"crates/a\"]\nresolver = \"2\"\n";
     for label in ["outside-above-member", "partway-without-manifest"] {
         let root = pinned_repo(&format!("skipped-{label}"));
+        // A real root workspace keeps cargo's climb inside the fixture.
         let from = if label == "outside-above-member" {
-            symlink("../nowhere-outside.toml", root.join("Cargo.toml")).expect("dangling out");
-            fs::create_dir_all(root.join("crates/a/src")).expect("member dir");
-            fs::write(root.join("crates/a/src/lib.rs"), "").expect("lib");
-            fs::write(
-                root.join("crates/a/Cargo.toml"),
-                "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
-            )
-            .expect("plain member");
+            fs::write(root.join("Cargo.toml"), workspace).expect("workspace");
+            cargo_member(&root, "crates/a", "a");
+            symlink("../../nowhere-outside.toml", root.join("crates/Cargo.toml"))
+                .expect("dangling out");
             root.join("crates/a")
         } else {
             fs::write(root.join("Cargo.toml"), workspace).expect("workspace");
