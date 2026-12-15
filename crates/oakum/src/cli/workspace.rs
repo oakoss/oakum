@@ -196,15 +196,22 @@ pub(super) fn refuse_unreadable_markers(repo: &Repository, cwd: &Path) -> Result
         let mut dir = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
         loop {
             let candidate = dir.join(name);
+            let needed = std::fs::symlink_metadata(&candidate).is_ok_and(|meta| meta.is_symlink())
+                && !(name == "package.json" && listed(&dir));
+            let relative = candidate.strip_prefix(&root).ok().filter(|_| needed);
+            // Before the file is taken: cargo and pnpm read one outside the
+            // repository, which `version` then cannot write through.
+            if let Some(fault) = relative.and_then(|relative| {
+                dangling_at(repo.dir(), relative).or_else(|| {
+                    walked_fault(repo.dir(), relative, Absolute::FollowedInside(repo.path()))
+                })
+            }) {
+                return Err(fault.refuse("oakum looks for the workspace"));
+            }
             if candidate.is_file() {
                 break;
             }
-            let needed = std::fs::symlink_metadata(&candidate).is_ok_and(|meta| meta.is_symlink())
-                && !(name == "package.json" && listed(&dir));
-            if let (true, Ok(relative)) = (needed, candidate.strip_prefix(&root)) {
-                if let Some(fault) = dangling_at(repo.dir(), relative) {
-                    return Err(fault.refuse("oakum looks for the workspace"));
-                }
+            if let Some(relative) = relative {
                 if let Found::Broken(fault @ LinkFault::Unfollowed(_)) =
                     read_resolved(repo.dir(), relative)?
                 {

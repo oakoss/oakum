@@ -120,7 +120,8 @@ fn an_unfollowable_manifest_link_is_refused_not_absent() {
     };
     for (label, named) in [
         ("loop", "`Cargo.toml` is a symlink loop"),
-        ("outside", "an absolute path, which oakum does not follow"),
+        // `version`'s cap-std read meets it first and names it its own way.
+        ("outside", "`Cargo.toml` is a symlink to `"),
         ("member-loop", "`crates/a/Cargo.toml` is a symlink loop"),
     ] {
         let root = pinned_repo(&format!("unfollowable-{label}"));
@@ -529,37 +530,39 @@ fn a_nested_workspace_is_judged_by_its_own_members() {
     assert!(!stderr.contains("symlink loop"), "{stdout}{stderr}");
 }
 
-/// cargo reads a root manifest linked out of the repository, so the members
-/// check reads it the same way.
+/// cargo and pnpm read a workspace marker linked out of the repository, but
+/// `version` cannot write through it, so discovery refuses it for every
+/// command alike.
 #[cfg(unix)]
 #[test]
-fn a_root_manifest_linked_out_of_the_repository_is_read() {
-    for (label, members) in [
-        ("clean", "[\"crates/a\"]"),
-        ("dangling", "[\"crates/a\", \"crates/c\"]"),
+fn a_workspace_marker_linked_out_of_the_repository_is_refused() {
+    for (name, body) in [
+        (
+            "Cargo.toml",
+            "[workspace]\nmembers = [\"crates/a\"]\nresolver = \"2\"\n",
+        ),
+        ("pnpm-workspace.yaml", "packages:\n  - packages/*\n"),
     ] {
-        let root = pinned_repo(&format!("external-root-manifest-{label}"));
-        let outside = sibling(&root, "external-Cargo.toml");
-        fs::write(
-            &outside,
-            format!("[workspace]\nmembers = {members}\nresolver = \"2\"\n"),
-        )
-        .expect("outside manifest");
-        symlink(&outside, root.join("Cargo.toml")).expect("link");
+        let root = pinned_repo(&format!("external-marker-{name}"));
         cargo_member(&root, "crates/a", "a");
-        if label == "dangling" {
-            symlink("../missing", root.join("crates/c")).expect("dangling");
-        }
-        commit(&root, "init");
-        let (code, stdout, stderr) = oakum_exit(&root, &["status"]);
-        if label == "clean" {
-            assert_eq!(code, Some(0), "{stdout}{stderr}");
-        } else {
-            assert_eq!(code, Some(1), "{stdout}{stderr}");
-            assert!(
-                stderr.contains("`crates/c` is a symlink to `../missing`"),
-                "{stderr}"
-            );
+        let outside = sibling(&root, &format!("external-{name}"));
+        fs::write(&outside, body).expect("outside marker");
+        let outside_name = outside.file_name().expect("name").to_string_lossy();
+        for (form, target) in [
+            ("absolute", outside.display().to_string()),
+            ("relative", format!("../{outside_name}")),
+        ] {
+            let _ = fs::remove_file(root.join(name));
+            symlink(&target, root.join(name)).expect("link");
+            commit(&root, form);
+            // A cap-std read in `version` meets the absolute form first and
+            // names it as one it does not follow; the link and fix agree.
+            for named in [
+                format!("`{name}` is a symlink to `{target}`, "),
+                String::from("point the link at a path inside the repository"),
+            ] {
+                refused_naming(&root, &["check", "status", "version"], &named);
+            }
         }
     }
 }
