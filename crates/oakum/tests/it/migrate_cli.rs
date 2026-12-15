@@ -3960,8 +3960,8 @@ exit 0
     assert!(!stderr.contains("unverified"), "{stderr}");
 }
 
-/// With changesets answering, oakum plans only after it writes; a project it
-/// cannot read leaves an npm release unverified there too (ADR-0046).
+/// A project oakum cannot read leaves an npm release unverified (ADR-0046),
+/// refused before anything is written even when changesets answers.
 #[cfg(unix)]
 #[test]
 fn changesets_beside_an_unread_project_exits_unverified() {

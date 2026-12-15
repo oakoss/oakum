@@ -4160,8 +4160,8 @@ fn version_drops_cascade_into_an_excluded_dependent() {
     assert_consumed(&root);
 }
 
-/// A managed leaf must not release solely because cascade walked through an
-/// excluded intermediate that would have bumped in an unfiltered plan.
+/// The excluded intermediate keeps its own version; the managed leaf above it
+/// releases, since it builds `core` in through it (ADR-0046).
 #[test]
 fn version_cascades_through_an_excluded_intermediate() {
     let root = temp_repo("exclude-mid-cascade");

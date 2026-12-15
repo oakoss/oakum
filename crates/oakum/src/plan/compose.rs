@@ -127,7 +127,7 @@ impl fmt::Display for ComposeError {
                 let named: Vec<String> = ids.iter().map(ToString::to_string).collect();
                 write!(
                     f,
-                    "{} take each other through pnpm projects with no version, so none can release after the others; give one of the projects between them a `version`, or drop one of the links",
+                    "{} take each other through pnpm projects with no version, so none can release after the others; drop one of the links that closes the loop",
                     named.join(", ")
                 )
             }
@@ -1294,8 +1294,8 @@ mod tests {
     }
 
     /// `cli` takes `lib` through `glue`, a pnpm project with no version; with
-    /// a manifest oakum cannot read, the walk past `glue` cannot finish, while
-    /// a release reaching only managed packages still plans.
+    /// a manifest oakum cannot read, any npm release may cross it and cannot
+    /// plan, while a Cargo release still does.
     #[test]
     fn a_cascade_through_a_project_with_no_version_needs_every_manifest_read() {
         use crate::plan::workspace::{PassThrough, UnreadManifests};
@@ -1457,9 +1457,9 @@ mod tests {
             "`c` only sits above the loop"
         );
         assert!(
-            refused.to_string().ends_with(
-                "give one of the projects between them a `version`, or drop one of the links"
-            ),
+            refused
+                .to_string()
+                .ends_with("drop one of the links that closes the loop"),
             "{refused}"
         );
     }
