@@ -163,6 +163,7 @@ pub(super) fn run(args: &MigrateArgs) -> Result<(), CliError> {
         workspace.as_ref(),
     )?;
     let before_files = prepared.bump_files();
+    refuse_an_unverified_plan(workspace.as_ref(), &before_files, versioning, knope)?;
     let before = resolve_before_proof(
         &repo,
         workspace.as_ref(),
@@ -776,6 +777,20 @@ enum BeforeProof {
     },
 }
 
+/// A plan oakum cannot verify refuses before anything is written, under the
+/// versioning the migration writes; any other failure surfaces after the write.
+fn refuse_an_unverified_plan(
+    workspace: Option<&Workspace>,
+    files: &[BumpFile],
+    versioning: Versioning,
+    knope: bool,
+) -> Result<(), CliError> {
+    match workspace.map(|workspace| compose_plan(workspace, files, versioning, knope)) {
+        Some(Err(err)) if err.is_unverified() => Err(err),
+        _ => Ok(()),
+    }
+}
+
 fn resolve_before_proof(
     repo: &super::repository::Repository,
     workspace: Option<&Workspace>,
@@ -919,8 +934,9 @@ fn conclude_plan_comparison(
         }
         (_, _, AfterPlan::Failed(err)) => {
             say_out("plan comparison: failed to recompute");
-            return Err(CliError::new(format!(
-                "failed to recompute the release plan: {err}"
+            return Err(err.recast(format!(
+                "failed to recompute the release plan: {}",
+                err.detail()
             )));
         }
         _ => false,
@@ -1104,8 +1120,10 @@ fn compose_plan(
         }
     }
     let intent = aggregate(files);
-    compose(workspace, &intent, |_| versioning, CascadeAs::Patch)
-        .map_err(|err| CliError::new(err.to_string()))
+    compose(workspace, &intent, |_| versioning, CascadeAs::Patch).map_err(|err| match err {
+        oakum::plan::ComposeError::Unread(unread) => CliError::from(unread),
+        err => CliError::new(err.to_string()),
+    })
 }
 
 fn same_bump_file(left: &str, right: &str) -> bool {

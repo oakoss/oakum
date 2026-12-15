@@ -296,6 +296,7 @@ pub(super) fn compose_plan(
     )
     .map_err(|err| match err {
         ComposeError::Unmanaged(id) => CliError::new(intent_names_unmanaged(&id.name)),
+        ComposeError::Unread(unread) => CliError::from(unread),
         err => CliError::new(err.to_string()),
     })
 }

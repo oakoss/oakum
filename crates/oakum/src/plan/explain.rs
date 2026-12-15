@@ -5,6 +5,7 @@
 //! from those bumps, including decisions not to cascade. States the reason for
 //! a skip; does not warn when a library correctly stays put.
 
+use alloc::collections::BTreeSet;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt;
@@ -74,11 +75,24 @@ pub enum ExplainEntry {
         published_range: Option<DeclaredRange>,
         action: EdgeAction,
     },
+    /// A hop a cascade took past what oakum does not version (ADR-0046): onto
+    /// a pnpm project with no version, whose edges oakum knows by name only,
+    /// or out of an unversioned node along a path compose recorded.
+    Carried {
+        trigger: PackageId,
+        dependent: PackageId,
+        action: EdgeAction,
+    },
 }
 
 impl fmt::Display for ExplainEntry {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Carried {
+                trigger,
+                dependent,
+                action,
+            } => write!(f, "edge {trigger} → {dependent} (carried) → {action}"),
             Self::Bump {
                 id,
                 from,
@@ -146,8 +160,11 @@ pub enum EdgeAction {
     SkipRangeSatisfied,
     /// Install-time edge with no declaration at the last reachable tag.
     SkipNoPublishedRange,
-    /// The edge fires onto a package the config does not version.
-    SkipUnmanaged,
+    /// The edge fires onto a package the config does not version, and the
+    /// cascade carries on along the runtime edges onto that package.
+    CarryUnmanaged,
+    /// [`EdgeAction::CarryUnmanaged`] onto a node no planned cascade went past.
+    CarryUnmanagedNowhere,
 }
 
 impl fmt::Display for EdgeAction {
@@ -158,7 +175,10 @@ impl fmt::Display for EdgeAction {
             Self::SkipNotRuntime => f.write_str("skip (not runtime)"),
             Self::SkipRangeSatisfied => f.write_str("skip (range still satisfied)"),
             Self::SkipNoPublishedRange => f.write_str("skip (no declared range)"),
-            Self::SkipUnmanaged => f.write_str("skip (not version-managed)"),
+            Self::CarryUnmanaged => f.write_str("carry on (not version-managed)"),
+            Self::CarryUnmanagedNowhere => {
+                f.write_str("carry on (not version-managed); the plan took no path past it")
+            }
         }
     }
 }
@@ -187,6 +207,23 @@ where
     R: FnMut(&Package, &Dependency) -> Option<DeclaredRange>,
 {
     let mut entries = Vec::new();
+    // A firing edge the plan has no package for is one compose carried on
+    // past; only a cascade that bumps carries.
+    let bumps = cascade_as.bump_level().is_some();
+    // Every node on a path the plan took; it went past no other.
+    let taken: BTreeSet<&PackageId> = plan
+        .changes()
+        .values()
+        .filter_map(PlannedChange::carried)
+        .flat_map(|(_, via)| via)
+        .collect();
+    let carry = |onto: &PackageId| {
+        if taken.contains(onto) {
+            EdgeAction::CarryUnmanaged
+        } else {
+            EdgeAction::CarryUnmanagedNowhere
+        }
+    };
 
     for change in plan.changes().values() {
         entries.push(bump_entry(change));
@@ -199,14 +236,63 @@ where
                 edge_entry(change, dependent, edge, cascade_as, &mut published_range_of);
             if let ExplainEntry::Edge { action, .. } = &mut entry {
                 if matches!(action, EdgeAction::Cascade(_)) && plan.get(dependent.id()).is_none() {
-                    *action = EdgeAction::SkipUnmanaged;
+                    *action = carry(dependent.id());
                 }
             }
             entries.push(entry);
         }
+        if bumps {
+            entries.extend(
+                projects_taking(workspace, change.id())
+                    .into_iter()
+                    .map(|project| ExplainEntry::Carried {
+                        trigger: change.id().clone(),
+                        action: carry(&project),
+                        dependent: project,
+                    }),
+            );
+        }
+    }
+
+    // Past its first edge, a carried cascade is the path compose recorded.
+    let mut hops = BTreeSet::new();
+    for change in plan.changes().values() {
+        let Some((trigger, via)) = change.carried() else {
+            continue;
+        };
+        let Some((last, between)) = via.split_last() else {
+            continue;
+        };
+        let mut at = core::iter::once(trigger).chain(between).peekable();
+        while let Some(from) = at.next() {
+            let to = at.peek().copied().unwrap_or(last);
+            if from != trigger && hops.insert((from.clone(), to.clone())) {
+                entries.push(ExplainEntry::Carried {
+                    trigger: from.clone(),
+                    dependent: to.clone(),
+                    action: EdgeAction::CarryUnmanaged,
+                });
+            }
+        }
+        entries.push(ExplainEntry::Carried {
+            trigger: last.clone(),
+            dependent: change.id().clone(),
+            action: fire_action(cascade_as),
+        });
     }
 
     Explain { entries }
+}
+
+/// The pnpm projects with no version that take `id`, as compose's walk reads
+/// them from [`Workspace::runtime_dependent_nodes`].
+fn projects_taking(workspace: &Workspace, id: &PackageId) -> Vec<PackageId> {
+    workspace
+        .pass_through()
+        .iter()
+        .filter(|project| project.takes.contains(id))
+        .map(|project| project.id.clone())
+        .collect()
 }
 
 fn bump_entry(change: &PlannedChange) -> ExplainEntry {
@@ -355,6 +441,11 @@ mod tests {
                     dependent,
                     action,
                     ..
+                }
+                | ExplainEntry::Carried {
+                    trigger,
+                    dependent,
+                    action,
                 } => Some((trigger, dependent, action)),
                 ExplainEntry::Bump { .. } => None,
             })
@@ -375,7 +466,7 @@ mod tests {
                     dependent: d,
                     ..
                 } => t == trigger && d == dependent,
-                ExplainEntry::Bump { .. } => false,
+                ExplainEntry::Bump { .. } | ExplainEntry::Carried { .. } => false,
             })
             .expect("edge entry")
     }
@@ -409,7 +500,7 @@ mod tests {
                 assert_eq!(*action, EdgeAction::SkipRangeSatisfied);
                 assert!(published_range.is_some());
             }
-            ExplainEntry::Bump { .. } => panic!("expected edge"),
+            ExplainEntry::Bump { .. } | ExplainEntry::Carried { .. } => panic!("expected edge"),
         }
 
         let text = explain.to_string();
@@ -447,7 +538,7 @@ mod tests {
                 assert!(published_range.is_none());
                 assert_eq!(*action, EdgeAction::Cascade(BumpLevel::Patch));
             }
-            ExplainEntry::Bump { .. } => panic!("expected edge"),
+            ExplainEntry::Bump { .. } | ExplainEntry::Carried { .. } => panic!("expected edge"),
         }
 
         let text = explain.to_string();
@@ -619,7 +710,7 @@ mod tests {
                 assert_eq!(*action, EdgeAction::Cascade(BumpLevel::Patch));
                 assert_eq!(*published_range, Some(DeclaredRange::PathLinked));
             }
-            ExplainEntry::Bump { .. } => panic!("expected edge"),
+            ExplainEntry::Bump { .. } | ExplainEntry::Carried { .. } => panic!("expected edge"),
         }
         let text = explain.to_string();
         assert!(text.contains("always"), "{text}");
@@ -651,7 +742,7 @@ mod tests {
                 assert_eq!(*decision, CascadeDecision::IfRangeUnsatisfied);
                 assert_eq!(*action, EdgeAction::Cascade(BumpLevel::Patch));
             }
-            ExplainEntry::Bump { .. } => panic!("expected edge"),
+            ExplainEntry::Bump { .. } | ExplainEntry::Carried { .. } => panic!("expected edge"),
         }
         let text = explain.to_string();
         assert!(text.contains("if-range-unsatisfied"), "{text}");
@@ -703,7 +794,7 @@ mod tests {
                 assert!(published_range.is_none());
                 assert_eq!(*action, EdgeAction::Cascade(BumpLevel::Patch));
             }
-            ExplainEntry::Bump { .. } => panic!("expected edge"),
+            ExplainEntry::Bump { .. } | ExplainEntry::Carried { .. } => panic!("expected edge"),
         }
     }
 
@@ -746,7 +837,7 @@ mod tests {
                 assert_eq!(*decision, CascadeDecision::IfRangeUnsatisfied);
                 assert_eq!(*action, EdgeAction::SkipRangeSatisfied);
             }
-            ExplainEntry::Bump { .. } => panic!("expected edge"),
+            ExplainEntry::Bump { .. } | ExplainEntry::Carried { .. } => panic!("expected edge"),
         }
     }
 
@@ -812,33 +903,210 @@ mod tests {
     }
 
     #[test]
-    fn a_cascade_onto_an_unmanaged_package_reads_as_unversioned() {
+    fn a_cascade_onto_an_unmanaged_package_carries_on_to_the_one_above() {
+        let bin = ResolvesDependenciesAt::Build(BuildResolution::BinaryTarget);
+        let normal = || DependencyKind::cargo(CargoKind::Normal);
         let workspace = Workspace::new([
             package(cargo("core"), ResolvesDependenciesAt::Install, vec![]),
-            package(
-                cargo("cli"),
-                ResolvesDependenciesAt::Build(BuildResolution::BinaryTarget),
-                vec![edge(
-                    cargo("core"),
-                    DependencyKind::cargo(CargoKind::Normal),
-                )],
-            ),
+            package(cargo("glue"), bin, vec![edge(cargo("core"), normal())]),
+            package(cargo("cli"), bin, vec![edge(cargo("glue"), normal())]),
         ])
         .expect("workspace");
+        let managed = |package: &Package| *package.id() != cargo("glue");
+        let traced = |cascade_as| {
+            let plan = compose_managed(
+                &workspace,
+                &intent(vec![(cargo("core"), BumpLevel::Patch)]),
+                |_| Versioning::ZeroMajor,
+                cascade_as,
+                managed,
+            )
+            .expect("intent is managed");
+            explain_plan(&workspace, &plan, cascade_as, |_, edge| {
+                Some(edge.range.clone())
+            })
+        };
+
+        let rewrite_only = traced(CascadeAs::None);
+        assert_eq!(
+            edge_actions(&rewrite_only),
+            [(&cargo("core"), &cargo("glue"), &EdgeAction::RewriteOnly)],
+            "nothing carries when nothing cascades"
+        );
+
+        let explain = traced(CascadeAs::Patch);
+        let actions: Vec<(&str, &str, &EdgeAction)> = edge_actions(&explain)
+            .into_iter()
+            .map(|(from, to, action)| (from.name.as_str(), to.name.as_str(), action))
+            .collect();
+        assert_eq!(
+            actions,
+            [
+                ("core", "glue", &EdgeAction::CarryUnmanaged),
+                ("glue", "cli", &EdgeAction::Cascade(BumpLevel::Patch)),
+            ]
+        );
+        assert!(explain
+            .to_string()
+            .contains("carry on (not version-managed)"));
+    }
+
+    /// `core` and a pnpm project with no version, `glue`, that takes it and
+    /// is taken by each of `taken_by`; a patch to `core` under `cascade_as`.
+    fn traced_through_glue(taken_by: &[&str], cascade_as: CascadeAs) -> Explain {
+        let npm = |name: &str| PackageId::new(Ecosystem::Npm, name);
+        let names: BTreeSet<&str> = ["core"].iter().chain(taken_by).copied().collect();
+        let workspace = Workspace::new(names.into_iter().map(|name| {
+            Package::new(
+                npm(name),
+                Version::new(0, 1, 0),
+                ResolvesDependenciesAt::Install,
+                true,
+                vec![],
+            )
+        }))
+        .expect("workspace")
+        .with_pass_through(vec![crate::plan::workspace::PassThrough {
+            id: npm("glue"),
+            dir: "glue".into(),
+            takes: vec![npm("core")],
+            taken_by: taken_by.iter().map(|by| npm(by)).collect(),
+        }])
+        .expect("pass-through");
         let plan = compose_managed(
             &workspace,
-            &intent(vec![(cargo("core"), BumpLevel::Patch)]),
+            &intent(vec![(npm("core"), BumpLevel::Patch)]),
+            |_| Versioning::ZeroMajor,
+            cascade_as,
+            |_| true,
+        )
+        .expect("plan");
+        explain_plan(&workspace, &plan, cascade_as, |_, _| None)
+    }
+
+    /// Each hop of a carried cascade is the one compose took, whatever the
+    /// projects are named and whatever else reaches them.
+    #[test]
+    fn a_carried_cascade_is_traced_along_the_path_compose_took() {
+        use crate::plan::workspace::PassThrough;
+        let npm = |name: &str| PackageId::new(Ecosystem::Npm, name);
+        let project = |name: &str, takes: &[&str], taken_by: &[&str]| PassThrough {
+            id: npm(name),
+            dir: name.into(),
+            takes: takes.iter().map(|on| npm(on)).collect(),
+            taken_by: taken_by.iter().map(|by| npm(by)).collect(),
+        };
+        let landing = |names: &[&str], projects: Vec<PassThrough>, released: &str| {
+            let workspace = Workspace::new(names.iter().map(|name| {
+                Package::new(
+                    npm(name),
+                    Version::new(0, 1, 0),
+                    ResolvesDependenciesAt::Install,
+                    true,
+                    vec![],
+                )
+            }))
+            .expect("workspace")
+            .with_pass_through(projects)
+            .expect("pass-through");
+            let plan = compose_managed(
+                &workspace,
+                &intent(vec![(npm(released), BumpLevel::Patch)]),
+                |_| Versioning::ZeroMajor,
+                CascadeAs::Patch,
+                |_| true,
+            )
+            .expect("plan");
+            explain_plan(&workspace, &plan, CascadeAs::Patch, |_, _| None)
+                .entries()
+                .iter()
+                .filter_map(|entry| match entry {
+                    ExplainEntry::Carried {
+                        trigger,
+                        dependent,
+                        action: EdgeAction::Cascade(_),
+                    } => Some((trigger.name.clone(), dependent.name.clone())),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let hop = |from: &str, to: &str| vec![(String::from(from), String::from(to))];
+
+        assert_eq!(
+            landing(
+                &["mid", "cli"],
+                vec![project("glue", &["mid", "cli"], &["cli"])],
+                "mid"
+            ),
+            hop("glue", "cli"),
+            "`cli` taking the project back hides nothing"
+        );
+
+        // `a` and `b` both reach `glue`, and the plan names `cli` from `a`:
+        // the plan still went past `glue` for `b`'s hop onto it.
+        let workspace = Workspace::new(["a", "b", "cli"].map(|name| {
+            Package::new(
+                npm(name),
+                Version::new(0, 1, 0),
+                ResolvesDependenciesAt::Install,
+                true,
+                vec![],
+            )
+        }))
+        .expect("workspace")
+        .with_pass_through(vec![project("glue", &["a", "b"], &["cli"])])
+        .expect("pass-through");
+        let plan = compose_managed(
+            &workspace,
+            &intent(vec![
+                (npm("a"), BumpLevel::Patch),
+                (npm("b"), BumpLevel::Patch),
+            ]),
             |_| Versioning::ZeroMajor,
             CascadeAs::Patch,
-            |package| *package.id() != cargo("cli"),
+            |_| true,
         )
-        .expect("intent is managed");
+        .expect("plan");
+        let explain = explain_plan(&workspace, &plan, CascadeAs::Patch, |_, _| None);
+        assert!(
+            !edge_actions(&explain)
+                .iter()
+                .any(|(_, _, action)| **action == EdgeAction::CarryUnmanagedNowhere),
+            "{explain}"
+        );
+        for first in ["m", "y"] {
+            assert_eq!(
+                landing(
+                    &["b", "core"],
+                    vec![
+                        project(first, &["core"], &[]),
+                        project("x", &[first, "b"], &["core"]),
+                    ],
+                    "b"
+                ),
+                hop("x", "core"),
+                "with the other project named `{first}`"
+            );
+        }
+    }
 
-        let unmanaged = explain_plan(&workspace, &plan, CascadeAs::Patch, |_, edge| {
-            Some(edge.range.clone())
-        });
-        assert_eq!(edge_actions(&unmanaged)[0].2, &EdgeAction::SkipUnmanaged);
-        assert!(unmanaged.to_string().contains("skip (not version-managed)"));
+    #[test]
+    fn a_hop_through_a_project_lands_only_where_compose_cascades() {
+        let npm = |name: &str| PackageId::new(Ecosystem::Npm, name);
+        assert_eq!(
+            edge_actions(&traced_through_glue(&["cli"], CascadeAs::None)),
+            [],
+            "a managed `cli` above the project is not read as unversioned"
+        );
+        assert_eq!(
+            edge_actions(&traced_through_glue(&["core"], CascadeAs::Patch)),
+            [(
+                &npm("core"),
+                &npm("glue"),
+                &EdgeAction::CarryUnmanagedNowhere
+            )],
+            "the hop back onto `core` cascades nothing"
+        );
     }
 
     #[test]
@@ -891,7 +1159,7 @@ mod tests {
                     action,
                     ..
                 } => Some((kind.clone(), target.as_deref(), action)),
-                ExplainEntry::Bump { .. } => None,
+                ExplainEntry::Bump { .. } | ExplainEntry::Carried { .. } => None,
             })
             .collect();
         assert_eq!(edges.len(), 2);
@@ -930,11 +1198,37 @@ mod tests {
         }
     }
 
+    /// Whether fired edges lead from `trigger` to `id` through packages
+    /// `managed` rejects only.
+    fn carried_to(
+        fired: &BTreeMap<(&PackageId, &PackageId), bool>,
+        trigger: &PackageId,
+        id: &PackageId,
+        managed: &dyn Fn(&PackageId) -> bool,
+    ) -> bool {
+        let mut seen = BTreeSet::from([trigger]);
+        let mut at = vec![trigger];
+        while let Some(from) = at.pop() {
+            for ((_, to), _) in fired
+                .iter()
+                .filter(|((source, _), lands)| *source == from && **lands)
+            {
+                if *to == id {
+                    return true;
+                }
+                if !managed(to) && seen.insert(*to) {
+                    at.push(*to);
+                }
+            }
+        }
+        false
+    }
+
     /// Whether `explain` and the `plan` it explains tell one story: each
     /// package requests the higher of its intent and, when an edge explain
     /// fires reaches it and `managed` accepts it, `cascade_as`; a cascade names
-    /// a trigger whose edge fired; and an edge read as unmanaged lands on a
-    /// package `managed` rejects.
+    /// a trigger whose fired edges reach it through unmanaged packages only;
+    /// and an edge read as unmanaged lands on a package `managed` rejects.
     fn disagreement(
         workspace: &Workspace,
         intent: &BTreeMap<PackageId, AggregatedBump>,
@@ -945,23 +1239,35 @@ mod tests {
     ) -> Option<String> {
         let mut fired: BTreeMap<(&PackageId, &PackageId), bool> = BTreeMap::new();
         for entry in &explain.entries {
-            let ExplainEntry::Edge {
+            let (ExplainEntry::Edge {
                 trigger,
                 dependent,
                 action,
                 ..
-            } = entry
+            }
+            | ExplainEntry::Carried {
+                trigger,
+                dependent,
+                action,
+            }) = entry
             else {
                 continue;
             };
-            if *action == EdgeAction::SkipUnmanaged && managed(dependent) {
+            if matches!(
+                action,
+                EdgeAction::CarryUnmanaged | EdgeAction::CarryUnmanagedNowhere
+            ) && managed(dependent)
+            {
                 return Some(alloc::format!(
                     "{trigger} -> {dependent} read as unmanaged onto a managed package"
                 ));
             }
             let lands = matches!(
                 action,
-                EdgeAction::Cascade(_) | EdgeAction::RewriteOnly | EdgeAction::SkipUnmanaged
+                EdgeAction::Cascade(_)
+                    | EdgeAction::RewriteOnly
+                    | EdgeAction::CarryUnmanaged
+                    | EdgeAction::CarryUnmanagedNowhere
             );
             *fired.entry((trigger, dependent)).or_default() |= lands;
         }
@@ -979,7 +1285,7 @@ mod tests {
                 && match planned.map(PlannedChange::source) {
                     Some(ChangeSource::Intent) => intended.is_some(),
                     Some(ChangeSource::Cascade { trigger }) => {
-                        intended.is_none() && fired.get(&(trigger, id)).copied().unwrap_or(false)
+                        intended.is_none() && carried_to(&fired, trigger, id, managed)
                     }
                     None => true,
                 };

@@ -3960,6 +3960,77 @@ exit 0
     assert!(!stderr.contains("unverified"), "{stderr}");
 }
 
+/// A project oakum cannot read leaves an npm release unverified (ADR-0046),
+/// refused before anything is written even when changesets answers.
+#[cfg(unix)]
+#[test]
+fn changesets_beside_an_unread_project_exits_unverified() {
+    let root = temp_repo("changeset-shim-unread");
+    fs::write(
+        root.join("package.json"),
+        "{\"name\":\"root\",\"private\":true}\n",
+    )
+    .expect("root");
+    fs::write(
+        root.join("pnpm-workspace.yaml"),
+        "packages:\n  - 'packages/*'\n",
+    )
+    .expect("workspace");
+    for (dir, file, text) in [
+        (
+            "core",
+            "package.json",
+            r#"{"name":"core","version":"1.0.0"}"#,
+        ),
+        ("glue", "package.yaml", "name: glue\nprivate: true"),
+    ] {
+        fs::create_dir_all(root.join("packages").join(dir)).expect("project");
+        fs::write(
+            root.join("packages").join(dir).join(file),
+            format!("{text}\n"),
+        )
+        .expect("manifest");
+    }
+    fs::create_dir(root.join(".changeset")).expect("dir");
+    fs::write(root.join(".changeset/config.json"), "{}").expect("config");
+    fs::write(
+        root.join(".changeset/feat.md"),
+        "---\ncore: patch\n---\nnote\n",
+    )
+    .expect("bump");
+    let shim_dir = path_shim(
+        &root,
+        "changeset",
+        r#"#!/bin/sh
+out=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --output) out="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+printf '%s\n' '{"releases":[{"name":"core","type":"patch","oldVersion":"1.0.0","newVersion":"1.0.1"}]}' > "$out"
+exit 0
+"#,
+    );
+    let output = migrate_with_path(&root, &shim_dir);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(
+        output.status.code(),
+        Some(2),
+        "stdout={stdout}\nstderr={stderr}"
+    );
+    assert!(
+        stderr.contains("oakum does not read `packages/glue/package.yaml`"),
+        "stdout={stdout}\nstderr={stderr}"
+    );
+    assert!(
+        !root.join(".changeset/_config.toml").exists(),
+        "refused before writing: stdout={stdout}\nstderr={stderr}"
+    );
+}
+
 /// A tool that answers and exits while something it started still holds its
 /// output has not finished answering: the plan it wrote is not trusted.
 #[cfg(unix)]

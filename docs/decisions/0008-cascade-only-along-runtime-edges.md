@@ -70,3 +70,4 @@ The counter-case — a library that bundles a development dependency into its pu
 
 - [ADR-0009](0009-delivery-artifacts-always-cascade.md) — why range-gating this cascade is wrong for binaries
 - [ADR-0010](0010-derive-cascade-from-declared-ranges.md) — when a runtime edge actually fires
+- Amended by [ADR-0046](0046-cascade-past-packages-oakum-does-not-version.md): an edge that fires onto a package oakum does not version carries on to the first managed package above it.
