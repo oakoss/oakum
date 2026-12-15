@@ -256,18 +256,22 @@ fn a_literal_member_directory_oakum_cannot_follow_is_refused() {
         let named = match label {
             "loop" => {
                 symlink("c", root.join("crates/c")).expect("loop");
-                String::from("`crates/c` is a symlink loop")
+                String::from(
+                    "`crates/c` is a symlink loop, or a chain of more than 40 links, where oakum reads the workspace's members: point the link at what it should name, or remove it",
+                )
             }
             "absolute" => {
                 symlink(root.join("gone"), root.join("crates/c")).expect("absolute");
                 format!(
-                    "`crates/c` is a symlink to `{}`, which does not exist",
+                    "`crates/c` is a symlink to `{}`, which does not exist, where cargo reads the workspace's members: point the link at what it should name, or remove it",
                     root.join("gone").display()
                 )
             }
             _ => {
                 symlink("gone", &outside).expect("outside link");
-                String::from("is a symlink to `gone`, which does not exist")
+                String::from(
+                    "is a symlink to `gone`, which does not exist, where cargo reads the workspace's members: point the link at what it should name, or remove it",
+                )
             }
         };
         commit(&root, "init");
@@ -362,7 +366,12 @@ fn a_loop_past_an_absolute_member_manifest_link_names_the_loop() {
     commit(&root, "init");
     let (code, stdout, stderr) = oakum_exit(&root, &["status"]);
     assert_eq!(code, Some(1), "{stdout}{stderr}");
-    assert!(stderr.contains("`loop.toml` is a symlink loop"), "{stderr}");
+    assert!(
+        stderr.contains(
+            "`loop.toml` is a symlink loop, or a chain of more than 40 links, where oakum reads a workspace member's manifest: point the link at what it should name, or remove it"
+        ),
+        "{stderr}"
+    );
     assert!(!stderr.contains("absolute path"), "{stderr}");
 }
 
@@ -384,7 +393,7 @@ fn an_absolute_member_manifest_link_to_nothing_is_named() {
     assert_eq!(code, Some(1), "{stdout}{stderr}");
     assert!(
         stderr.contains(&format!(
-            "`crates/c/Cargo.toml` is a symlink to `{}`, which does not exist",
+            "`crates/c/Cargo.toml` is a symlink to `{}`, which does not exist, where cargo reads a workspace member's manifest: point the link at what it should name, or remove it",
             root.join("gone.toml").display()
         )),
         "{stderr}"
