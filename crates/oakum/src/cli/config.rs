@@ -379,9 +379,11 @@ pub(super) fn resolve_sibling_write_target(
                 .unwrap_or(err)
         }),
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(literal),
-        Err(err) => Err(config_error(format!(
-            "failed to inspect `.changeset/{file_name}` within the repository: {err}"
-        ))),
+        Err(err) => Err(unread(
+            repo.dir(),
+            &literal,
+            format!("failed to inspect `.changeset/{file_name}` within the repository: {err}"),
+        )),
     }
 }
 

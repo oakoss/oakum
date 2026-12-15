@@ -64,12 +64,8 @@ pub(super) fn run() -> Result<(), CliError> {
         }
         Some(SchemaOutcome::Unchanged) | None => err,
     };
-    // A README that cannot be resolved is not one oakum can claim.
-    let readme = match resolve_sibling_write_target(&repo, source.changeset_path(), "README.md") {
-        Ok(path) => refresh_readme(repo.dir(), &path)
-            .map_err(|err| CliError::new(regenerated_first(err.to_string())))?,
-        Err(_) => false,
-    };
+    let readme = refresh_readme(&repo, source.changeset_path())
+        .map_err(|err| err.recast(regenerated_first(err.detail())))?;
     if new_config.is_none() && !readme {
         match schema {
             Some(SchemaOutcome::Unchanged) => {

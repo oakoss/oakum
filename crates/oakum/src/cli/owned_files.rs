@@ -24,6 +24,7 @@ use super::fs::{
 use super::install_pin::Standing;
 use super::repository::Repository;
 use super::tag_shape::ReadableTemplate;
+use super::verdict::Note;
 use super::CliError;
 
 const SCHEMA_REL: &str = ".changeset/_schema.json";
@@ -111,29 +112,54 @@ pub(super) enum SchemaState {
     Stale,
 }
 
+/// What an owned file at a resolved path holds.
+enum Owned {
+    Absent,
+    NotRegular,
+    Bytes(Vec<u8>),
+}
+
+/// The bytes at `path`, opened non-blocking with the type checked on the
+/// handle, so a FIFO cannot stall the read. A read oakum could not make is
+/// unverified, naming `rel`.
+fn read_owned(dir: &Dir, path: &Path, rel: &str) -> Result<Owned, CliError> {
+    let unread = |err: io::Error| CliError::unverified(format!("failed to read `{rel}`: {err}"));
+    let mut file = match open_read_only(dir, path) {
+        Ok(file) => file,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Owned::Absent),
+        // A socket, or a directory on Windows, fails to open before its type
+        // can be checked; a file that is not regular is never oakum's, so why
+        // its open failed does not matter.
+        Err(err) => {
+            return match dir.metadata(path) {
+                Ok(meta) if !meta.is_file() => Ok(Owned::NotRegular),
+                _ => Err(unread(err)),
+            }
+        }
+    };
+    if !file.metadata().map_err(unread)?.is_file() {
+        return Ok(Owned::NotRegular);
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).map_err(unread)?;
+    Ok(Owned::Bytes(bytes))
+}
+
 pub(super) fn schema_state(dir: &Dir, path: &Path) -> SchemaState {
     read_schema_state(dir, path).unwrap_or(SchemaState::Stale)
 }
 
 /// [`schema_state`] with the unreadable case kept apart, for a reader that
-/// replaces nothing and so must not call an unread file stale. The open is
-/// non-blocking and the type checked on the handle, so a FIFO cannot stall it.
-fn read_schema_state(dir: &Dir, path: &Path) -> io::Result<SchemaState> {
-    let mut file = match open_read_only(dir, path) {
-        Ok(file) => file,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(SchemaState::Absent),
-        Err(err) => return Err(err),
-    };
-    if !file.metadata()?.is_file() {
-        return Err(io::Error::other("not a regular file"));
+/// replaces nothing and so must not call an unread file stale.
+fn read_schema_state(dir: &Dir, path: &Path) -> Result<SchemaState, CliError> {
+    match read_owned(dir, path, SCHEMA_REL)? {
+        Owned::Absent => Ok(SchemaState::Absent),
+        Owned::NotRegular => Err(CliError::new("not a regular file")),
+        Owned::Bytes(bytes) if bytes == config::schema_json().as_bytes() => {
+            Ok(SchemaState::Current)
+        }
+        Owned::Bytes(_) => Ok(SchemaState::Stale),
     }
-    let mut existing = Vec::new();
-    file.read_to_end(&mut existing)?;
-    Ok(if existing == config::schema_json().as_bytes() {
-        SchemaState::Current
-    } else {
-        SchemaState::Stale
-    })
 }
 
 /// What `check` says about the committed schema, or `None` when there is
@@ -148,16 +174,12 @@ pub(super) fn schema_note(
     repo: &Repository,
     names_committed_schema: bool,
     pins: &Standing<'_>,
-) -> Option<String> {
+) -> Option<Note> {
     // Resolved as the config loader resolves it, so a `.changeset` it followed
     // is not one this look refuses.
     let state = resolve_capability_path(repo.dir(), repo.path(), Path::new(".changeset"))
-        .map_err(|err| err.to_string())
-        .and_then(|changeset| {
-            resolve_sibling_write_target(repo, &changeset, "_schema.json")
-                .map_err(|err| err.to_string())
-        })
-        .and_then(|path| read_schema_state(repo.dir(), &path).map_err(|err| err.to_string()));
+        .and_then(|changeset| resolve_sibling_write_target(repo, &changeset, "_schema.json"))
+        .and_then(|path| read_schema_state(repo.dir(), &path));
     let binary = env!("CARGO_PKG_VERSION");
     let remedy = |verb: &str| match pins {
         Standing::Unsettled => format!(
@@ -166,24 +188,33 @@ pub(super) fn schema_note(
         ),
         Standing::Settled | Standing::Elsewhere(_) => format!("run `oakum upgrade` to {verb} it"),
     };
-    match (state, pins) {
-        (Ok(SchemaState::Absent), _) if !names_committed_schema => None,
-        (Err(why), _) => Some(format!(
-            "`{SCHEMA_REL}` could not be read, so whether it is current is unknown: {why}"
-        )),
-        (Ok(_), Standing::Elsewhere(pinned)) => Some(format!(
+    let line = match (state, pins) {
+        (Ok(SchemaState::Absent), _) if !names_committed_schema => return None,
+        (Err(err), _) => {
+            let line = format!(
+                "`{SCHEMA_REL}` could not be read, so whether it is current is unknown: {}",
+                err.detail()
+            );
+            return Some(if err.is_unverified() {
+                Note::unverified(&line)
+            } else {
+                Note::said(line)
+            });
+        }
+        (Ok(_), Standing::Elsewhere(pinned)) => format!(
             "`{SCHEMA_REL}` was not compared: this binary is oakum {binary} and the install pin is {pinned}, so the pinned oakum's `check` decides whether it is current"
-        )),
-        (Ok(SchemaState::Current), _) => None,
-        (Ok(SchemaState::Stale), _) => Some(format!(
+        ),
+        (Ok(SchemaState::Current), _) => return None,
+        (Ok(SchemaState::Stale), _) => format!(
             "`{SCHEMA_REL}` differs from what oakum {binary} generates, so editor hints may be out of date; {}",
             remedy("regenerate")
-        )),
-        (Ok(SchemaState::Absent), _) => Some(format!(
+        ),
+        (Ok(SchemaState::Absent), _) => format!(
             "`{SCHEMA_REL}` is missing, though the `#:schema` line in `{CONFIG_PATH}` names it; {}",
             remedy("write")
-        )),
-    }
+        ),
+    };
+    Some(Note::said(line))
 }
 
 /// Write the bundled schema at `path` unless `state` says it already holds
@@ -255,17 +286,34 @@ fn classify_readme(bytes: &[u8]) -> ReadmeState {
     }
 }
 
-/// Every failure to look is `false`: `upgrade` must not fail over a README it
-/// cannot claim and so leaves alone.
-fn holds_stale_readme(dir: &Dir, path: &Path) -> bool {
-    let Ok(mut file) = open_read_only(dir, path) else {
-        return false;
-    };
-    if !file.metadata().is_ok_and(|meta| meta.is_file()) {
-        return false;
+/// A README oakum cannot claim is left alone; one it could not read is
+/// unverified, since refreshing it is `upgrade`'s own job (ADR-0038).
+fn holds_stale_readme(dir: &Dir, path: &Path) -> Result<bool, CliError> {
+    Ok(match read_owned(dir, path, README_REL)? {
+        Owned::Bytes(bytes) => classify_readme(&bytes) == ReadmeState::Stale,
+        Owned::Absent | Owned::NotRegular => false,
+    })
+}
+
+fn claimable(result: Result<(), CliError>) -> Result<(), CliError> {
+    match result {
+        Err(err) if err.is_unverified() => Err(err),
+        _ => Ok(()),
     }
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes).is_ok() && classify_readme(&bytes) == ReadmeState::Stale
+}
+
+/// The README beside the resolved `changeset` directory; `None` for one oakum
+/// cannot claim.
+fn readme_path(
+    repo: &Repository,
+    changeset: Result<std::path::PathBuf, CliError>,
+) -> Result<Option<std::path::PathBuf>, CliError> {
+    match changeset
+        .and_then(|changeset| resolve_sibling_write_target(repo, &changeset, "README.md"))
+    {
+        Ok(path) => Ok(Some(path)),
+        Err(err) => claimable(Err(err)).map(|()| None),
+    }
 }
 
 /// `upgrade`'s README step: an earlier release's text is replaced with this
@@ -273,29 +321,43 @@ fn holds_stale_readme(dir: &Dir, path: &Path) -> bool {
 ///
 /// # Errors
 ///
-/// A README that held an earlier release's text and could not be replaced.
-pub(super) fn refresh_readme(dir: &Dir, path: &Path) -> Result<bool, Box<dyn std::error::Error>> {
-    if !holds_stale_readme(dir, path) {
+/// A README oakum could not read (unverified), or one that held an earlier
+/// release's text and could not be replaced.
+pub(super) fn refresh_readme(repo: &Repository, changeset: &Path) -> Result<bool, CliError> {
+    let Some(path) = readme_path(repo, Ok(changeset.to_path_buf()))? else {
+        return Ok(false);
+    };
+    if !holds_stale_readme(repo.dir(), &path)? {
         return Ok(false);
     }
-    write_file_via_rename(dir, path, README)?;
+    write_file_via_rename(repo.dir(), &path, README)
+        .map_err(|err| CliError::new(err.to_string()))?;
     Ok(true)
 }
 
 /// What `check` says about the README: only that an earlier release's text
-/// can be refreshed, since a user's own README is theirs to keep.
-pub(super) fn readme_note(repo: &Repository, pins: &Standing<'_>) -> Option<String> {
-    if matches!(pins, Standing::Elsewhere(_)) {
-        return None;
-    }
-    let changeset =
-        resolve_capability_path(repo.dir(), repo.path(), Path::new(".changeset")).ok()?;
-    let path = resolve_sibling_write_target(repo, &changeset, "README.md").ok()?;
-    holds_stale_readme(repo.dir(), &path).then(|| {
-        format!(
+/// can be refreshed, since a user's own README is theirs to keep, or that it
+/// could not be read.
+pub(super) fn readme_note(repo: &Repository, pins: &Standing<'_>) -> Option<Note> {
+    // Resolved as the config loader resolves it, as the schema look does.
+    let changeset = resolve_capability_path(repo.dir(), repo.path(), Path::new(".changeset"));
+    let stale = readme_path(repo, changeset).and_then(|path| match path {
+        Some(path) => holds_stale_readme(repo.dir(), &path),
+        None => Ok(false),
+    });
+    match stale {
+        Ok(false) => None,
+        // Another version's oakum decides which text is stale; a read that
+        // failed is said whichever version is pinned.
+        Ok(true) if matches!(pins, Standing::Elsewhere(_)) => None,
+        Ok(true) => Some(Note::said(format!(
             "`{README_REL}` is the text an earlier oakum wrote; run `oakum upgrade` to refresh it"
-        )
-    })
+        ))),
+        Err(err) => Some(Note::unverified(&format!(
+            "`{README_REL}` could not be read, so whether an earlier oakum wrote it is unknown: {}",
+            err.detail()
+        ))),
+    }
 }
 
 /// The owned files as they stand before a write, probed once so the

@@ -332,10 +332,10 @@ fn upgrade_refreshes_an_earlier_releases_readme_and_keeps_a_users_own() {
     }
 }
 
-/// A README oakum cannot read is not one it can claim, so it never stands in
-/// the way of the config migration `upgrade` exists for.
+/// A README that is a directory is not one oakum can claim, so it never
+/// stands in the way of the config migration `upgrade` exists for.
 #[test]
-fn a_readme_upgrade_cannot_read_does_not_block_the_migration() {
+fn a_readme_that_is_a_directory_does_not_block_the_migration() {
     let root = temp_repo("readme-dir");
     write_install_pin(&root, BINARY_VERSION);
     write_config(&root, "tool-version = \"0.1.0\"\nversioning = \"semver\"\n");
@@ -350,6 +350,43 @@ fn a_readme_upgrade_cannot_read_does_not_block_the_migration() {
         fs::read_to_string(root.join(".changeset/_config.toml")).expect("config"),
         "versioning = \"semver\"\n"
     );
+}
+
+/// A README oakum may not read is unverified: refreshing it is `upgrade`'s own
+/// job, so it cannot say the README is current (ADR-0038). Linked into a
+/// directory oakum may not search, or a file of its own oakum may not read,
+/// the refusal names the README and the schema it regenerated first.
+#[cfg(unix)]
+#[test]
+fn an_unreadable_readme_is_unverified() {
+    use crate::support::fixture::Sealed;
+    for shape in ["linked", "own"] {
+        let root = temp_repo(&format!("readme-unreadable-{shape}"));
+        write_install_pin(&root, BINARY_VERSION);
+        write_config(&root, "versioning = \"semver\"\n");
+        let readme = root.join(".changeset/README.md");
+        let sealed = if shape == "linked" {
+            let locked = root.join("locked");
+            fs::create_dir_all(&locked).expect("locked dir");
+            fs::write(locked.join("README.md"), "x\n").expect("readme");
+            std::os::unix::fs::symlink(locked.join("README.md"), &readme).expect("symlink");
+            locked
+        } else {
+            fs::write(&readme, "x\n").expect("readme");
+            readme
+        };
+        let output = {
+            let _sealed = Sealed::set(&sealed, 0o000);
+            oakum(&root).arg("upgrade").output().expect("run")
+        };
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{shape}: {stderr}");
+        assert!(
+            stderr.contains(".changeset/README.md")
+                && stderr.contains("`.changeset/_schema.json` was regenerated first"),
+            "{shape}: {stderr}"
+        );
+    }
 }
 
 #[test]
