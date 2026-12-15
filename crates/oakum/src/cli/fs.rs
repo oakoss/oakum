@@ -564,13 +564,27 @@ impl Found {
     }
 }
 
-/// A link oakum does not follow, at a path or a directory above it. Each is
-/// fixed by changing the link, so a rerun never reads it differently.
+/// The link a walk stopped at and does not follow, where a path or a directory
+/// above it leads: fixed by changing that link.
 #[derive(Debug)]
 pub(super) enum UnfollowedLink {
-    Loop { link: PathBuf },
-    Leaves { link: PathBuf, target: PathBuf },
-    Absolute { link: PathBuf, target: PathBuf },
+    Loop {
+        link: PathBuf,
+    },
+    Leaves {
+        link: PathBuf,
+        target: PathBuf,
+    },
+    /// `path`'s own `..` climbs out once `link` is followed.
+    Through {
+        path: PathBuf,
+        link: PathBuf,
+        target: PathBuf,
+    },
+    Absolute {
+        link: PathBuf,
+        target: PathBuf,
+    },
 }
 
 impl std::fmt::Display for UnfollowedLink {
@@ -587,6 +601,13 @@ impl std::fmt::Display for UnfollowedLink {
                 repo_path_display(link),
                 target.display()
             ),
+            Self::Through { path, link, target } => write!(
+                f,
+                "`{}` leaves the repository through `{}`, a symlink to `{}`",
+                repo_path_display(path),
+                repo_path_display(link),
+                target.display()
+            ),
             Self::Absolute { link, target } => write!(
                 f,
                 "`{}` is a symlink to `{}`, an absolute path, which oakum does not follow",
@@ -600,63 +621,34 @@ impl std::fmt::Display for UnfollowedLink {
 /// Past this many links a walk is in a loop, as the OS would report.
 const MOST_LINKS: usize = 40;
 
-/// The link oakum would not follow on the way to `path`: one whose target is
-/// absolute or leaves the repository, or a loop. `None` when every link on
-/// the way leads somewhere inside, or one cannot be read.
-pub(super) fn unfollowed_at(dir: &Dir, path: &Path) -> Option<UnfollowedLink> {
-    let mut pending = path.to_path_buf();
-    let mut first_link = None;
-    let mut followed = 0;
-    'walk: loop {
-        let mut prefix = PathBuf::new();
-        let mut components = pending.components();
-        while let Some(component) = components.next() {
-            prefix.push(component);
-            if !dir.symlink_metadata(&prefix).ok()?.is_symlink() {
-                continue;
-            }
-            let link = first_link.get_or_insert_with(|| prefix.clone()).clone();
-            followed += 1;
-            if followed > MOST_LINKS {
-                return Some(UnfollowedLink::Loop { link });
-            }
-            let target = dir.read_link_contents(&prefix).ok()?;
-            if target.is_absolute() {
-                return Some(UnfollowedLink::Absolute {
-                    link: prefix,
-                    target,
-                });
-            }
-            let Some(next) = lexical_join(prefix.parent().unwrap_or(Path::new("")), &target) else {
-                return Some(UnfollowedLink::Leaves {
-                    link: prefix,
-                    target,
-                });
-            };
-            pending = next.join(components.as_path());
-            continue 'walk;
-        }
-        return None;
+/// A cap-std read follows no absolute link; the resolver, cargo and pnpm
+/// follow one into the canonical repository path.
+#[derive(Clone, Copy)]
+pub(super) enum Absolute<'a> {
+    Unfollowed,
+    FollowedInside(&'a Path),
+}
+
+/// The link a read through `path` stopped at, walking `path` as that read
+/// does; `None` when the walk meets none, so something else stopped it.
+pub(super) fn unfollowed_at(
+    dir: &Dir,
+    path: &Path,
+    absolute: Absolute<'_>,
+) -> Option<UnfollowedLink> {
+    match walk(dir, path, absolute) {
+        Err(Stop::Unfollowed(unfollowed)) => Some(unfollowed),
+        _ => None,
     }
 }
 
-/// `target` read from `base`, a path with no link in it, or `None` when its
-/// `..` climbs above the root.
-fn lexical_join(base: &Path, target: &Path) -> Option<PathBuf> {
-    let mut joined = base.to_path_buf();
-    for component in target.components() {
-        match component {
-            Component::Normal(name) => joined.push(name),
-            Component::CurDir => {}
-            Component::ParentDir => {
-                if !joined.pop() {
-                    return None;
-                }
-            }
-            Component::RootDir | Component::Prefix(_) => return None,
-        }
+/// The link on the way to `path` that names nothing, as [`dangling_link`]
+/// words it, found by walking it as `version` resolves it.
+pub(super) fn dangling_walked(dir: &Dir, repo_path: &Path, path: &Path) -> Option<String> {
+    match walk(dir, path, Absolute::FollowedInside(repo_path)) {
+        Err(Stop::Dangling(dangling)) => Some(dangling),
+        _ => None,
     }
-    Some(joined)
 }
 
 /// Whether `err` is what a read reports for a link it would not follow: a
@@ -729,6 +721,33 @@ pub(super) fn dangling_at(dir: &Dir, path: &Path) -> Option<String> {
     (is_link && missing).then(|| dangling_link(path, &link_chain(dir, path)))
 }
 
+/// [`dangling_link`] read through the ambient path, for an entry written
+/// outside the repository, which a [`Dir`] cannot reach.
+pub(super) fn ambient_dangling(ambient: &Path, shown: &Path) -> Option<String> {
+    let mut hops = Vec::new();
+    let mut at = ambient.to_path_buf();
+    while hops.len() < MOST_LINKS {
+        let target = fs::read_link(&at).ok()?;
+        let next = at
+            .parent()
+            .map_or_else(|| target.clone(), |parent| parent.join(&target));
+        hops.push(target);
+        match fs::symlink_metadata(&next) {
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                ) =>
+            {
+                return Some(dangling_link(shown, &hops));
+            }
+            Ok(meta) if meta.is_symlink() => at = next,
+            _ => return None,
+        }
+    }
+    None
+}
+
 /// Refuses a link to nothing at `path` or a directory above it, naming the
 /// link and each hop; `place` says what oakum was looking for there.
 pub(super) fn refuse_dangling(dir: &Dir, path: &Path, place: &str) -> Result<(), CliError> {
@@ -758,7 +777,7 @@ pub(super) fn unreadable(
         return refused;
     }
     match stopped_at_a_link(err)
-        .then(|| unfollowed_at(dir, path))
+        .then(|| unfollowed_at(dir, path, Absolute::Unfollowed))
         .flatten()
     {
         Some(unfollowed) => refuse_unfollowed(&unfollowed, place),
@@ -766,15 +785,22 @@ pub(super) fn unreadable(
     }
 }
 
-/// [`unfollowed_at`] after an ambient read, which follows an absolute link and
-/// reports one to nothing as `NotFound`.
-pub(super) fn unfollowed_after(dir: &Dir, path: &Path, err: &io::Error) -> Option<UnfollowedLink> {
+/// [`unfollowed_at`] after an ambient read, which follows an absolute link
+/// into `repo_path` and reports one to nothing as `NotFound`.
+pub(super) fn unfollowed_after(
+    dir: &Dir,
+    repo_path: &Path,
+    path: &Path,
+    err: &io::Error,
+) -> Option<UnfollowedLink> {
     let broken = stopped_at_a_link(err)
         || matches!(
             err.kind(),
             io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
         );
-    broken.then(|| unfollowed_at(dir, path)).flatten()
+    broken
+        .then(|| unfollowed_at(dir, path, Absolute::FollowedInside(repo_path)))
+        .flatten()
 }
 
 /// [`refuse_dangling`]'s wording for a link oakum does not follow.
@@ -786,10 +812,10 @@ pub(super) fn refuse_unfollowed(unfollowed: &UnfollowedLink, place: &str) -> Cli
 }
 
 impl UnfollowedLink {
-    fn fix(&self) -> &'static str {
+    pub(super) fn fix(&self) -> &'static str {
         match self {
             Self::Loop { .. } => "point the link at what it should name, or remove it",
-            Self::Leaves { .. } | Self::Absolute { .. } => {
+            Self::Leaves { .. } | Self::Through { .. } | Self::Absolute { .. } => {
                 "point the link at a path inside the repository, relative to the link, or remove it"
             }
         }
@@ -820,7 +846,7 @@ pub(super) fn read_regular(dir: &Dir, path: &Path) -> Result<Found, ReadFailure>
         }
         Err(err) => {
             return match stopped_at_a_link(&err)
-                .then(|| unfollowed_at(dir, path))
+                .then(|| unfollowed_at(dir, path, Absolute::Unfollowed))
                 .flatten()
             {
                 Some(unfollowed) => Ok(Found::Unfollowed(unfollowed)),
@@ -902,98 +928,105 @@ pub(super) fn resolve_capability_path(
     repo_path: &Path,
     path: &Path,
 ) -> Result<PathBuf, CliError> {
-    let mut pending = relative_components(path)?;
+    walk(dir, path, Absolute::FollowedInside(repo_path)).map_err(|stop| match stop {
+        Stop::Unfollowed(unfollowed) => {
+            CliError::new(format!("{unfollowed}: {}", unfollowed.fix()))
+        }
+        Stop::Dangling(message) | Stop::Refused(message) => CliError::new(message),
+        Stop::Unverified(message) => CliError::unverified(message),
+    })
+}
+
+/// Why [`walk`] stopped.
+enum Stop {
+    Unfollowed(UnfollowedLink),
+    /// A link on the way names nothing, named with its target.
+    Dangling(String),
+    /// The path names nothing, or its own text leaves the repository.
+    Refused(String),
+    Unverified(String),
+}
+
+/// `path` resolved inside `dir` as the kernel walks it: each link's target
+/// replaces the link, and a `..` steps back from where the walk stands.
+fn walk(dir: &Dir, path: &Path, absolute: Absolute<'_>) -> Result<PathBuf, Stop> {
+    let mut pending = relative_components(path, None).ok_or_else(|| outside_repository(path))?;
     let mut resolved = PathBuf::new();
     let mut followed = 0;
     let mut last_link: Option<(PathBuf, PathBuf)> = None;
-    let mut first_link = None;
     while let Some(component) = pending.pop_front() {
         match component {
-            PendingComponent::Here => {
+            PendingComponent::Here(origin) => {
                 #[cfg(unix)]
-                require_directory(dir, &resolved, path)?;
+                require_directory(dir, &resolved)
+                    .map_err(|err| names_nothing(path, origin.as_ref(), &err))?;
+                #[cfg(not(unix))]
+                let _ = origin;
             }
-            PendingComponent::Parent => {
+            PendingComponent::Parent(origin) => {
                 // With no link followed, text that leaves is the caller's to
                 // fix, whatever stops the walk on the way out.
                 #[cfg(unix)]
-                require_directory(dir, &resolved, path).map_err(|err| {
-                    if first_link.is_none() && written_to_leave(path) {
+                require_directory(dir, &resolved).map_err(|err| {
+                    if last_link.is_none() && written_to_leave(path) {
                         outside_repository(path)
                     } else {
-                        err
+                        names_nothing(path, origin.as_ref(), &err)
                     }
                 })?;
                 if !resolved.pop() {
-                    return Err(match last_link {
-                        Some((link, target)) if link == path => {
-                            CliError::new(UnfollowedLink::Leaves { link, target }.to_string())
+                    return Err(match (origin, last_link) {
+                        (Some((link, target)), _) => {
+                            Stop::Unfollowed(UnfollowedLink::Leaves { link, target })
                         }
-                        Some((link, target)) if !written_to_leave(path) => CliError::new(format!(
-                            "`{}` leaves the repository through `{}`, a symlink to `{}`",
-                            repo_path_display(path),
-                            repo_path_display(&link),
-                            target.display()
-                        )),
+                        (None, Some((link, target))) if !written_to_leave(path) => {
+                            Stop::Unfollowed(UnfollowedLink::Through {
+                                path: path.to_path_buf(),
+                                link,
+                                target,
+                            })
+                        }
                         _ => outside_repository(path),
                     });
                 }
             }
-            PendingComponent::Normal(component) => {
+            PendingComponent::Normal(component, origin) => {
                 let candidate = resolved.join(&component);
                 let metadata = dir
                     .symlink_metadata(&candidate)
-                    .map_err(|err| unresolved(path, &err))?;
+                    .map_err(|err| names_nothing(path, origin.as_ref(), &err))?;
                 if !metadata.file_type().is_symlink() {
                     resolved.push(component);
                     continue;
                 }
-                let first = first_link.get_or_insert_with(|| candidate.clone());
                 followed += 1;
                 if followed > MOST_LINKS {
-                    let link = first.clone();
-                    return Err(CliError::new(UnfollowedLink::Loop { link }.to_string()));
+                    return Err(Stop::Unfollowed(UnfollowedLink::Loop { link: candidate }));
                 }
-                let target = match dir.read_link_contents(&candidate) {
-                    Ok(target) => target,
-                    Err(err) => {
-                        #[cfg(not(windows))]
-                        {
-                            return Err(CliError::unverified(format!(
-                                "failed to resolve `{}` within the repository: {err}",
-                                repo_path_display(path)
-                            )));
-                        }
-                        #[cfg(windows)]
-                        {
-                            let _ = err;
-                            match read_symlink_via_ambient(repo_path, &candidate) {
-                                Ok(target) => target,
-                                Err(err) => {
-                                    return Err(CliError::unverified(format!(
-                                        "failed to resolve `{}` within the repository: {err}",
-                                        repo_path_display(path)
-                                    )));
-                                }
-                            }
-                        }
-                    }
-                };
-                #[cfg(windows)]
-                let target = win32_from_nt_symlink_target(&target);
+                let target =
+                    read_link(dir, &candidate, absolute).map_err(|err| unresolved(path, &err))?;
                 last_link = Some((candidate.clone(), target.clone()));
-                let target = if target.is_absolute() {
-                    resolved.clear();
-                    // `canonicalize` folds a `..` the kernel's own walk refuses.
-                    #[cfg(unix)]
-                    fs::metadata(&target)
-                        .map_err(|err| absolute_unreached(path, &candidate, &target, &err))?;
-                    contained_absolute_target(repo_path, &target)
-                        .ok_or_else(|| absolute_uncontained(path, &candidate, &target))?
-                } else {
-                    target
+                let leaves = || {
+                    Stop::Unfollowed(UnfollowedLink::Leaves {
+                        link: candidate.clone(),
+                        target: target.clone(),
+                    })
                 };
-                let mut target_components = relative_components(&target)?;
+                let within = if target.is_absolute() {
+                    let Absolute::FollowedInside(repo_path) = absolute else {
+                        return Err(Stop::Unfollowed(UnfollowedLink::Absolute {
+                            link: candidate,
+                            target,
+                        }));
+                    };
+                    resolved.clear();
+                    within_repository(repo_path, &candidate, &target, path)?
+                } else {
+                    target.clone()
+                };
+                let origin = (candidate.clone(), target.clone());
+                let mut target_components =
+                    relative_components(&within, Some(&origin)).ok_or_else(leaves)?;
                 while let Some(target_component) = target_components.pop_back() {
                     pending.push_front(target_component);
                 }
@@ -1007,19 +1040,154 @@ pub(super) fn resolve_capability_path(
     }
 }
 
+/// Where `link`'s absolute `target` lands inside the repository, found by
+/// resolving only the leading directories that reach it, so every link
+/// inside is still walked one at a time.
+fn within_repository(
+    repo_path: &Path,
+    link: &Path,
+    target: &Path,
+    path: &Path,
+) -> Result<PathBuf, Stop> {
+    let components: Vec<Component> = target.components().collect();
+    for depth in 1..=components.len() {
+        let ancestor: PathBuf = components[..depth].iter().collect();
+        // A bare drive is that drive's working directory, not its root.
+        if !ancestor.is_absolute() {
+            continue;
+        }
+        // `realpath` drops a `..` as text; `stat` makes the kernel walk it.
+        let canonical = match fs::metadata(&ancestor).and_then(|_| fs::canonicalize(&ancestor)) {
+            Ok(canonical) => canonical,
+            Err(err) if stopped_at_a_link(&err) => {
+                return Err(Stop::Unfollowed(UnfollowedLink::Loop {
+                    link: link.to_path_buf(),
+                }));
+            }
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                ) =>
+            {
+                return Err(Stop::Dangling(dangling_link(
+                    link,
+                    std::slice::from_ref(&target.to_path_buf()),
+                )));
+            }
+            Err(err) => return Err(unresolved(path, &err)),
+        };
+        let Some(inside) = below_repository_root(repo_path, &canonical) else {
+            continue;
+        };
+        // A written `..` that climbs above the root, as in
+        // `<root>/../<root's name>`, means the path is still on its way in; past
+        // a link inside, the walk decides, so that link is the one named.
+        let rest = &components[depth..];
+        let mut level = inside.components().count();
+        let mut on_its_way_in = false;
+        for (at, component) in rest.iter().enumerate() {
+            if *component == Component::ParentDir {
+                let Some(up) = level.checked_sub(1) else {
+                    on_its_way_in = true;
+                    break;
+                };
+                level = up;
+                continue;
+            }
+            level += 1;
+            let prefix: PathBuf = components[..=depth + at].iter().collect();
+            if fs::symlink_metadata(&prefix).is_ok_and(|meta| meta.is_symlink()) {
+                break;
+            }
+        }
+        if on_its_way_in {
+            continue;
+        }
+        let within = if rest.is_empty() {
+            inside
+        } else {
+            inside.join(rest.iter().collect::<PathBuf>())
+        };
+        // `Path::components` dropped the trailing separator the kernel reads.
+        if !names_a_directory(target) {
+            return Ok(within);
+        }
+        let mut text = if within.as_os_str().is_empty() {
+            OsString::from(".")
+        } else {
+            within.into_os_string()
+        };
+        text.push(std::path::MAIN_SEPARATOR_STR);
+        return Ok(PathBuf::from(text));
+    }
+    Err(Stop::Unfollowed(UnfollowedLink::Leaves {
+        link: link.to_path_buf(),
+        target: target.to_path_buf(),
+    }))
+}
+
+#[cfg(not(windows))]
+fn below_repository_root(repo_path: &Path, canonical: &Path) -> Option<PathBuf> {
+    canonical
+        .strip_prefix(repo_path)
+        .ok()
+        .map(Path::to_path_buf)
+}
+
+#[cfg(windows)]
+fn below_repository_root(repo_path: &Path, canonical: &Path) -> Option<PathBuf> {
+    contained_windows_path(
+        &normalized_windows_path(repo_path),
+        &normalized_windows_path(canonical),
+    )
+}
+
+/// A link's target as written; on Windows read through the repository's
+/// ambient path when cap-std cannot open it.
+fn read_link(dir: &Dir, candidate: &Path, absolute: Absolute<'_>) -> io::Result<PathBuf> {
+    let read = dir.read_link_contents(candidate);
+    #[cfg(windows)]
+    let read = match (read, absolute) {
+        (Err(_), Absolute::FollowedInside(repo_path)) => {
+            read_symlink_via_ambient(repo_path, candidate)
+        }
+        (read, _) => read,
+    }
+    .map(|target| win32_from_nt_symlink_target(&target));
+    #[cfg(not(windows))]
+    let _ = absolute;
+    read
+}
+
 #[cfg(unix)]
-fn require_directory(dir: &Dir, resolved: &Path, path: &Path) -> Result<(), CliError> {
+fn require_directory(dir: &Dir, resolved: &Path) -> io::Result<()> {
     if resolved.as_os_str().is_empty() {
         return Ok(());
     }
-    dir.metadata(resolved.join("."))
-        .map(drop)
-        .map_err(|err| unresolved(path, &err))
+    dir.metadata(resolved.join(".")).map(drop)
+}
+
+/// A component a link's target supplied that names nothing makes that link
+/// one to nothing, named with its target; any other failure is
+/// [`unresolved`].
+fn names_nothing(path: &Path, origin: Option<&(PathBuf, PathBuf)>, err: &io::Error) -> Stop {
+    match origin {
+        Some((link, target))
+            if matches!(
+                err.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            ) =>
+        {
+            Stop::Dangling(dangling_link(link, std::slice::from_ref(target)))
+        }
+        _ => unresolved(path, err),
+    }
 }
 
 /// A path that names nothing is the caller's to fix; a walk that stopped for
 /// any other reason is a look that did not finish (ADR-0043).
-fn unresolved(path: &Path, err: &io::Error) -> CliError {
+fn unresolved(path: &Path, err: &io::Error) -> Stop {
     let message = format!(
         "failed to resolve `{}` within the repository: {err}",
         repo_path_display(path)
@@ -1028,18 +1196,22 @@ fn unresolved(path: &Path, err: &io::Error) -> CliError {
         err.kind(),
         io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
     ) {
-        CliError::new(message)
+        Stop::Refused(message)
     } else {
-        CliError::unverified(message)
+        Stop::Unverified(message)
     }
 }
 
 enum PendingComponent {
     /// A trailing `/` or `/.`, which names a directory.
-    Here,
-    Parent,
-    Normal(OsString),
+    Here(Origin),
+    Parent(Origin),
+    Normal(OsString, Origin),
 }
+
+/// The link, and its target, whose text supplied a component; `None` for one
+/// the caller wrote.
+type Origin = Option<(PathBuf, PathBuf)>;
 
 /// Whether `path`'s own text, links unread, names a place above the root.
 fn written_to_leave(path: &Path) -> bool {
@@ -1061,31 +1233,41 @@ fn written_to_leave(path: &Path) -> bool {
     })
 }
 
-fn relative_components(path: &Path) -> Result<VecDeque<PendingComponent>, CliError> {
+/// `None` for a path with a root or a drive in it.
+fn relative_components(
+    path: &Path,
+    origin: Option<&(PathBuf, PathBuf)>,
+) -> Option<VecDeque<PendingComponent>> {
     let mut components = VecDeque::new();
     for component in path.components() {
         match component {
             Component::Normal(component) => {
-                components.push_back(PendingComponent::Normal(component.to_owned()));
+                components.push_back(PendingComponent::Normal(
+                    component.to_owned(),
+                    origin.cloned(),
+                ));
             }
             Component::CurDir => {}
-            Component::ParentDir => components.push_back(PendingComponent::Parent),
-            Component::RootDir | Component::Prefix(_) => {
-                return Err(outside_repository(path));
+            Component::ParentDir => {
+                components.push_back(PendingComponent::Parent(origin.cloned()));
             }
+            Component::RootDir | Component::Prefix(_) => return None,
         }
     }
     // `Path::components` drops the trailing separator the kernel reads.
-    let text = path.as_os_str().as_encoded_bytes();
-    let trailing = match text {
+    if names_a_directory(path) {
+        components.push_back(PendingComponent::Here(origin.cloned()));
+    }
+    Some(components)
+}
+
+/// Whether `path` ends in a separator or `/.`, which only a directory meets.
+fn names_a_directory(path: &Path) -> bool {
+    match path.as_os_str().as_encoded_bytes() {
         [.., last] if std::path::is_separator(char::from(*last)) => true,
         [.., sep, b'.'] => std::path::is_separator(char::from(*sep)),
         _ => false,
-    };
-    if trailing {
-        components.push_back(PendingComponent::Here);
     }
-    Ok(components)
 }
 
 /// cap-std's Windows `read_link` strips `\??\` and leaves `UNC\host\share`.
@@ -1114,22 +1296,6 @@ fn read_symlink_via_ambient(repo_path: &Path, candidate: &Path) -> io::Result<Pa
     std::fs::read_link(repo_path.join(candidate)).or_else(|_| {
         std::fs::read_link(PathBuf::from(normalized_windows_path(repo_path)).join(candidate))
     })
-}
-
-#[cfg(not(windows))]
-fn contained_absolute_target(repo_path: &Path, target: &Path) -> Option<PathBuf> {
-    fs::canonicalize(target)
-        .ok()?
-        .strip_prefix(repo_path)
-        .ok()
-        .map(Path::to_path_buf)
-}
-
-#[cfg(windows)]
-fn contained_absolute_target(repo_path: &Path, target: &Path) -> Option<PathBuf> {
-    let repo = normalized_windows_path(repo_path);
-    let target = normalized_windows_path(&fs::canonicalize(target).ok()?);
-    contained_windows_path(&repo, &target)
 }
 
 #[cfg(any(windows, test))]
@@ -1216,43 +1382,8 @@ pub(super) fn outside_repository_message(
     })
 }
 
-/// An absolute link the resolver does not follow: its target is missing or
-/// outside the repository. A target it could not inspect is a look that did
-/// not finish.
-fn absolute_uncontained(path: &Path, link: &Path, target: &Path) -> CliError {
-    match std::fs::symlink_metadata(target) {
-        Err(err)
-            if !matches!(
-                err.kind(),
-                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-            ) =>
-        {
-            unresolved(path, &err)
-        }
-        _ => CliError::new(
-            UnfollowedLink::Absolute {
-                link: link.to_path_buf(),
-                target: target.to_path_buf(),
-            }
-            .to_string(),
-        ),
-    }
-}
-
-#[cfg(unix)]
-fn absolute_unreached(path: &Path, link: &Path, target: &Path, err: &io::Error) -> CliError {
-    if matches!(
-        err.kind(),
-        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-    ) {
-        absolute_uncontained(path, link, target)
-    } else {
-        unresolved(path, err)
-    }
-}
-
-fn outside_repository(path: &Path) -> CliError {
-    CliError::new(format!(
+fn outside_repository(path: &Path) -> Stop {
+    Stop::Refused(format!(
         "`{}` resolves outside the repository",
         repo_path_display(path)
     ))
@@ -1269,6 +1400,16 @@ mod tests {
 
     fn open(root: &Path) -> cap_std::fs::Dir {
         cap_std::fs::Dir::open_ambient_dir(root, cap_std::ambient_authority()).unwrap()
+    }
+
+    /// A root or a drive in a link's target is a path out of the repository,
+    /// which only a Windows target can spell without being absolute.
+    #[cfg(windows)]
+    #[test]
+    fn a_root_or_drive_in_a_target_is_no_relative_path() {
+        assert!(super::relative_components(Path::new(r"\foo"), None).is_none());
+        assert!(super::relative_components(Path::new(r"C:foo"), None).is_none());
+        assert!(super::relative_components(Path::new(r"foo\bar"), None).is_some());
     }
 
     /// Only a dangling link is named as one; a link to a file that exists

@@ -495,10 +495,7 @@ fn config_symlink_outside_repository_refuses_without_reading_source() {
     fs::remove_file(&external).expect("remove external config");
     assert_eq!(output.status.code(), Some(1));
     let err = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        err.contains("an absolute path, which oakum does not follow"),
-        "stderr: {err}"
-    );
+    assert!(err.contains("which leaves the repository"), "stderr: {err}");
     assert!(
         !err.contains("external-source-must-not-be-printed"),
         "stderr: {err}"
@@ -556,10 +553,7 @@ fn changeset_symlink_outside_repository_refuses() {
     fs::remove_dir_all(&external).expect("remove external changeset");
     assert_eq!(output.status.code(), Some(1));
     let err = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        err.contains("an absolute path, which oakum does not follow"),
-        "stderr: {err}"
-    );
+    assert!(err.contains("which leaves the repository"), "stderr: {err}");
     assert!(
         !err.contains("ancestor-source-must-not-be-printed"),
         "stderr: {err}"
@@ -614,10 +608,7 @@ fn external_directory_is_rejected_before_file_validation() {
     fs::remove_dir(&external).expect("remove external directory");
     assert_eq!(output.status.code(), Some(1));
     let err = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        err.contains("an absolute path, which oakum does not follow"),
-        "stderr: {err}"
-    );
+    assert!(err.contains("which leaves the repository"), "stderr: {err}");
     assert!(!err.contains("regular file"), "stderr: {err}");
 }
 
@@ -741,10 +732,7 @@ fn external_config_fifo_is_rejected_without_reading() {
     fs::remove_file(&external).expect("remove external FIFO");
 
     assert_eq!(status.code(), Some(1));
-    assert!(
-        err.contains("an absolute path, which oakum does not follow"),
-        "stderr: {err}"
-    );
+    assert!(err.contains("which leaves the repository"), "stderr: {err}");
 }
 
 #[test]

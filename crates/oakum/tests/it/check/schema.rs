@@ -286,10 +286,7 @@ fn a_schema_that_cannot_be_read_is_not_reported_as_current() {
         stderr.contains("`.changeset/_schema.json` could not be read"),
         "{stderr}"
     );
-    assert!(
-        stderr.contains("an absolute path, which oakum does not follow"),
-        "{stderr}"
-    );
+    assert!(stderr.contains("which leaves the repository"), "{stderr}");
     let unread = schema_row(&root);
     assert_eq!(unread["outcome"], "reported", "{unread}");
     assert_ne!(unread, schema_row(&current));

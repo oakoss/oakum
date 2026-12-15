@@ -609,9 +609,8 @@ mod tests {
         // Not the bare word "repository": every wrapper message in this module
         // carries it, so a generic open failure would satisfy that assertion.
         assert!(
-            error
-                .to_string()
-                .contains("an absolute path, which oakum does not follow"),
+            error.to_string().contains("`.changeset` is a symlink to")
+                && error.to_string().contains("which leaves the repository"),
             "{error}"
         );
         assert!(!error.is_unverified(), "{error}");
@@ -951,6 +950,178 @@ mod tests {
         assert!(!error.is_unverified(), "{error}");
     }
 
+    /// The kernel reports the loop before the resolver's own count can.
+    #[cfg(unix)]
+    #[test]
+    fn an_absolute_link_to_itself_is_refused_as_a_loop() {
+        let root = fixture("absolute-self-loop");
+        fs::create_dir(root.join(".changeset")).expect("changeset");
+        let config = root.join(".changeset/_config.toml");
+        symlink(&config, &config).expect("absolute self link");
+
+        let error =
+            open_config(&open_root(&root), &canonical_root(&root)).expect_err("a loop must fail");
+
+        assert!(
+            error
+                .to_string()
+                .contains("`.changeset/_config.toml` is a symlink loop"),
+            "{error}"
+        );
+        assert!(!error.is_unverified(), "{error}");
+    }
+
+    /// An absolute link into the repository is followed, so a fault past it
+    /// names the link that has it, not the absolute one.
+    #[cfg(unix)]
+    #[test]
+    fn a_fault_past_a_followed_absolute_link_names_its_own_link() {
+        for (label, link_target, named) in [
+            ("loop", "x", "`x` is a symlink loop"),
+            (
+                "leaves",
+                "../../outside.toml",
+                "`sub/x` is a symlink to `../../outside.toml`, which leaves the repository",
+            ),
+        ] {
+            let root = fixture(&format!("past-absolute-{label}"));
+            fs::create_dir(root.join(".changeset")).expect("changeset");
+            let at = if label == "loop" {
+                root.join("x")
+            } else {
+                fs::create_dir(root.join("sub")).expect("sub");
+                root.join("sub/x")
+            };
+            symlink(link_target, &at).expect("faulty link");
+            symlink(&at, root.join(".changeset/_config.toml")).expect("absolute link");
+
+            let error = open_config(&open_root(&root), &canonical_root(&root))
+                .expect_err("the fault must refuse");
+
+            assert!(error.to_string().contains(named), "{label}: {error}");
+            assert!(
+                !error.to_string().contains("absolute path"),
+                "{label}: {error}"
+            );
+            assert!(!error.is_unverified(), "{label}: {error}");
+        }
+    }
+
+    #[test]
+    fn an_absolute_link_is_followed_however_it_reaches_the_repository() {
+        let fixture = fixture("absolute-reach");
+        let repo = fixture.join("repo");
+        let out = fixture.join("out");
+        fs::create_dir_all(repo.join(".changeset")).expect("changeset");
+        fs::create_dir(repo.join("sub")).expect("sub");
+        fs::create_dir(&out).expect("outside");
+        fs::write(repo.join("sub/_config.toml"), "tool-version = \"0.0.0\"\n").expect("config");
+        symlink(repo.join("sub"), out.join("alias")).expect("outside link");
+        let repo_name = repo
+            .file_name()
+            .expect("name")
+            .to_string_lossy()
+            .into_owned();
+        let link = repo.join(".changeset/_config.toml");
+        symlink(repo.join("sub/_config.toml"), out.join("file-alias")).expect("file alias");
+        for target in [
+            out.join("alias/_config.toml"),
+            out.join("file-alias"),
+            repo.join(format!("../{repo_name}/sub/_config.toml")),
+            repo.join(format!("sub/../../{repo_name}/sub/_config.toml")),
+        ] {
+            let _ = fs::remove_file(&link);
+            symlink(&target, &link).expect("absolute link");
+
+            let config = open_config(&open_root(&repo), &canonical_root(&repo));
+
+            assert!(
+                matches!(config, Ok(Some(_))),
+                "{}: {:?}",
+                target.display(),
+                config.err()
+            );
+        }
+    }
+
+    #[test]
+    fn a_link_inside_that_leaves_is_named_past_an_absolute_link() {
+        let fixture = fixture("absolute-past-leaving");
+        let repo = fixture.join("repo");
+        let out = fixture.join("out");
+        fs::create_dir_all(repo.join(".changeset")).expect("changeset");
+        fs::create_dir(repo.join("sub")).expect("sub");
+        fs::create_dir_all(out.join("deep")).expect("outside");
+        fs::write(repo.join("sub/_config.toml"), "tool-version = \"0.0.0\"\n").expect("config");
+        symlink(out.join("deep"), repo.join("away")).expect("leaving link");
+        let repo_name = repo
+            .file_name()
+            .expect("name")
+            .to_string_lossy()
+            .into_owned();
+        symlink(
+            repo.join(format!("away/../../{repo_name}/sub/_config.toml")),
+            repo.join(".changeset/_config.toml"),
+        )
+        .expect("absolute link");
+
+        let error = open_config(&open_root(&repo), &canonical_root(&repo))
+            .expect_err("a link inside that leaves is refused");
+
+        assert!(
+            error.to_string().contains("`away` is a symlink to")
+                && error.to_string().contains("which leaves the repository"),
+            "{error}"
+        );
+    }
+
+    // Only the Unix walk requires a directory before a trailing separator.
+    #[cfg(unix)]
+    #[test]
+    fn an_absolute_link_the_kernel_cannot_follow_is_named_for_why() {
+        let fixture = fixture("absolute-why");
+        let repo = fixture.join("repo");
+        let out = fixture.join("out");
+        fs::create_dir_all(repo.join(".changeset")).expect("changeset");
+        fs::create_dir(repo.join("sub")).expect("sub");
+        fs::create_dir(&out).expect("outside");
+        fs::write(repo.join("sub/file"), "tool-version = \"0.0.0\"\n").expect("file");
+        symlink("loopy", out.join("loopy")).expect("outside loop");
+        fs::write(out.join("plain"), "").expect("outside file");
+        let repo_name = repo
+            .file_name()
+            .expect("name")
+            .to_string_lossy()
+            .into_owned();
+        let link = repo.join(".changeset/_config.toml");
+        for (target, named) in [
+            (repo.join("sub/file/"), "which does not exist"),
+            (repo.join("sub/file/."), "which does not exist"),
+            (
+                out.join(format!("loopy/../../{repo_name}/sub/file")),
+                "is a symlink loop",
+            ),
+            (
+                out.join(format!("plain/../../{repo_name}/sub/file")),
+                "which does not exist",
+            ),
+        ] {
+            let _ = fs::remove_file(&link);
+            symlink(&target, &link).expect("absolute link");
+
+            let error = open_config(&open_root(&repo), &canonical_root(&repo))
+                .expect_err("the kernel cannot follow it");
+
+            let shown = target.display();
+            assert!(error.to_string().contains(named), "{shown}: {error}");
+            assert!(
+                !error.to_string().contains("leaves the repository"),
+                "{shown}: {error}"
+            );
+            assert!(!error.is_unverified(), "{shown}: {error}");
+        }
+    }
+
     #[test]
     fn excessive_symlink_depth_is_rejected() {
         let root = fixture("symlink-depth");
@@ -973,9 +1144,10 @@ mod tests {
         assert!(
             error
                 .to_string()
-                .contains("`.changeset` is a symlink loop, or a chain of more than 40 links"),
+                .contains("is a symlink loop, or a chain of more than 40 links"),
             "{error}"
         );
+        assert!(!error.is_unverified(), "{error}");
     }
 
     #[cfg(unix)]

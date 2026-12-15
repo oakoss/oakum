@@ -21,7 +21,7 @@ use semver::Version;
 use serde::Serialize;
 
 use super::config::LoadedConfig;
-use super::fs::{read_regular, read_resolved, repo_path_display, Found};
+use super::fs::{dangling_link, read_regular, read_resolved, repo_path_display, Found};
 use super::git::Git;
 use super::markdown::{as_commonmark_reads_it, indent_columns, Hidden};
 use super::refusals::{Refusals, Stop};
@@ -394,19 +394,49 @@ pub(super) fn changelog_repo_path(package: &Package) -> String {
     repo_path_display(&changelog_path(package))
 }
 
+/// What one read of a changelog says about the manifest's version.
+pub(super) enum VersionSection {
+    Present,
+    Absent,
+    /// A link to nothing, or one oakum does not follow, named with its fix:
+    /// a version with no section must name it rather than call it hand-set.
+    Broken(String),
+}
+
 /// Read from the working tree, like the manifest it is compared with.
+pub(super) fn section_state(
+    dir: &Dir,
+    package: &Package,
+    owner: Owner,
+) -> Result<VersionSection, CliError> {
+    let path = changelog_path(package);
+    Ok(match read_resolved(dir, &path)? {
+        Found::Text(text) => {
+            if section_or_refusal(&path, &text, owner, package.version())? {
+                VersionSection::Present
+            } else {
+                VersionSection::Absent
+            }
+        }
+        Found::Absent => VersionSection::Absent,
+        Found::Dangling(hops) => VersionSection::Broken(format!(
+            "{}; point the link at the changelog, or remove it",
+            dangling_link(&path, &hops)
+        )),
+        Found::Unfollowed(unfollowed) => {
+            VersionSection::Broken(format!("{unfollowed}; {}", unfollowed.fix()))
+        }
+    })
+}
+
+/// A link to nowhere holds no section either; the write `version` plans is
+/// where it is refused.
 pub(super) fn has_version_section(
     dir: &Dir,
     package: &Package,
     owner: Owner,
 ) -> Result<bool, CliError> {
-    let path = changelog_path(package);
-    match read_resolved(dir, &path)? {
-        Found::Text(text) => section_or_refusal(&path, &text, owner, package.version()),
-        // A link to nowhere holds no section either; the write `version`
-        // plans is where it is refused.
-        Found::Absent | Found::Dangling(_) | Found::Unfollowed(_) => Ok(false),
-    }
+    section_state(dir, package, owner).map(|section| matches!(section, VersionSection::Present))
 }
 
 /// Whether the changelog has a section, read as [`version_section`] reads

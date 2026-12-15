@@ -43,6 +43,74 @@ fn released_with_changelog(label: &str, write: impl FnOnce(&Path)) -> Fixture {
     root
 }
 
+/// A manifest above its tag whose changelog is a broken link names the link,
+/// not a version set by hand: oakum never read the changelog.
+#[cfg(unix)]
+#[test]
+fn a_version_above_its_tag_names_a_broken_changelog() {
+    for (label, target, named) in [
+        ("loop", "CHANGELOG.md", "`CHANGELOG.md` is a symlink loop"),
+        (
+            "dangling",
+            "gone.md",
+            "`CHANGELOG.md` is a symlink to `gone.md`, which does not exist",
+        ),
+    ] {
+        let root = released_with_changelog(&format!("above-tag-{label}"), |path| {
+            fs::write(path, "# Changelog\n\n## 0.1.0\n\n- first\n").expect("changelog");
+        });
+        fs::remove_file(root.join(".changeset/fix.md")).expect("drop the bump file");
+        fs::write(
+            root.join("Cargo.toml"),
+            fs::read_to_string(root.join("Cargo.toml"))
+                .expect("manifest")
+                .replace("0.1.0", "0.2.0"),
+        )
+        .expect("bump by hand");
+        fs::remove_file(root.join("CHANGELOG.md")).expect("drop the changelog");
+        std::os::unix::fs::symlink(target, root.join("CHANGELOG.md")).expect("link");
+        commit(&root, "bump");
+        let (code, stdout, stderr) = oakum_exit(&root, &["check"]);
+        let said = format!("{stdout}{stderr}");
+        assert_eq!(code, Some(1), "{label}: {said}");
+        assert!(
+            said.contains("its changelog cannot be read"),
+            "{label}: {said}"
+        );
+        assert!(said.contains(named), "{label}: {said}");
+        assert!(!said.contains("set by hand"), "{label}: {said}");
+    }
+}
+
+/// With a bump file pending, a broken changelog is the refusal of the write
+/// `version` plans, not a version set by hand.
+#[cfg(unix)]
+#[test]
+fn a_pending_release_with_a_broken_changelog_is_no_hand_set_version() {
+    let root = released_with_changelog("pending-broken", |path| {
+        fs::write(path, "# Changelog\n\n## 0.1.0\n\n- first\n").expect("changelog");
+    });
+    fs::write(
+        root.join("Cargo.toml"),
+        fs::read_to_string(root.join("Cargo.toml"))
+            .expect("manifest")
+            .replace("0.1.0", "0.2.0"),
+    )
+    .expect("bump by hand");
+    fs::remove_file(root.join("CHANGELOG.md")).expect("drop the changelog");
+    std::os::unix::fs::symlink("gone.md", root.join("CHANGELOG.md")).expect("link");
+    commit(&root, "bump");
+    let named = "`CHANGELOG.md` is a symlink to `gone.md`, which does not exist";
+    let (code, stdout, stderr) = oakum_exit(&root, &["version"]);
+    let said = format!("{stdout}{stderr}");
+    assert_eq!(code, Some(1), "{said}");
+    assert!(said.contains(named), "{said}");
+    assert!(!said.contains("set by hand"), "{said}");
+    let (_, stdout, _) = oakum_exit(&root, &["status", "--json"]);
+    assert!(!stdout.contains("\"reason\": \"hand_set\""), "{stdout}");
+    assert!(stdout.contains("\"reason\": \"changelog\""), "{stdout}");
+}
+
 /// A released package's changelog `version` would refuse is the version look's
 /// refusal, named once with its fix: the changelogs look leaves it to that look.
 #[test]

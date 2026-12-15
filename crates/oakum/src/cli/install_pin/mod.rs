@@ -714,7 +714,9 @@ fn scan_workflows(dir: &Dir, pins: &mut Vec<FoundPin>) -> Result<(), CliError> {
         })?;
         if !file_type.is_file() {
             refuse_dangling(dir, &path)?;
-            if let Some(unfollowed) = super::fs::unfollowed_at(dir, &path) {
+            if let Some(unfollowed) =
+                super::fs::unfollowed_at(dir, &path, super::fs::Absolute::Unfollowed)
+            {
                 return Err(super::fs::refuse_unfollowed(
                     &unfollowed,
                     "looks for its install pin",

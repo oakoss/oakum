@@ -146,6 +146,45 @@ mod tests {
         assert!(!err.is_unverified(), "{err}");
     }
 
+    /// The `..` that climbs out came from `bad`'s target, so `bad` is named,
+    /// not the working `deep` the walk expanded after it.
+    #[cfg(unix)]
+    #[test]
+    fn the_link_whose_target_climbs_out_is_named() {
+        let root = Fixture::new("tpl", "nested-escape");
+        fs::create_dir_all(root.join("a/b")).expect("a/b");
+        std::os::unix::fs::symlink("a/b", root.join("deep")).expect("deep");
+        std::os::unix::fs::symlink("deep/../../../outside.md", root.join("bad")).expect("bad");
+        std::os::unix::fs::symlink("bad", root.join("notes.md")).expect("notes");
+        let dir = Dir::open_ambient_dir(&root, ambient_authority()).expect("dir");
+        let err = load_contained_file(&dir, &root, "notes.md", "--notes-file").expect_err("out");
+        assert!(
+            err.to_string().contains(
+                "`bad` is a symlink to `deep/../../../outside.md`, which leaves the repository"
+            ),
+            "{err}"
+        );
+        assert!(!err.is_unverified(), "{err}");
+    }
+
+    /// A loop is named by a link inside it, not by the link that led there.
+    #[cfg(unix)]
+    #[test]
+    fn a_loop_is_named_by_a_link_inside_it() {
+        let root = Fixture::new("tpl", "loop-entry");
+        std::os::unix::fs::symlink("b", root.join("a")).expect("a");
+        std::os::unix::fs::symlink("a", root.join("b")).expect("b");
+        std::os::unix::fs::symlink("a", root.join("notes.md")).expect("entry");
+        let dir = Dir::open_ambient_dir(&root, ambient_authority()).expect("dir");
+        let err = load_contained_file(&dir, &root, "notes.md", "--notes-file").expect_err("loop");
+        let said = err.to_string();
+        assert!(
+            said.contains("`a` is a symlink loop") || said.contains("`b` is a symlink loop"),
+            "{said}"
+        );
+        assert!(!said.contains("`notes.md` is a symlink loop"), "{said}");
+    }
+
     #[test]
     fn a_written_absolute_path_is_refused() {
         let root = Fixture::new("tpl", "absolute-written");

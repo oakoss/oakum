@@ -8,8 +8,8 @@ use oakum::plan::{CargoRoot, Package, PnpmRoot, Reading, Workspace};
 
 use super::config::LoadedConfig;
 use super::fs::{
-    dangling_at, read_resolved, refuse_unfollowed, unfollowed_after, unfollowed_at, Found,
-    UnfollowedLink,
+    ambient_dangling, dangling_at, dangling_walked, read_resolved, refuse_unfollowed,
+    unfollowed_after, unfollowed_at, Absolute, Found,
 };
 use super::repository::Repository;
 use super::CliError;
@@ -254,11 +254,13 @@ fn refuse_dangling_members(repo: &Repository, root: &CargoRoot) -> Result<(), Cl
                 )));
             }
             Err(err) => {
-                return Err(match dangling_at(repo.dir(), &relative) {
+                let dangling = dangling_at(repo.dir(), &relative)
+                    .or_else(|| ambient_dangling(&ambient.join(&relative), &relative));
+                return Err(match dangling {
                     Some(dangling) => CliError::new(format!(
                         "{dangling}, where cargo reads the workspace's members: point the link at what it should name, or remove it"
                     )),
-                    None => match unfollowed_after(repo.dir(), &relative, &err) {
+                    None => match unfollowed_after(repo.dir(), repo.path(), &relative, &err) {
                         Some(unfollowed) => {
                             refuse_unfollowed(&unfollowed, "reads the workspace's members")
                         }
@@ -274,8 +276,7 @@ fn refuse_dangling_members(repo: &Repository, root: &CargoRoot) -> Result<(), Cl
 }
 
 /// A literal `[workspace] members` entry of the root manifest that runs
-/// through a link oakum does not follow, which cargo either follows out of the
-/// repository or fails on. An absolute link into the repository cargo follows.
+/// through a link cargo follows out of the repository or fails on.
 fn unfollowed_member(repo: &Repository) -> Option<CliError> {
     let text = read_resolved(repo.dir(), Path::new("Cargo.toml"))
         .ok()?
@@ -287,13 +288,11 @@ fn unfollowed_member(repo: &Repository) -> Option<CliError> {
         .filter_map(toml::Value::as_str)
         .filter(|member| !member.contains(['*', '?', '[']))
         .find_map(|member| {
-            let unfollowed = unfollowed_at(repo.dir(), &folded(Path::new(member)))?;
-            if let UnfollowedLink::Absolute { target, .. } = &unfollowed {
-                let root = std::fs::canonicalize(repo.path()).ok()?;
-                if std::fs::canonicalize(target).is_ok_and(|target| target.starts_with(&root)) {
-                    return None;
-                }
-            }
+            let unfollowed = unfollowed_at(
+                repo.dir(),
+                &folded(Path::new(member)),
+                Absolute::FollowedInside(repo.path()),
+            )?;
             Some(refuse_unfollowed(
                 &unfollowed,
                 "reads the workspace's members",
@@ -353,12 +352,16 @@ pub(super) fn unreadable_member_manifest(
             )));
         };
         let relative = inside.join("Cargo.toml");
-        if let Some(dangling) = is_link.then(|| dangling_at(repo.dir(), &relative)).flatten() {
+        if let Some(dangling) = is_link
+            .then(|| dangling_at(repo.dir(), &relative))
+            .flatten()
+            .or_else(|| dangling_walked(repo.dir(), repo.path(), &relative))
+        {
             return Some(CliError::new(format!(
                 "{dangling}, where cargo reads a workspace member's manifest: point the link at what it should name, or remove it"
             )));
         }
-        if let Some(unfollowed) = unfollowed_after(repo.dir(), &relative, &unopened) {
+        if let Some(unfollowed) = unfollowed_after(repo.dir(), repo.path(), &relative, &unopened) {
             return Some(refuse_unfollowed(
                 &unfollowed,
                 "reads a workspace member's manifest",
