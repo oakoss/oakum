@@ -531,7 +531,7 @@ fn load_change_files(
             Ok(_) => continue,
             // Listed, so present: a link to nowhere, not a file gone mid-read.
             Err(_) if let Some(fault) = dangling_at(dir, &relative) => {
-                return Err(CliError::new(fault.to_string()));
+                return Err(fault.refuse("oakum reads bump files"));
             }
             Err(err) if err.kind() == io::ErrorKind::NotFound => {
                 return Err(CliError::new(format!(

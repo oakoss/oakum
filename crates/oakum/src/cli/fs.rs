@@ -598,6 +598,11 @@ impl LinkFault {
     pub(super) fn refuse(&self, reader: &str) -> CliError {
         CliError::new(format!("{self}, where {reader}: {}", self.fix()))
     }
+
+    /// The fault and its fix, where no reader needs naming.
+    pub(super) fn with_fix(&self) -> String {
+        format!("{self}: {}", self.fix())
+    }
 }
 
 /// The link a walk stopped at and does not follow, where a path or a directory
@@ -898,7 +903,7 @@ pub(super) fn read_regular(dir: &Dir, path: &Path) -> Result<Found, ReadFailure>
 pub(super) fn read_text(dir: &Dir, path: &str) -> Result<Option<String>, CliError> {
     let failed = CliError::new;
     match read_regular(dir, Path::new(path)) {
-        Ok(found) => match found.broken().map(ToString::to_string) {
+        Ok(found) => match found.broken().map(LinkFault::with_fix) {
             Some(broken) => Err(failed(broken)),
             None => Ok(found.text()),
         },
@@ -913,9 +918,7 @@ pub(super) fn read_text(dir: &Dir, path: &str) -> Result<Option<String>, CliErro
 /// does not follow refused.
 pub(super) fn read_resolved_text(dir: &Dir, path: &Path) -> Result<Option<String>, CliError> {
     match read_resolved(dir, path)? {
-        Found::Broken(fault @ LinkFault::Unfollowed(_)) => {
-            Err(CliError::new(format!("{fault}: {}", fault.fix())))
-        }
+        Found::Broken(fault @ LinkFault::Unfollowed(_)) => Err(CliError::new(fault.with_fix())),
         found => Ok(found.text()),
     }
 }
@@ -956,10 +959,7 @@ pub(super) fn resolve_capability_path(
     path: &Path,
 ) -> Result<PathBuf, CliError> {
     walk(dir, path, Absolute::FollowedInside(repo_path)).map_err(|stop| match stop {
-        Stop::Fault(fault @ LinkFault::Unfollowed(_)) => {
-            CliError::new(format!("{fault}: {}", fault.fix()))
-        }
-        Stop::Fault(fault @ LinkFault::Dangling { .. }) => CliError::new(fault.to_string()),
+        Stop::Fault(fault) => CliError::new(fault.with_fix()),
         Stop::Refused(message) => CliError::new(message),
         Stop::Unverified(message) => CliError::unverified(message),
     })

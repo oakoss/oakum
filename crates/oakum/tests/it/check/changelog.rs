@@ -111,6 +111,36 @@ fn a_pending_release_with_a_broken_changelog_is_no_hand_set_version() {
     assert!(stdout.contains("\"reason\": \"changelog\""), "{stdout}");
 }
 
+#[cfg(unix)]
+#[test]
+fn a_planned_changelog_link_is_refused_with_its_fix() {
+    for (label, target, fix) in [
+        (
+            "loop",
+            "CHANGELOG.md",
+            "point the link at what it should name, or remove it",
+        ),
+        (
+            "escape",
+            "../outside.md",
+            "point the link at a path inside the repository",
+        ),
+    ] {
+        let root = released_with_changelog(&format!("planned-fix-{label}"), |path| {
+            fs::write(path, "# Changelog\n\n## 0.1.0\n\n- first\n").expect("changelog");
+        });
+        fs::remove_file(root.join("CHANGELOG.md")).expect("drop the changelog");
+        std::os::unix::fs::symlink(target, root.join("CHANGELOG.md")).expect("link");
+        commit(&root, "link");
+        for command in ["version", "check", "status"] {
+            let (_, stdout, stderr) = oakum_exit(&root, &[command]);
+            let said = format!("{stdout}{stderr}");
+            assert!(said.contains("`CHANGELOG.md`"), "{label} {command}: {said}");
+            assert!(said.contains(fix), "{label} {command}: {said}");
+        }
+    }
+}
+
 /// A released package's changelog `version` would refuse is the version look's
 /// refusal, named once with its fix: the changelogs look leaves it to that look.
 #[test]

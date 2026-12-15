@@ -153,7 +153,7 @@ pub(super) fn read_text(
 ) -> Result<Option<String>, Box<dyn std::error::Error>> {
     match read_found(dir, path)? {
         Found::Broken(fault @ LinkFault::Unfollowed(_)) => {
-            Err(io::Error::new(io::ErrorKind::NotFound, fault.to_string()).into())
+            Err(io::Error::new(io::ErrorKind::NotFound, fault.with_fix()).into())
         }
         found => Ok(found.text()),
     }
@@ -193,7 +193,7 @@ pub(super) fn read_planned(
 ) -> Result<Option<String>, Box<dyn std::error::Error>> {
     let found = read_found(dir, path)?;
     match found.broken() {
-        Some(broken) => Err(io::Error::new(io::ErrorKind::NotFound, broken.to_string()).into()),
+        Some(broken) => Err(io::Error::new(io::ErrorKind::NotFound, broken.with_fix()).into()),
         None => Ok(found.text()),
     }
 }
