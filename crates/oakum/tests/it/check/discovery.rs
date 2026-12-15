@@ -616,6 +616,37 @@ fn a_broken_manifest_above_the_workspace_cargo_uses_is_skipped() {
     }
 }
 
+/// cargo skips a `Cargo.toml` link that names nothing, outside the repository
+/// or not, wherever a manifest it reads stands below or above it.
+#[cfg(unix)]
+#[test]
+fn a_manifest_link_to_nothing_cargo_climbs_past_is_skipped() {
+    let workspace = "[workspace]\nmembers = [\"crates/a\"]\nresolver = \"2\"\n";
+    for label in ["outside-above-member", "partway-without-manifest"] {
+        let root = pinned_repo(&format!("skipped-{label}"));
+        let from = if label == "outside-above-member" {
+            symlink("../nowhere-outside.toml", root.join("Cargo.toml")).expect("dangling out");
+            fs::create_dir_all(root.join("crates/a/src")).expect("member dir");
+            fs::write(root.join("crates/a/src/lib.rs"), "").expect("lib");
+            fs::write(
+                root.join("crates/a/Cargo.toml"),
+                "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+            )
+            .expect("plain member");
+            root.join("crates/a")
+        } else {
+            fs::write(root.join("Cargo.toml"), workspace).expect("workspace");
+            cargo_member(&root, "crates/a", "a");
+            fs::create_dir_all(root.join("docs/x/y")).expect("docs");
+            symlink("nowhere.toml", root.join("docs/x/Cargo.toml")).expect("dangling");
+            root.join("docs/x/y")
+        };
+        commit(&root, "init");
+        let (code, stdout, stderr) = oakum_exit(&from, &["status"]);
+        assert_eq!(code, Some(0), "{label}: {stdout}{stderr}");
+    }
+}
+
 /// A permission error behind an absolute marker link is a look that did not
 /// finish, as it is behind a relative one.
 #[cfg(unix)]

@@ -206,15 +206,24 @@ pub(super) fn refuse_unreadable_markers(repo: &Repository, cwd: &Path) -> Result
                 let fault = dangling_at(repo.dir(), relative).or_else(|| {
                     walked_fault(repo.dir(), relative, Absolute::FollowedInside(repo.path()))
                 });
-                // Above a member, cargo skips a manifest that names nothing.
-                let skipped = climbing_past_a_member
-                    && matches!(
-                        fault,
-                        Some(
-                            LinkFault::Dangling { .. }
-                                | LinkFault::Unfollowed(UnfollowedLink::Loop { .. })
-                        )
-                    );
+                // cargo skips a manifest that names nothing and reads the
+                // next one, so only a link with nothing past it hides the
+                // workspace.
+                let names_nothing = matches!(
+                    fault,
+                    Some(
+                        LinkFault::Dangling { .. }
+                            | LinkFault::Unfollowed(UnfollowedLink::Loop { .. })
+                    )
+                ) || std::fs::metadata(&candidate).is_err_and(|err| {
+                    matches!(
+                        err.kind(),
+                        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                    )
+                });
+                let skipped = name == "Cargo.toml"
+                    && names_nothing
+                    && (climbing_past_a_member || manifest_above(&dir, &root));
                 if let Some(fault) = fault.filter(|_| !skipped) {
                     return Err(fault.refuse("oakum looks for the workspace"));
                 }
@@ -237,6 +246,17 @@ pub(super) fn refuse_unreadable_markers(repo: &Repository, cwd: &Path) -> Result
         }
     }
     Ok(())
+}
+
+/// Whether a `Cargo.toml` cargo would read stands above `dir`, up to `root`.
+fn manifest_above(dir: &Path, root: &Path) -> bool {
+    let mut up = dir.to_path_buf();
+    while !same_walk_stop(&up, root) && up.pop() {
+        if up.join("Cargo.toml").is_file() {
+            return true;
+        }
+    }
+    false
 }
 
 /// Whether the manifest at `path` is a workspace root, or names one with
