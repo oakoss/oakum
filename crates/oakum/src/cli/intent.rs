@@ -22,10 +22,7 @@ use super::config::{
 };
 use super::coverage::Standing;
 use super::deliver_out;
-use super::fs::{
-    dangling_link, link_chain, refuse_unfollowed, repo_path_display, resolve_capability_path,
-    unfollowed_at, Absolute,
-};
+use super::fs::{dangling_at, repo_path_display, resolve_capability_path, walked_fault, Absolute};
 use super::generate::{commit_intents, CommitIntents, CommitRanges, CommitTypes};
 use super::git::Git;
 use super::repository::{self, Repository};
@@ -533,16 +530,8 @@ fn load_change_files(
             Ok(meta) if meta.is_file() => {}
             Ok(_) => continue,
             // Listed, so present: a link to nowhere, not a file gone mid-read.
-            Err(err)
-                if matches!(
-                    err.kind(),
-                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-                ) && dir.symlink_metadata(&relative).is_ok() =>
-            {
-                return Err(CliError::new(dangling_link(
-                    &relative,
-                    &link_chain(dir, &relative),
-                )));
+            Err(_) if let Some(fault) = dangling_at(dir, &relative) => {
+                return Err(CliError::new(fault.to_string()));
             }
             Err(err) if err.kind() == io::ErrorKind::NotFound => {
                 return Err(CliError::new(format!(
@@ -551,8 +540,8 @@ fn load_change_files(
                 )));
             }
             Err(err) => {
-                if let Some(unfollowed) = unfollowed_at(dir, &relative, Absolute::Unfollowed) {
-                    return Err(refuse_unfollowed(&unfollowed, "reads bump files"));
+                if let Some(fault) = walked_fault(dir, &relative, Absolute::Unfollowed) {
+                    return Err(fault.refuse("oakum reads bump files"));
                 }
                 return Err(CliError::new(format!(
                     "failed to inspect `{}`: {err}",

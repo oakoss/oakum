@@ -21,7 +21,7 @@ use semver::Version;
 use serde::Serialize;
 
 use super::config::LoadedConfig;
-use super::fs::{dangling_link, read_regular, read_resolved, repo_path_display, Found};
+use super::fs::{read_regular, read_resolved, repo_path_display, Found, LinkFault};
 use super::git::Git;
 use super::markdown::{as_commonmark_reads_it, indent_columns, Hidden};
 use super::refusals::{Refusals, Stop};
@@ -419,13 +419,10 @@ pub(super) fn section_state(
             }
         }
         Found::Absent => VersionSection::Absent,
-        Found::Dangling(hops) => VersionSection::Broken(format!(
-            "{}; point the link at the changelog, or remove it",
-            dangling_link(&path, &hops)
+        Found::Broken(fault @ LinkFault::Dangling { .. }) => VersionSection::Broken(format!(
+            "{fault}; point the link at the changelog, or remove it"
         )),
-        Found::Unfollowed(unfollowed) => {
-            VersionSection::Broken(format!("{unfollowed}; {}", unfollowed.fix()))
-        }
+        Found::Broken(fault) => VersionSection::Broken(format!("{fault}; {}", fault.fix())),
     })
 }
 
@@ -1178,10 +1175,7 @@ pub(super) fn foreign_changelogs(
     for path in changelog_paths(workspace, managed) {
         // A broken link is refused by the write `version` plans, and only for
         // a package it releases; absent is one it will create.
-        if matches!(
-            read_regular(dir, &path),
-            Ok(Found::Dangling(_) | Found::Unfollowed(_))
-        ) {
+        if matches!(read_regular(dir, &path), Ok(Found::Broken(_))) {
             continue;
         }
         match read_text(dir, &path) {
@@ -1220,7 +1214,7 @@ pub(super) fn dangling_changelogs(
 ) -> Result<Vec<String>, CliError> {
     let mut reports = Vec::new();
     for path in changelog_paths(workspace, managed) {
-        if let Some(broken) = read_resolved(dir, &path)?.broken_link(&path) {
+        if let Some(broken) = read_resolved(dir, &path)?.broken() {
             reports.push(format!("{broken}; point it at a file, or remove it"));
         }
     }

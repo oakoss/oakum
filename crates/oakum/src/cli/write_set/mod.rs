@@ -13,7 +13,7 @@ use super::consume::{create_consume_marker, mark_rolled_back};
 use super::fs::{
     link_staging_dir, link_target, outside_repository_message, own_staging_files, read_regular,
     repo_path_display, stage_aside, write_file_exclusive, write_file_via_rename, write_landing,
-    Found, Landing, ReadFailure, ReplacedLink,
+    Found, Landing, LinkFault, ReadFailure, ReplacedLink,
 };
 use super::printable::Printable;
 use super::CliError;
@@ -152,8 +152,8 @@ pub(super) fn read_text(
     path: &Path,
 ) -> Result<Option<String>, Box<dyn std::error::Error>> {
     match read_found(dir, path)? {
-        Found::Unfollowed(unfollowed) => {
-            Err(io::Error::new(io::ErrorKind::NotFound, unfollowed.to_string()).into())
+        Found::Broken(fault @ LinkFault::Unfollowed(_)) => {
+            Err(io::Error::new(io::ErrorKind::NotFound, fault.to_string()).into())
         }
         found => Ok(found.text()),
     }
@@ -192,8 +192,8 @@ pub(super) fn read_planned(
     path: &Path,
 ) -> Result<Option<String>, Box<dyn std::error::Error>> {
     let found = read_found(dir, path)?;
-    match found.broken_link(path) {
-        Some(broken) => Err(io::Error::new(io::ErrorKind::NotFound, broken).into()),
+    match found.broken() {
+        Some(broken) => Err(io::Error::new(io::ErrorKind::NotFound, broken.to_string()).into()),
         None => Ok(found.text()),
     }
 }

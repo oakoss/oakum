@@ -714,13 +714,10 @@ fn scan_workflows(dir: &Dir, pins: &mut Vec<FoundPin>) -> Result<(), CliError> {
         })?;
         if !file_type.is_file() {
             refuse_dangling(dir, &path)?;
-            if let Some(unfollowed) =
-                super::fs::unfollowed_at(dir, &path, super::fs::Absolute::Unfollowed)
+            if let Some(fault) =
+                super::fs::walked_fault(dir, &path, super::fs::Absolute::Unfollowed)
             {
-                return Err(super::fs::refuse_unfollowed(
-                    &unfollowed,
-                    "looks for its install pin",
-                ));
+                return Err(fault.refuse("oakum looks for its install pin"));
             }
             return Err(CliError::unverified(format!(
                 "unverified: `{}` is not a file",
