@@ -16,13 +16,14 @@ use oakum::plan::{
 };
 use oakum::state::BlockedReason;
 use oakum::template;
+use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag};
 use semver::Version;
 use serde::Serialize;
 
 use super::config::LoadedConfig;
 use super::fs::{dangling_link, read_resolved, read_resolved_text, repo_path_display, Found};
 use super::git::Git;
-use super::markdown::{indent_columns, Hidden};
+use super::markdown::{as_commonmark_reads_it, indent_columns, Hidden};
 use super::refusals::{Refusals, Stop};
 use super::write_set::{read_planned, read_text, PlannedWrite};
 use super::CliError;
@@ -692,6 +693,64 @@ pub(super) fn dropped_headings(note: &str, level: BumpLevel) -> Vec<&'static str
         .collect()
 }
 
+/// The headings a note renders at a changelog's own levels (`#` to `###`, or
+/// a line a `===` or `---` underline makes one) that are not one of Keep a
+/// Changelog's sections, in the note's order. Rendered verbatim, each would
+/// split the section the note lands in, so the notes after it read as its own.
+/// The `CommonMark` parser decides what is a heading, tables included as
+/// GitHub renders them.
+pub(super) fn stray_headings(note: &str, level: BumpLevel) -> Vec<String> {
+    if level == BumpLevel::None {
+        return Vec::new();
+    }
+    let Some(body) = note_body(note) else {
+        return Vec::new();
+    };
+    // The lines `version` reads as a section, by `walk_note`'s own rule; a
+    // section's name anywhere else renders as a heading it does not split on.
+    let mut hidden = Hidden::of(body).lines();
+    let mut offset = 0;
+    let mut sections = BTreeSet::new();
+    for line in body.split_inclusive('\n') {
+        if !hidden.next().unwrap_or(false) && section_heading(line).is_some() {
+            sections.insert(offset);
+        }
+        offset += line.len();
+    }
+    let parsed = as_commonmark_reads_it(body);
+    Parser::new_ext(&parsed, Options::ENABLE_TABLES)
+        .into_offset_iter()
+        .filter_map(|(event, range)| match event {
+            Event::Start(Tag::Heading {
+                level: HeadingLevel::H1 | HeadingLevel::H2 | HeadingLevel::H3,
+                ..
+            }) => Some(range),
+            _ => None,
+        })
+        .filter(|range| {
+            let line = body[..range.start].rfind('\n').map_or(0, |at| at + 1);
+            !sections.contains(&line)
+        })
+        .map(|range| {
+            body[range]
+                .lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty())
+                .collect::<Vec<_>>()
+                .join(" / ")
+        })
+        .collect()
+}
+
+/// Each line in backticks, comma-separated.
+pub(super) fn code_list(lines: &[String]) -> String {
+    lines
+        .iter()
+        .map(|line| format!("`{line}`"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 /// `### Fixed`, `### Added`: how `add` and `check` name dropped headings.
 pub(super) fn heading_list(headings: &[&str]) -> String {
     headings
@@ -716,10 +775,19 @@ fn section_heading(line: &str) -> Option<Section> {
     if columns >= 4 {
         return None;
     }
-    let named = rest.trim_end().strip_prefix("### ")?;
+    let named = rest.trim_end().strip_prefix("###")?;
+    if !named.starts_with([' ', '\t']) {
+        return None;
+    }
+    // A closing run of `#` after a space is not part of the heading's text.
+    let named = named.trim();
+    let named = match named.trim_end_matches('#') {
+        open if open.ends_with([' ', '\t']) => open.trim_end(),
+        _ => named,
+    };
     Section::ALL
         .into_iter()
-        .find(|section| section.heading().eq_ignore_ascii_case(named.trim()))
+        .find(|section| section.heading().eq_ignore_ascii_case(named))
 }
 
 fn release_notes(bump: Option<&AggregatedBump>) -> Vec<&str> {
@@ -2215,6 +2283,89 @@ mod tests {
                 tool_version: "0.3.0",
                 target: "changelog",
             },
+        );
+    }
+}
+
+#[cfg(test)]
+mod stray_heading_tests {
+    use super::stray_headings;
+    use oakum::plan::BumpLevel;
+
+    #[test]
+    fn a_heading_at_a_section_level_that_names_no_section_is_stray() {
+        for (note, want) in [
+            (
+                "First note.\n\n### Why it matters\n\nMore text.",
+                &["### Why it matters"][..],
+            ),
+            ("# Title\n\ntext\n", &["# Title"]),
+            ("text\n\n## Part\n", &["## Part"]),
+            ("text\n\n  ### Indented\n", &["### Indented"]),
+            ("text\n\n###\n", &["###"]),
+            ("### Fixed:\n\ntext\n", &["### Fixed:"]),
+            ("text\n\nTitle\n---\n\nmore\n", &["Title / ---"]),
+            ("Title\n=====\n", &["Title / ====="]),
+            ("2026 was busy\n---\n", &["2026 was busy / ---"]),
+            ("*Emphasis* opens it\n---\n", &["*Emphasis* opens it / ---"]),
+            ("a\nb\n---\n", &["a / b / ---"]),
+            ("Lead\n2. x\n---\n", &["Lead / 2. x / ---"]),
+            ("Lead\n    more\n---\n", &["Lead / more / ---"]),
+            ("1234567890. x\n---\n", &["1234567890. x / ---"]),
+            ("- ### Why\n", &["### Why"]),
+            ("> ### Why\n", &["### Why"]),
+            ("- ### Fixed\n", &["### Fixed"]),
+            ("> ### Fixed\n", &["### Fixed"]),
+            (
+                "x\n\n<details>\n\n### Fixed\n\nhidden\n\n</details>\n",
+                &["### Fixed"],
+            ),
+            ("```\nexample\n```\t\n### Why\n\nMore.\n", &["### Why"]),
+        ] {
+            assert_eq!(stray_headings(note, BumpLevel::Patch), want, "{note:?}");
+        }
+    }
+
+    #[test]
+    fn a_section_a_deeper_heading_or_hidden_text_is_not_stray() {
+        for note in [
+            "### Fixed\n\ntext\n",
+            "### added\n\ntext\n",
+            "text\n\n#### Why it matters\n\nmore\n",
+            "text\n\n**Why it matters**\n",
+            "text\n\n```\n### in a fence\n```\n",
+            "text\n\n    ### indented code\n",
+            "text with #hashtag\n",
+            "#notaheading\n",
+            "text\n    ### lazy continuation\n",
+            "###\u{a0}\n",
+            "###\tFixed\n\ntext\n",
+            "### Fixed ###\n\ntext\n",
+            "text\n\n---\n\nmore\n",
+            "- item\n---\n",
+            "1. item\n---\n",
+            "1) item\n---\n",
+            "* item\n---\n",
+            "> quote\n---\n",
+            "#### Deep\n---\n",
+            "***\n---\n",
+            "> quote\nlazy\n---\n",
+            "- item\nlazy\n---\n",
+            "- item\n  wrapped\n---\n",
+            "- item\n\n  para\n---\n",
+            "[ref]: https://example.com\n---\n",
+            "Title\n```\ncode\n```\n---\n",
+            "| a | b |\n|---|---|\n| 1 | 2 |\n---\n",
+            "Title\n- - -\n",
+        ] {
+            assert!(
+                stray_headings(note, BumpLevel::Patch).is_empty(),
+                "{note:?}"
+            );
+        }
+        assert_eq!(
+            stray_headings("### Why\n\ntext\n", BumpLevel::None),
+            [""; 0]
         );
     }
 }

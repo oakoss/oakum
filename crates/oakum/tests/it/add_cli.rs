@@ -714,6 +714,52 @@ fn section_with_an_empty_message_is_refused() {
     assert!(written.is_empty(), "{written:?}");
 }
 
+/// A heading at a changelog section's level that names no section would split
+/// the section the note lands in, so `add` refuses it and names the fix.
+#[test]
+fn a_heading_that_would_split_its_section_is_refused_at_write_time() {
+    let root = temp_repo("stray-heading");
+    cargo_package(&root, "demo", "0.1.0");
+
+    let output = oakum(&root)
+        .args([
+            "add",
+            "--packages",
+            "demo:patch",
+            "--message",
+            "First note.\n\n### Why it matters\n\nMore text.",
+        ])
+        .output()
+        .expect("run oakum add");
+
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("(`### Why it matters`)"), "{stderr}");
+    assert!(stderr.contains("`####` or bold"), "{stderr}");
+    assert!(
+        std::fs::read_dir(root.join(".changeset"))
+            .expect("changeset dir")
+            .filter_map(Result::ok)
+            .all(
+                |entry| !entry.file_name().to_string_lossy().ends_with(".md")
+                    || entry.file_name() == "README.md"
+            ),
+        "wrote a bump file"
+    );
+
+    let deeper = oakum(&root)
+        .args([
+            "add",
+            "--packages",
+            "demo:patch",
+            "--message",
+            "First note.\n\n#### Why it matters\n\nMore text.",
+        ])
+        .output()
+        .expect("run oakum add");
+    assert!(deeper.status.success(), "{deeper:?}");
+}
+
 /// A note that is a heading with nothing under it renders no changelog
 /// section, so `version` would consume the file and the release would say
 /// nothing about it. Caught where it is written: the author is still here, and

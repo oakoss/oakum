@@ -359,7 +359,7 @@ fn block_fixes(text: &str, lead: usize, end: usize) -> Vec<Rename> {
 /// 0.13.6 closes a fence only on trailing spaces (`scan_closing_code_fence`
 /// in `scanners.rs`) where `CommonMark` takes tabs too; and the four raw tag
 /// names are lowercased (`with_raw_tag_names_lowercased`).
-fn as_commonmark_reads_it(text: &str) -> String {
+pub(super) fn as_commonmark_reads_it(text: &str) -> String {
     let mut bytes = with_raw_tag_names_lowercased(text).into_bytes();
     let mut at = 0;
     for line in text.split_inclusive('\n') {

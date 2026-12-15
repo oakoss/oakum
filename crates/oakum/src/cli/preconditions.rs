@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use clap::Args;
 
 use oakum::plan::aggregate::BumpFile;
+use oakum::plan::bump::BumpLevel;
 use oakum::plan::{Package, PackageId, PackageManager, Reading, Workspace};
 use oakum::state::{ChangedPackage, HandSet, RetiredPackage};
 use oakum::tags::{Behind, Drift, Untagged};
@@ -1021,46 +1022,82 @@ fn foreign_changelogs(invocation: &Invocation) -> Option<Refusal> {
 /// Reported always, gated under `--strict`, which is the shape the coverage
 /// look already uses: a repository green today stays green until it opts in.
 fn evaluate_dropped_notes(context: &LookContext<'_>, strict: bool) -> LookReport {
-    let dropped = match dropped_note_lines(context) {
-        Ok(dropped) => dropped,
+    let reports = match note_reports(context) {
+        Ok(reports) => reports,
         Err(err) => return LookReport::from_result(Err(err)),
     };
-    if dropped.is_empty() {
+    if reports.is_empty() {
         return LookReport::default();
     }
+    let lines: Vec<String> = reports.iter().flat_map(NoteReport::lines).collect();
     if !strict {
         return LookReport {
-            lines: dropped,
+            lines,
             ..LookReport::default()
         };
     }
-    LookReport::refusing(vec![Refusal {
-        error: CliError::new(format!(
+    let error = if reports.iter().all(|report| report.stray.is_empty()) {
+        format!(
             "{} bump file note(s) have a heading that would reach no changelog",
-            dropped.len()
-        )),
-        lines: dropped,
+            reports.len()
+        )
+    } else {
+        format!(
+            "{} bump file note(s) have a heading the changelog would not keep as written",
+            reports.len()
+        )
+    };
+    LookReport::refusing(vec![Refusal {
+        error: CliError::new(error),
+        lines,
     }])
+}
+
+/// One bump file's headings that do not render as written.
+struct NoteReport {
+    id: String,
+    dropped: Vec<&'static str>,
+    stray: Vec<String>,
+}
+
+impl NoteReport {
+    fn lines(&self) -> impl Iterator<Item = String> + '_ {
+        let dropped = (!self.dropped.is_empty()).then(|| {
+            format!(
+                "`{}` has a heading with nothing under it ({})",
+                self.id,
+                changelog::heading_list(&self.dropped)
+            )
+        });
+        let stray = (!self.stray.is_empty()).then(|| {
+            format!(
+                "`{}` has a heading at a changelog section's level ({}), which would split the section it lands in: make it `####` or bold text",
+                self.id,
+                changelog::code_list(&self.stray)
+            )
+        });
+        dropped.into_iter().chain(stray)
+    }
 }
 
 /// The highest level decides: the note renders once per contribution, so it
 /// reaches a changelog if any levelled entry would render it. Reading the
 /// lowest would let a `none` entry beside a real one hide the drop.
+fn note_level(file: &BumpFile) -> Option<BumpLevel> {
+    file.entries.iter().map(|(_, level)| *level).max()
+}
+
 fn dropped_headings_of(file: &BumpFile) -> Vec<&'static str> {
-    file.entries
-        .iter()
-        .map(|(_, level)| *level)
-        .max()
-        .map_or_else(Vec::new, |level| {
-            changelog::dropped_headings(&file.note, level)
-        })
+    note_level(file).map_or_else(Vec::new, |level| {
+        changelog::dropped_headings(&file.note, level)
+    })
 }
 
 /// Both halves mirror the coverage look, which reads the same source: a base
 /// git cannot name is a look that did not happen, and every other failure keeps
 /// the class it arrived with, so a malformed bump file stays a finding rather
 /// than becoming a look nobody took.
-fn dropped_note_lines(context: &LookContext<'_>) -> Result<Vec<String>, CliError> {
+fn note_reports(context: &LookContext<'_>) -> Result<Vec<NoteReport>, CliError> {
     // Unused but required: this look answers alongside coverage, and a run
     // with no base must refuse both alike.
     context
@@ -1076,16 +1113,14 @@ fn dropped_note_lines(context: &LookContext<'_>) -> Result<Vec<String>, CliError
     )?;
     Ok(files
         .iter()
-        .filter_map(|file| {
-            let dropped = dropped_headings_of(file);
-            (!dropped.is_empty()).then(|| {
-                format!(
-                    "`{}` has a heading with nothing under it ({})",
-                    file.id,
-                    changelog::heading_list(&dropped)
-                )
-            })
+        .map(|file| NoteReport {
+            id: file.id.clone(),
+            dropped: dropped_headings_of(file),
+            stray: note_level(file).map_or_else(Vec::new, |level| {
+                changelog::stray_headings(&file.note, level)
+            }),
         })
+        .filter(|report| !report.dropped.is_empty() || !report.stray.is_empty())
         .collect())
 }
 
