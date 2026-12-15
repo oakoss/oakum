@@ -465,6 +465,70 @@ fn a_nested_workspace_reads_its_members_beside_its_manifest() {
     }
 }
 
+/// cargo lists no members when its only one links to nothing, so discovery
+/// fails before the members check runs on its answer.
+#[cfg(unix)]
+#[test]
+fn a_sole_member_that_links_to_nothing_is_named() {
+    for (label, entry) in [("relative", "crates/c"), ("written-up", "../sole-gone")] {
+        let root = pinned_repo(&format!("sole-member-{label}"));
+        fs::write(
+            root.join("Cargo.toml"),
+            format!("[workspace]\nmembers = [\"{entry}\"]\nresolver = \"2\"\n"),
+        )
+        .expect("workspace");
+        let at = if label == "relative" {
+            fs::create_dir_all(root.join("crates")).expect("crates");
+            root.join(entry)
+        } else {
+            sibling(&root, "sole-gone")
+        };
+        symlink("gone", &at).expect("dangling");
+        commit(&root, "init");
+        let (code, stdout, stderr) = oakum_exit(&root, &["status"]);
+        assert_eq!(code, Some(1), "{label}: {stdout}{stderr}");
+        assert!(
+            stderr.contains("is a symlink to `gone`, which does not exist, where cargo reads the workspace's members"),
+            "{label}: {stderr}"
+        );
+    }
+}
+
+/// From a nested workspace, a broken member of the root's workspace is not
+/// what stopped cargo.
+#[cfg(unix)]
+#[test]
+fn a_nested_workspace_is_judged_by_its_own_members() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = pinned_repo("nested-own-members");
+    fs::write(
+        root.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"a\"]\nresolver = \"2\"\n",
+    )
+    .expect("root workspace");
+    symlink("a", root.join("a")).expect("loop");
+    fs::write(
+        root.join("sub/Cargo.toml"),
+        "[workspace]\nmembers = [\"b\"]\nresolver = \"2\"\n",
+    )
+    .expect("nested workspace");
+    cargo_member(&root, "sub/b", "b");
+    commit(&root, "init");
+    let manifest = root.join("sub/b/Cargo.toml");
+    fs::set_permissions(&manifest, fs::Permissions::from_mode(0o000)).expect("lock");
+    let (code, stdout, stderr) = oakum_exit(&root.join("sub"), &["check"]);
+    fs::set_permissions(&manifest, fs::Permissions::from_mode(0o644)).expect("unlock");
+    assert!(!stderr.contains("symlink loop"), "{stdout}{stderr}");
+    assert_eq!(code, Some(2), "{stdout}{stderr}");
+
+    // A nested manifest oakum cannot parse says nothing about which workspace
+    // cargo was in, so the root's members are not blamed either.
+    fs::write(root.join("sub/Cargo.toml"), "[workspace\n").expect("malformed");
+    let (_, stdout, stderr) = oakum_exit(&root.join("sub"), &["check"]);
+    assert!(!stderr.contains("symlink loop"), "{stdout}{stderr}");
+}
+
 /// cargo reads a root manifest linked out of the repository, so the members
 /// check reads it the same way.
 #[cfg(unix)]

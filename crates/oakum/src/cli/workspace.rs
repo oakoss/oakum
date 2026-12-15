@@ -77,13 +77,13 @@ pub(super) fn try_discover_workspace(
         match discover_cargo(start, path) {
             Ok(ws) => {
                 if let Some(root) = ws.cargo_root() {
-                    refuse_dangling_members(repo, root)?;
+                    refuse_dangling_members(repo, &root.manifest(Reading::InPlace))?;
                 }
                 cargo_root = ws.cargo_root().cloned();
                 packages.extend(ws.packages().cloned());
             }
             Err(err) => {
-                if let Some(refusal) = unreadable_member_manifest(repo, &err) {
+                if let Some(refusal) = unreadable_member_manifest(repo, start, &err) {
                     return Err(Box::new(refusal));
                 }
                 unanswered &= err.is_unverified();
@@ -222,17 +222,16 @@ pub(super) fn refuse_unreadable_markers(repo: &Repository, cwd: &Path) -> Result
 /// cargo leaves out a `members` entry that names no directory and exits 0, so
 /// a literal entry is checked here, through the filesystem as cargo reads it.
 /// A glob entry is not: oakum does not expand cargo's globs.
-fn refuse_dangling_members(repo: &Repository, root: &CargoRoot) -> Result<(), CliError> {
-    let manifest = root.manifest(Reading::InPlace);
+fn refuse_dangling_members(repo: &Repository, manifest: &str) -> Result<(), CliError> {
     let unread = |err: &dyn std::fmt::Display| {
         CliError::unverified(format!(
             "unverified: failed to read the workspace's members in `{manifest}`: {err}"
         ))
     };
     let ambient = repo.ambient_path()?;
-    let text = std::fs::read_to_string(ambient.join(&manifest)).map_err(|err| unread(&err))?;
+    let text = std::fs::read_to_string(ambient.join(manifest)).map_err(|err| unread(&err))?;
     let table = text.parse::<toml::Table>().map_err(|err| unread(&err))?;
-    let base = Path::new(&manifest)
+    let base = Path::new(manifest)
         .parent()
         .map_or_default(Path::to_path_buf);
     let members = table
@@ -286,14 +285,13 @@ fn reader(fault: &LinkFault, what: &str) -> String {
     }
 }
 
-/// A literal `[workspace] members` entry of the root manifest that runs
-/// through a link cargo follows out of the repository or fails on.
-fn unfollowed_member(repo: &Repository) -> Option<CliError> {
-    let text = read_resolved(repo.dir(), Path::new("Cargo.toml"))
-        .ok()?
-        .text()?;
+/// A literal `[workspace] members` entry of `manifest` that runs through a
+/// link cargo follows out of the repository or fails on.
+fn unfollowed_member(repo: &Repository, manifest: &Path) -> Option<CliError> {
+    let text = read_resolved(repo.dir(), manifest).ok()?.text()?;
     let table = text.parse::<toml::Table>().ok()?;
     let members = table.get("workspace")?.get("members")?.as_array()?;
+    let base = manifest.parent().map_or_default(Path::to_path_buf);
     members
         .iter()
         .filter_map(toml::Value::as_str)
@@ -301,12 +299,38 @@ fn unfollowed_member(repo: &Repository) -> Option<CliError> {
         .find_map(|member| {
             let fault = walked_fault(
                 repo.dir(),
-                &folded(Path::new(member)),
+                &folded(&base.join(member)),
                 Absolute::FollowedInside(repo.path()),
             )
             .filter(|fault| matches!(fault, LinkFault::Unfollowed(_)))?;
             Some(fault.refuse("oakum reads the workspace's members"))
         })
+}
+
+/// The manifest of the cargo workspace `start` is in, relative to the
+/// repository: the nearest above it with a `[workspace]` table, as cargo looks.
+/// `None` past a manifest that is not a file oakum can read and parse: which
+/// workspace cargo was in is then unknown.
+fn workspace_manifest(repo: &Repository, start: &Path) -> Option<PathBuf> {
+    let root = std::fs::canonicalize(repo.ambient_path().ok()?).ok()?;
+    let mut dir = std::fs::canonicalize(start).ok()?;
+    loop {
+        let manifest = dir.join("Cargo.toml");
+        match std::fs::metadata(&manifest) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            // A FIFO would block the read.
+            Ok(meta) if meta.is_file() => {
+                let text = std::fs::read_to_string(&manifest).ok()?;
+                if text.parse::<toml::Table>().ok()?.contains_key("workspace") {
+                    return manifest.strip_prefix(&root).ok().map(Path::to_path_buf);
+                }
+            }
+            _ => return None,
+        }
+        if same_walk_stop(&dir, &root) || !dir.pop() {
+            return None;
+        }
+    }
 }
 
 /// cargo folds `.` and `..` in a member path as text, before following links;
@@ -333,10 +357,18 @@ fn folded(path: &Path) -> PathBuf {
 /// anything else that does not open is unverified.
 pub(super) fn unreadable_member_manifest(
     repo: &Repository,
+    start: &Path,
     err: &DiscoverError,
 ) -> Option<CliError> {
-    if let Some(refusal) = unfollowed_member(repo) {
-        return Some(refusal);
+    if let Some(manifest) = workspace_manifest(repo, start) {
+        // cargo lists no members when its only one links to nothing.
+        match refuse_dangling_members(repo, &manifest.to_string_lossy()) {
+            Err(refusal) if !refusal.is_unverified() => return Some(refusal),
+            _ => {}
+        }
+        if let Some(refusal) = unfollowed_member(repo, &manifest) {
+            return Some(refusal);
+        }
     }
     let DiscoverError::CargoMetadata { message, .. } = err else {
         return None;

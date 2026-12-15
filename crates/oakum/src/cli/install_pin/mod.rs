@@ -630,7 +630,7 @@ fn cargo_member_pin(repo: &Repository) -> Result<Option<FoundPin>, CliError> {
     };
     let root = repo.ambient_path().map_err(|err| unread(err.to_string()))?;
     let members = cargo_members(root, root).map_err(|err| {
-        super::workspace::unreadable_member_manifest(repo, &err)
+        super::workspace::unreadable_member_manifest(repo, root, &err)
             .unwrap_or_else(|| unread(err.to_string()))
     })?;
     let Some(member) = members.into_iter().find(|member| member.name == "oakum") else {
