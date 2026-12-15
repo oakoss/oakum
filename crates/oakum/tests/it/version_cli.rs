@@ -3430,15 +3430,15 @@ fn every_status_field_the_skill_names_is_in_the_document() {
 #[cfg(unix)]
 #[test]
 fn status_is_unverified_when_planning_cannot_read() {
+    use std::os::unix::fs::PermissionsExt;
+
     let (root, pkg) = plugin_repo("blocked-unread", &[], PLUGIN_VERSION_KEY);
-    std::os::unix::fs::symlink("plugin.json", pkg.join(".claude-plugin/plugin.json"))
-        .expect("loop");
+    let extra = pkg.join(".claude-plugin/plugin.json");
+    fs::write(&extra, "{\n  \"version\": \"0.14.0\"\n}\n").expect("extra file");
+    fs::set_permissions(&extra, fs::Permissions::from_mode(0o000)).expect("chmod");
     let (code, stdout, stderr) = support::fixture::oakum_exit(&pkg, &["status", "--json"]);
     assert_eq!(code, Some(2), "{stderr}");
-    assert!(
-        stderr.contains("Too many levels of symbolic links"),
-        "{stderr}"
-    );
+    assert!(stderr.contains("Permission denied"), "{stderr}");
     assert!(stdout.is_empty(), "{stdout}");
 
     // The template is planned before the extra file it stops on.
@@ -5507,24 +5507,29 @@ fn an_unreadable_placeholder_changelog_leaves_the_plan_unverified() {
 #[cfg(unix)]
 #[test]
 fn unreadable_tags_name_an_unread_placeholder_changelog_too() {
+    use std::os::unix::fs::PermissionsExt;
+
     let source = untagged_workspace(
         "hand-set-shallow-placeholder-source",
         &[("alpha", "0.1.1", "", None), ("beta", "0.1.0", "", None)],
     );
-    std::os::unix::fs::symlink("CHANGELOG.md", source.join("beta/CHANGELOG.md")).expect("loop");
+    fs::write(source.join("beta/CHANGELOG.md"), "# Changelog\n").expect("changelog");
     bump(&source, "all.md", &["alpha", "beta"]);
     support::fixture::commit(&source, "bump file");
     let parent = support::fixture::plain_repo("version", "hand-set-shallow-placeholder");
     let url = format!("file://{}", source.display());
     support::fixture::git(&parent, &["clone", "-q", "--depth", "1", &url, "clone"]);
     let clone = parent.join("clone");
+    let changelog = clone.join("beta/CHANGELOG.md");
+    fs::set_permissions(&changelog, fs::Permissions::from_mode(0o000)).expect("chmod");
 
     let (code, _, stderr) = support::fixture::oakum_exit(&clone, &["status", "--json"]);
+    fs::set_permissions(&changelog, fs::Permissions::from_mode(0o644)).expect("restore");
 
     assert_eq!(code, Some(2), "{stderr}");
     assert!(
         stderr.contains(
-            "unverified: shallow clone; fetch full history before reading tags\n  also unverified: failed to read `beta/CHANGELOG.md`: Too many levels of symbolic links"
+            "unverified: shallow clone; fetch full history before reading tags\n  also unverified: failed to read `beta/CHANGELOG.md`: Permission denied"
         ),
         "{stderr}"
     );
@@ -5630,9 +5635,9 @@ fn a_package_that_is_not_tag_managed_is_bumped() {
     assert_eq!(code, Some(0), "{stderr}");
 }
 
-/// A changelog symlink oakum cannot use is named as one: a dangling one, which
-/// is refused, one that leads out of the repository, and an absolute one,
-/// which cap-std refuses even when it names a file inside.
+/// A changelog symlink oakum cannot use is refused naming it: a dangling one,
+/// one that leads out of the repository, and an absolute one, which cap-std
+/// refuses even when it names a file inside.
 #[cfg(unix)]
 #[test]
 fn a_changelog_symlink_oakum_cannot_use_is_named() {
@@ -5660,10 +5665,10 @@ fn a_changelog_symlink_oakum_cannot_use_is_named() {
     let version = support::fixture::oakum_exit(&root, &["version"]);
     let check = support::fixture::oakum_exit(&root, &["check"]);
     fs::remove_file(&outside).unwrap();
-    let escape = "`CHANGELOG.md` is reached through a path that leaves the repository, or through a symlink with an absolute target";
+    let escape = format!("`CHANGELOG.md` is a symlink to `../{name}`, which leaves the repository");
     for (code, _, stderr) in [version, check] {
-        assert_eq!(code, Some(2), "{stderr}");
-        assert!(stderr.contains(escape), "{stderr}");
+        assert_eq!(code, Some(1), "{stderr}");
+        assert!(stderr.contains(&escape), "{stderr}");
     }
 
     // Out of the repository and back in: the file is inside, but the path
@@ -5675,11 +5680,16 @@ fn a_changelog_symlink_oakum_cannot_use_is_named() {
     symlink(format!("../{back}/notes.md"), root.join("CHANGELOG.md")).unwrap();
     write_patch_changeset(&root, "demo");
     let (code, _, stderr) = support::fixture::oakum_exit(&root, &["version"]);
-    assert_eq!(code, Some(2), "{stderr}");
-    assert!(stderr.contains(escape), "{stderr}");
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(
+        stderr.contains(&format!(
+            "`CHANGELOG.md` is a symlink to `../{back}/notes.md`, which leaves the repository"
+        )),
+        "{stderr}"
+    );
 
-    // Through an absolute link to a file inside: cap-std refuses it as an
-    // escape, so the message must not claim the file is outside.
+    // Through an absolute link to a file inside: the absolute link on the way
+    // is named, and the message must not claim the file is outside.
     let root = temp_repo("changelog-link-via-absolute");
     fs::write(root.join("package.json"), manifest).unwrap();
     fs::create_dir(root.join("docs")).unwrap();
@@ -5688,9 +5698,15 @@ fn a_changelog_symlink_oakum_cannot_use_is_named() {
     symlink("abs-docs/notes.md", root.join("CHANGELOG.md")).unwrap();
     write_patch_changeset(&root, "demo");
     let (code, _, stderr) = support::fixture::oakum_exit(&root, &["version"]);
-    assert_eq!(code, Some(2), "{stderr}");
-    assert!(stderr.contains(escape), "{stderr}");
-    assert!(!stderr.contains("leads outside"), "{stderr}");
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(
+        stderr.contains(&format!(
+            "`abs-docs` is a symlink to `{}`, an absolute path, which oakum does not follow",
+            root.join("docs").display()
+        )),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("leaves the repository"), "{stderr}");
 
     let root = temp_repo("changelog-link-absolute");
     fs::write(root.join("package.json"), manifest).unwrap();
@@ -5698,9 +5714,12 @@ fn a_changelog_symlink_oakum_cannot_use_is_named() {
     symlink(root.join("notes.md"), root.join("CHANGELOG.md")).unwrap();
     write_patch_changeset(&root, "demo");
     let (code, _, stderr) = support::fixture::oakum_exit(&root, &["version"]);
-    assert_eq!(code, Some(2), "{stderr}");
+    assert_eq!(code, Some(1), "{stderr}");
     assert!(
-        stderr.contains("`CHANGELOG.md` is a symlink with an absolute target"),
+        stderr.contains(&format!(
+            "`CHANGELOG.md` is a symlink to `{}`, an absolute path, which oakum does not follow",
+            root.join("notes.md").display()
+        )),
         "{stderr}"
     );
 

@@ -187,11 +187,12 @@ fn an_unreadable_changelog_leaves_a_foreign_one_named() {
     );
 }
 
-/// The tag look reads an untagged package's changelog too, and refuses a link
-/// out of the repository in the same words: the two looks name it once.
+/// The tag look reads an untagged package's changelog too; a link there oakum
+/// does not follow holds no earlier release, as a dangling one holds none, so
+/// a package the plan does not release is no finding.
 #[cfg(unix)]
 #[test]
-fn an_unreadable_changelog_two_looks_read_is_named_once() {
+fn an_unfollowed_changelog_of_an_unreleased_package_is_no_finding() {
     let root = temp_git_repo("changelog-unread-twice");
     write_pinned_config(&root, BINARY_VERSION, "");
     cargo_package(&root, "demo", "0.1.0");
@@ -200,12 +201,12 @@ fn an_unreadable_changelog_two_looks_read_is_named_once() {
     commit(&root, "init");
     let (code, stdout, stderr) = oakum_exit(&root, &["check"]);
     let said = format!("{stdout}{stderr}");
-    assert_eq!(code, Some(2), "{said}");
-    assert_eq!(said.matches("CHANGELOG.md").count(), 1, "{said}");
+    assert_eq!(code, Some(0), "{said}");
+    assert!(!said.contains("CHANGELOG.md"), "{said}");
 }
 
-/// A changelog in a symlink loop stops `version`'s planning; the stop names it
-/// once, unverified.
+/// A changelog in a symlink loop is refused at the write `version` plans, and
+/// named once.
 #[cfg(unix)]
 #[test]
 fn a_released_changelog_in_a_symlink_loop_is_named_once() {
@@ -214,8 +215,9 @@ fn a_released_changelog_in_a_symlink_loop_is_named_once() {
     });
     let (code, stdout, stderr) = oakum_exit(&root, &["check"]);
     let said = format!("{stdout}{stderr}");
-    assert_eq!(code, Some(2), "{said}");
+    assert_eq!(code, Some(1), "{said}");
     assert_eq!(said.matches("CHANGELOG.md").count(), 1, "{said}");
+    assert!(said.contains("`CHANGELOG.md` is a symlink loop"), "{said}");
 }
 
 /// A changelog that is a link to nowhere is one `version` cannot write, not
@@ -1009,12 +1011,14 @@ fn a_stop_after_a_stand_in_still_names_the_stand_in() {
 #[cfg(unix)]
 #[test]
 fn a_changelog_stop_leaves_the_version_look_unverified() {
+    use std::os::unix::fs::PermissionsExt;
+
     let root = templated("entry-stop-named", Some(PR_NUMBER_TEMPLATE), None);
     git(
         &root,
         &["remote", "add", "origin", "git@github.com:acme/demo.git"],
     );
-    std::os::unix::fs::symlink("CHANGELOG.md", root.join("CHANGELOG.md")).expect("loop");
+    fs::write(root.join("CHANGELOG.md"), "# Changelog\n").expect("changelog");
     commit(&root, "config");
     fs::write(
         root.join(".changeset/fix.md"),
@@ -1022,12 +1026,15 @@ fn a_changelog_stop_leaves_the_version_look_unverified() {
     )
     .expect("bump file");
     commit(&root, "fix: demo");
+    let changelog = root.join("CHANGELOG.md");
+    fs::set_permissions(&changelog, fs::Permissions::from_mode(0o000)).expect("chmod");
 
     let out = oakum(&root)
         .args(["check", "--from", "HEAD~1", "--json"])
         .env_remove("GITHUB_REPOSITORY")
         .output()
         .expect("oakum");
+    fs::set_permissions(&changelog, fs::Permissions::from_mode(0o644)).expect("restore");
     let document = String::from_utf8_lossy(&out.stdout);
     assert_eq!(out.status.code(), Some(2), "{document}");
     let parsed = crate::support::output_schema::check_report(&document);
@@ -1041,9 +1048,7 @@ fn a_changelog_stop_leaves_the_version_look_unverified() {
     let version = row("version");
     assert_eq!(version["outcome"], "unverified", "{document}");
     assert!(
-        version
-            .to_string()
-            .contains("Too many levels of symbolic links"),
+        version.to_string().contains("Permission denied"),
         "{version}"
     );
     assert!(

@@ -7,7 +7,10 @@ use oakum::discover::{discover_cargo, discover_pnpm, DiscoverError};
 use oakum::plan::{CargoRoot, Package, PnpmRoot, Reading, Workspace};
 
 use super::config::LoadedConfig;
-use super::fs::{dangling_at, read_resolved};
+use super::fs::{
+    dangling_at, read_resolved, refuse_unfollowed, unfollowed_after, unfollowed_at, Found,
+    UnfollowedLink,
+};
 use super::repository::Repository;
 use super::CliError;
 
@@ -204,7 +207,9 @@ pub(super) fn refuse_unreadable_markers(repo: &Repository, cwd: &Path) -> Result
                         "{dangling}, where oakum looks for the workspace: point the link at what it should name, or remove it"
                     )));
                 }
-                read_resolved(repo.dir(), relative)?;
+                if let Found::Unfollowed(unfollowed) = read_resolved(repo.dir(), relative)? {
+                    return Err(refuse_unfollowed(&unfollowed, "looks for the workspace"));
+                }
             }
             if same_walk_stop(&dir, &root) || !dir.pop() {
                 break;
@@ -253,14 +258,47 @@ fn refuse_dangling_members(repo: &Repository, root: &CargoRoot) -> Result<(), Cl
                     Some(dangling) => CliError::new(format!(
                         "{dangling}, where cargo reads the workspace's members: point the link at what it should name, or remove it"
                     )),
-                    None => CliError::unverified(format!(
-                        "unverified: failed to read the workspace member `{shown}`: {err}"
-                    )),
+                    None => match unfollowed_after(repo.dir(), &relative, &err) {
+                        Some(unfollowed) => {
+                            refuse_unfollowed(&unfollowed, "reads the workspace's members")
+                        }
+                        None => CliError::unverified(format!(
+                            "unverified: failed to read the workspace member `{shown}`: {err}"
+                        )),
+                    },
                 });
             }
         }
     }
     Ok(())
+}
+
+/// A literal `[workspace] members` entry of the root manifest that runs
+/// through a link oakum does not follow, which cargo either follows out of the
+/// repository or fails on. An absolute link into the repository cargo follows.
+fn unfollowed_member(repo: &Repository) -> Option<CliError> {
+    let text = read_resolved(repo.dir(), Path::new("Cargo.toml"))
+        .ok()?
+        .text()?;
+    let table = text.parse::<toml::Table>().ok()?;
+    let members = table.get("workspace")?.get("members")?.as_array()?;
+    members
+        .iter()
+        .filter_map(toml::Value::as_str)
+        .filter(|member| !member.contains(['*', '?', '[']))
+        .find_map(|member| {
+            let unfollowed = unfollowed_at(repo.dir(), &folded(Path::new(member)))?;
+            if let UnfollowedLink::Absolute { target, .. } = &unfollowed {
+                let root = std::fs::canonicalize(repo.path()).ok()?;
+                if std::fs::canonicalize(target).is_ok_and(|target| target.starts_with(&root)) {
+                    return None;
+                }
+            }
+            Some(refuse_unfollowed(
+                &unfollowed,
+                "reads the workspace's members",
+            ))
+        })
 }
 
 /// cargo folds `.` and `..` in a member path as text, before following links;
@@ -289,6 +327,9 @@ pub(super) fn unreadable_member_manifest(
     repo: &Repository,
     err: &DiscoverError,
 ) -> Option<CliError> {
+    if let Some(refusal) = unfollowed_member(repo) {
+        return Some(refusal);
+    }
     let DiscoverError::CargoMetadata { message, .. } = err else {
         return None;
     };
@@ -316,6 +357,12 @@ pub(super) fn unreadable_member_manifest(
             return Some(CliError::new(format!(
                 "{dangling}, where cargo reads a workspace member's manifest: point the link at what it should name, or remove it"
             )));
+        }
+        if let Some(unfollowed) = unfollowed_after(repo.dir(), &relative, &unopened) {
+            return Some(refuse_unfollowed(
+                &unfollowed,
+                "reads a workspace member's manifest",
+            ));
         }
         Some(CliError::unverified(format!(
             "unverified: failed to read `{}`: {unopened}",

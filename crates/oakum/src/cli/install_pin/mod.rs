@@ -714,6 +714,12 @@ fn scan_workflows(dir: &Dir, pins: &mut Vec<FoundPin>) -> Result<(), CliError> {
         })?;
         if !file_type.is_file() {
             refuse_dangling(dir, &path)?;
+            if let Some(unfollowed) = super::fs::unfollowed_at(dir, &path) {
+                return Err(super::fs::refuse_unfollowed(
+                    &unfollowed,
+                    "looks for its install pin",
+                ));
+            }
             return Err(CliError::unverified(format!(
                 "unverified: `{}` is not a file",
                 repo_path_display(&path)
@@ -761,6 +767,7 @@ fn scan_composite_actions(dir: &Dir, pins: &mut Vec<FoundPin>) -> Result<(), Cli
                         dir,
                         &action_dir,
                         "looks for its install pin",
+                        &err,
                         format!(
                             "failed to inspect `{}`: {err}",
                             repo_path_display(&action_dir)
@@ -814,6 +821,7 @@ fn unread_dir(dir: &Dir, path: &str, err: &io::Error) -> CliError {
         dir,
         Path::new(path),
         "looks for its install pin",
+        err,
         format!("failed to read `{path}`: {err}"),
     )
 }

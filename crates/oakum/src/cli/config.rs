@@ -348,13 +348,14 @@ pub(super) fn read_config_source(repo: &Repository) -> Result<Option<ConfigSourc
         unread(
             dir,
             config,
+            &err,
             format!("failed to read `{CONFIG_PATH}`: {err}"),
         )
     })?;
     let changeset_path = resolve_capability_path(dir, repo_path, Path::new(".changeset"))
-        .map_err(|err| unread(dir, Path::new(".changeset"), err))?;
+        .map_err(|err| unresolved(dir, Path::new(".changeset"), err))?;
     let config_path = resolve_capability_path(dir, repo_path, &changeset_path.join("_config.toml"))
-        .map_err(|err| unread(dir, config, err))?;
+        .map_err(|err| unresolved(dir, config, err))?;
     Ok(Some(ConfigSource {
         text,
         changeset_path,
@@ -382,6 +383,7 @@ pub(super) fn resolve_sibling_write_target(
         Err(err) => Err(unread(
             repo.dir(),
             &literal,
+            &err,
             format!("failed to inspect `.changeset/{file_name}` within the repository: {err}"),
         )),
     }
@@ -401,16 +403,18 @@ fn open_config_before_open(
             return Err(unread(
                 dir,
                 changeset_link,
+                &err,
                 format!("failed to inspect `.changeset` within the repository: {err}"),
             ));
         }
     }
     let changeset_path = resolve_capability_path(dir, repo_path, changeset_link)
-        .map_err(|err| unread(dir, changeset_link, err))?;
+        .map_err(|err| unresolved(dir, changeset_link, err))?;
     let changeset = dir.open_dir(&changeset_path).map_err(|err| {
         unread(
             dir,
             changeset_link,
+            &err,
             format!("failed to open `.changeset` within the repository: {err}"),
         )
     })?;
@@ -421,17 +425,19 @@ fn open_config_before_open(
             return Err(unread(
                 dir,
                 config,
+                &err,
                 format!("failed to inspect `{CONFIG_PATH}` within the repository: {err}"),
             ));
         }
     }
     let config_link = changeset_path.join("_config.toml");
     let config_path = resolve_capability_path(dir, repo_path, &config_link)
-        .map_err(|err| unread(dir, config, err))?;
+        .map_err(|err| unresolved(dir, config, err))?;
     let metadata = dir.metadata(&config_path).map_err(|err| {
         unread(
             dir,
             config,
+            &err,
             format!("failed to inspect `{CONFIG_PATH}` within the repository: {err}"),
         )
     })?;
@@ -445,6 +451,7 @@ fn open_config_before_open(
         unread(
             dir,
             config,
+            &err,
             format!("failed to open `{CONFIG_PATH}` within the repository: {err}"),
         )
     })?;
@@ -452,6 +459,7 @@ fn open_config_before_open(
         unread(
             dir,
             config,
+            &err,
             format!("failed to inspect `{CONFIG_PATH}`: {err}"),
         )
     })?;
@@ -463,8 +471,16 @@ fn open_config_before_open(
     Ok(Some(file))
 }
 
-fn unread(dir: &Dir, path: &Path, detail: impl std::fmt::Display) -> CliError {
-    unreadable(dir, path, "reads its config", detail)
+fn unread(dir: &Dir, path: &Path, err: &io::Error, detail: impl std::fmt::Display) -> CliError {
+    unreadable(dir, path, "reads its config", err, detail)
+}
+
+/// The resolver classifies its own failures; a link to nothing on the way is
+/// named as the config reader names one.
+fn unresolved(dir: &Dir, path: &Path, err: CliError) -> CliError {
+    refuse_dangling(dir, path, "reads its config")
+        .err()
+        .unwrap_or(err)
 }
 
 fn config_error(message: impl Into<String>) -> CliError {
@@ -595,9 +611,10 @@ mod tests {
         assert!(
             error
                 .to_string()
-                .contains("resolves outside the repository"),
+                .contains("an absolute path, which oakum does not follow"),
             "{error}"
         );
+        assert!(!error.is_unverified(), "{error}");
     }
 
     /// The `..`-above-root branch is otherwise reached only from
@@ -612,9 +629,10 @@ mod tests {
         assert!(
             error
                 .to_string()
-                .contains("resolves outside the repository"),
+                .contains("`.changeset` is a symlink to `../..`, which leaves the repository"),
             "{error}"
         );
+        assert!(!error.is_unverified(), "{error}");
     }
 
     #[test]
@@ -872,14 +890,15 @@ mod tests {
         });
 
         let error = result.expect_err("external symlink must fail");
-        // cap-std's sandbox refuses this one before oakum's own check sees it,
-        // so its wording is what proves the refusal was for containment.
+        // cap-std's sandbox refuses this one before oakum's own check sees it;
+        // naming the link as absolute proves the refusal was for containment.
         assert!(
             error
                 .to_string()
-                .contains("a path led outside of the filesystem"),
+                .contains("an absolute path, which oakum does not follow"),
             "{error}"
         );
+        assert!(!error.is_unverified(), "{error}");
     }
 
     #[cfg(unix)]
@@ -910,9 +929,10 @@ mod tests {
         assert!(
             error
                 .to_string()
-                .contains("a path led outside of the filesystem"),
+                .contains("an absolute path, which oakum does not follow"),
             "{error}"
         );
+        assert!(!error.is_unverified(), "{error}");
     }
 
     #[test]
@@ -925,9 +945,10 @@ mod tests {
             open_config(&open_root(&root), &canonical_root(&root)).expect_err("cycle must fail");
 
         assert!(
-            error.to_string().contains("too many symbolic links"),
+            error.to_string().contains("`.changeset` is a symlink loop"),
             "{error}"
         );
+        assert!(!error.is_unverified(), "{error}");
     }
 
     #[test]
@@ -950,7 +971,9 @@ mod tests {
             .expect_err("deep chain must fail");
 
         assert!(
-            error.to_string().contains("too many symbolic links"),
+            error
+                .to_string()
+                .contains("`.changeset` is a symlink loop, or a chain of more than 40 links"),
             "{error}"
         );
     }

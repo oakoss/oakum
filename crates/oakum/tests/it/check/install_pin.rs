@@ -1042,11 +1042,12 @@ fn a_fifo_at_an_install_pin_path_is_unverified_rather_than_a_hang() {
     }
 }
 
-/// A pin file the look could not open or read is a look that did not happen,
-/// beside a matching pin too; it refuses rather than reading as no pin. The
-/// bytes go where no discovery tool reads, so only the pin look can refuse.
+/// A pin file the look could not read never reads as no pin, beside a
+/// matching pin too: unreadable bytes are a look that did not happen, and a
+/// link loop is refused, naming the link. The bytes go where no discovery
+/// tool reads, so only the pin look can answer.
 #[test]
-fn an_unreadable_pin_file_is_unverified_rather_than_no_pin() {
+fn an_unreadable_pin_file_is_never_read_as_no_pin() {
     let cases = [
         (".github/actions/setup/action.yml", false),
         #[cfg(unix)]
@@ -1075,11 +1076,13 @@ fn an_unreadable_pin_file_is_unverified_rather_than_no_pin() {
         }
 
         let (code, stdout, stderr) = oakum_exit(&root, &["check"]);
-        assert_eq!(code, Some(2), "{path}: {stdout}{stderr}");
-        assert!(
-            stderr.contains(&format!("unverified: failed to read `{path}`")),
-            "{path}: {stderr}"
-        );
+        let (expected, named) = if self_loop {
+            (1, format!("`{path}` is a symlink loop"))
+        } else {
+            (2, format!("unverified: failed to read `{path}`"))
+        };
+        assert_eq!(code, Some(expected), "{path}: {stdout}{stderr}");
+        assert!(stderr.contains(&named), "{path}: {stderr}");
     }
 }
 
@@ -1101,6 +1104,37 @@ fn a_dangling_symlink_at_an_install_pin_path_is_refused() {
         stderr.contains("`mise.toml` is a symlink to `nowhere.toml`, which does not exist, where oakum looks for its install pin"),
         "{stderr}"
     );
+}
+
+/// A workflow the scan cannot follow could hide a pin that disagrees, so a
+/// loop or a link out of the repository there is refused, naming the link.
+#[cfg(unix)]
+#[test]
+fn a_workflow_link_oakum_does_not_follow_is_refused() {
+    for (label, target, named) in [
+        ("loop", "ci.yml", "`.github/workflows/ci.yml` is a symlink loop"),
+        (
+            "outside",
+            "../../../outside.yml",
+            "`.github/workflows/ci.yml` is a symlink to `../../../outside.yml`, which leaves the repository",
+        ),
+    ] {
+        let root = temp_git_repo(&format!("workflow-link-{label}"));
+        cargo_package(&root, "demo", "0.1.0");
+        write_pinned_config(&root, BINARY_VERSION, "");
+        std::os::unix::fs::symlink(target, root.join(".github/workflows/ci.yml"))
+            .expect("symlink");
+        commit(&root, "init");
+        git(&root, &["tag", "v0.1.0"]);
+
+        let (code, stdout, stderr) = oakum_exit(&root, &["check"]);
+        assert_eq!(code, Some(1), "{label}: {stdout}{stderr}");
+        assert!(stderr.contains(named), "{label}: {stderr}");
+        assert!(
+            stderr.contains("where oakum looks for its install pin"),
+            "{label}: {stderr}"
+        );
+    }
 }
 
 /// A root `package.json` that links to nothing in a pnpm workspace: pnpm

@@ -109,7 +109,7 @@ fn a_dangling_pnpm_workspace_file_is_refused() {
 
 #[cfg(unix)]
 #[test]
-fn an_unfollowable_manifest_link_is_unverified_not_absent() {
+fn an_unfollowable_manifest_link_is_refused_not_absent() {
     let member_workspace = |root: &Path| {
         fs::write(
             root.join("Cargo.toml"),
@@ -119,15 +119,9 @@ fn an_unfollowable_manifest_link_is_unverified_not_absent() {
         fs::create_dir_all(root.join("crates/a")).expect("member dir");
     };
     for (label, named) in [
-        ("loop", "unverified: failed to read `Cargo.toml`"),
-        (
-            "outside",
-            "unverified: `Cargo.toml` is a symlink with an absolute target",
-        ),
-        (
-            "member-loop",
-            "unverified: failed to read `crates/a/Cargo.toml`",
-        ),
+        ("loop", "`Cargo.toml` is a symlink loop"),
+        ("outside", "an absolute path, which oakum does not follow"),
+        ("member-loop", "`crates/a/Cargo.toml` is a symlink loop"),
     ] {
         let root = pinned_repo(&format!("unfollowable-{label}"));
         match label {
@@ -147,7 +141,7 @@ fn an_unfollowable_manifest_link_is_unverified_not_absent() {
         commit(&root, "init");
         for command in ["check", "status", "version"] {
             let (code, _stdout, stderr) = oakum_exit(&root, &[command]);
-            assert_eq!(code, Some(2), "{label} {command}: {stderr}");
+            assert_eq!(code, Some(1), "{label} {command}: {stderr}");
             assert!(stderr.contains(named), "{label} {command}: {stderr}");
             assert!(
                 !stderr.contains("nothing to discover"),
@@ -240,11 +234,11 @@ fn a_literal_member_directory_that_links_to_nothing_is_refused() {
     }
 }
 
-/// A member cargo dropped that oakum could not follow either is a look that
-/// did not finish.
+/// A member cargo dropped through a link oakum does not follow is fixed by
+/// changing the link, so it is refused naming it.
 #[cfg(unix)]
 #[test]
-fn a_literal_member_directory_oakum_cannot_follow_is_unverified() {
+fn a_literal_member_directory_oakum_cannot_follow_is_refused() {
     for label in ["loop", "absolute"] {
         let root = pinned_repo(&format!("unfollowed-member-dir-{label}"));
         fs::write(
@@ -259,13 +253,15 @@ fn a_literal_member_directory_oakum_cannot_follow_is_unverified() {
             symlink(root.join("gone"), root.join("crates/c")).expect("absolute");
         }
         commit(&root, "init");
+        let named = if label == "loop" {
+            "`crates/c` is a symlink loop"
+        } else {
+            "an absolute path, which oakum does not follow, where oakum reads the workspace's members"
+        };
         for command in ["check", "status"] {
             let (code, stdout, stderr) = oakum_exit(&root, &[command]);
-            assert_eq!(code, Some(2), "{label} {command}: {stdout}{stderr}");
-            assert!(
-                stderr.contains("unverified: failed to read the workspace member `crates/c`"),
-                "{label} {command}: {stderr}"
-            );
+            assert_eq!(code, Some(1), "{label} {command}: {stdout}{stderr}");
+            assert!(stderr.contains(named), "{label} {command}: {stderr}");
         }
     }
 }
@@ -392,6 +388,59 @@ fn cargo_member(root: &Path, dir: &str, name: &str) {
     .expect("member manifest");
 }
 
+/// cargo follows a member directory out of the repository and discovery then
+/// refuses the package it finds there; every command names the link, the
+/// install-pin look that reads the workspace first included.
+#[cfg(unix)]
+#[test]
+fn a_member_directory_linked_out_of_the_repository_is_refused() {
+    let root = pinned_repo("member-dir-outside");
+    fs::write(
+        root.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"crates/a\", \"crates/c\"]\nresolver = \"2\"\n",
+    )
+    .expect("workspace");
+    cargo_member(&root, "crates/a", "a");
+    let outside = sibling(&root, "outside-c");
+    cargo_member(&outside, "", "c");
+    symlink("../../outside-c", root.join("crates/c")).expect("link");
+    commit(&root, "init");
+    let named = "`crates/c` is a symlink to `../../outside-c`, which leaves the repository";
+    for command in ["check", "status", "version"] {
+        let (code, stdout, stderr) = oakum_exit(&root, &[command]);
+        assert_eq!(code, Some(1), "{command}: {stdout}{stderr}");
+        assert!(stderr.contains(named), "{command}: {stderr}");
+    }
+}
+
+/// `status` plans through the bump files, and a `.changeset` reached through
+/// an absolute link is refused there as everywhere, not read as unverified.
+#[cfg(unix)]
+#[test]
+fn status_refuses_an_absolute_changeset_link() {
+    let root = temp_git_repo("status-absolute-changeset");
+    cargo_package(&root, "demo", "0.1.0");
+    write_pinned_config(&root, BINARY_VERSION, "");
+    fs::write(
+        root.join(".changeset/fix.md"),
+        "---\ndemo: patch\n---\n\nfix\n",
+    )
+    .expect("bump file");
+    fs::rename(root.join(".changeset"), root.join("real-changeset")).expect("move");
+    symlink(root.join("real-changeset"), root.join(".changeset")).expect("link");
+    commit(&root, "init");
+    let named = format!(
+        "`.changeset` is a symlink to `{}`, an absolute path, which oakum does not follow",
+        root.join("real-changeset").display()
+    );
+    for command in ["status", "check"] {
+        let (code, stdout, stderr) = oakum_exit(&root, &[command]);
+        assert_eq!(code, Some(1), "{command}: {stdout}{stderr}");
+        assert!(stderr.contains(&named), "{command}: {stderr}");
+        assert!(!stderr.contains("unverified"), "{command}: {stderr}");
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn a_dangling_member_manifest_is_refused_naming_its_chain() {
@@ -466,7 +515,7 @@ fn a_dangling_config_is_refused_naming_its_link() {
 
 #[cfg(unix)]
 #[test]
-fn a_config_link_oakum_does_not_follow_is_unverified() {
+fn a_config_link_oakum_does_not_follow_is_refused() {
     for label in ["loop", "outside"] {
         let root = temp_git_repo(&format!("unfollowed-config-{label}"));
         cargo_package(&root, "demo", "0.1.0");
@@ -482,9 +531,13 @@ fn a_config_link_oakum_does_not_follow_is_unverified() {
         commit(&root, "init");
         for command in ["check", "status"] {
             let (code, _stdout, stderr) = oakum_exit(&root, &[command]);
-            assert_eq!(code, Some(2), "{label} {command}: {stderr}");
+            assert_eq!(code, Some(1), "{label} {command}: {stderr}");
             assert!(
-                stderr.contains("unverified: `.changeset/_config.toml`"),
+                stderr.contains("`.changeset/_config.toml` is a symlink"),
+                "{label} {command}: {stderr}"
+            );
+            assert!(
+                !stderr.contains("unverified"),
                 "{label} {command}: {stderr}"
             );
         }
@@ -650,8 +703,8 @@ fn a_config_link_the_kernel_cannot_walk_is_not_read() {
     for (label, code, named) in [
         (
             "absolute-through-file",
-            2,
-            "an absolute target that does not exist",
+            1,
+            "an absolute path, which oakum does not follow",
         ),
         ("absolute-through-locked", 2, "Permission denied"),
         (
@@ -713,10 +766,10 @@ fn upgrade_names_a_schema_link_to_nothing() {
 }
 
 /// `init` looks in `.changeset` for unfinished writes before it reads the
-/// config, and a loop there is a look that did not finish there too.
+/// config, and refuses a loop there as the config reader does.
 #[cfg(unix)]
 #[test]
-fn init_reads_a_changeset_loop_as_unverified() {
+fn init_refuses_a_changeset_loop() {
     for args in [&["init"][..], &["migrate", "--yes"]] {
         let command = args[0];
         let root = temp_git_repo(&format!("{command}-changeset-loop"));
@@ -724,9 +777,9 @@ fn init_reads_a_changeset_loop_as_unverified() {
         symlink(".changeset", root.join(".changeset")).expect("loop");
         commit(&root, "init");
         let (code, _stdout, stderr) = oakum_exit(&root, args);
-        assert_eq!(code, Some(2), "{command}: {stderr}");
+        assert_eq!(code, Some(1), "{command}: {stderr}");
         assert!(
-            stderr.contains("unverified: failed to read `.changeset`"),
+            stderr.contains("`.changeset` is a symlink loop"),
             "{command}: {stderr}"
         );
     }
@@ -816,9 +869,12 @@ fn an_absolute_link_to_nothing_is_named_as_one() {
         symlink(root.join(to), root.join(link)).expect("link");
         commit(&root, "init");
         let (code, _stdout, stderr) = oakum_exit(&root, &["check"]);
-        assert_eq!(code, Some(2), "{label}: {stderr}");
+        assert_eq!(code, Some(1), "{label}: {stderr}");
         assert!(
-            stderr.contains("an absolute target that does not exist, which oakum does not follow"),
+            stderr.contains(&format!(
+                "`{link}` is a symlink to `{}`, an absolute path, which oakum does not follow",
+                root.join(to).display()
+            )),
             "{label}: {stderr}"
         );
         assert!(
