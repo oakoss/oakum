@@ -923,6 +923,21 @@ pub(super) fn read_resolved_text(dir: &Dir, path: &Path) -> Result<Option<String
     }
 }
 
+/// [`read_resolved_text`] for a file another tool reads, which follows an
+/// absolute link into the repository as the resolver does.
+pub(super) fn read_followed_text(
+    dir: &Dir,
+    repo_path: &Path,
+    path: &Path,
+) -> Result<Option<String>, CliError> {
+    match walk(dir, path, Absolute::FollowedInside(repo_path)) {
+        Ok(resolved) => read_resolved_text(dir, &resolved),
+        Err(Stop::Fault(fault @ LinkFault::Unfollowed(_))) => Err(CliError::new(fault.with_fix())),
+        // Absent or a link to nothing reads as the plain read reads it.
+        Err(_) => read_resolved_text(dir, path),
+    }
+}
+
 /// What resolves at `path`; a FIFO is refused rather than read. Every
 /// failure is `unverified`: the look did not happen.
 pub(super) fn read_resolved(dir: &Dir, path: &Path) -> Result<Found, CliError> {
