@@ -563,8 +563,116 @@ fn a_workspace_marker_linked_out_of_the_repository_is_refused() {
             ] {
                 refused_naming(&root, &["check", "status", "version"], &named);
             }
+            // From a member, cargo climbs past its manifest to the root's.
+            let (code, stdout, stderr) = oakum_exit(&root.join("crates/a"), &["status"]);
+            assert_eq!(code, Some(1), "{name} {form} member: {stdout}{stderr}");
         }
     }
+}
+
+/// cargo stops at the workspace root it uses and skips an ancestor manifest
+/// that links to nothing, so neither is refused.
+#[cfg(unix)]
+#[test]
+fn a_broken_manifest_above_the_workspace_cargo_uses_is_skipped() {
+    for (label, root_target, member_manifest) in [
+        ("nested", "nowhere.toml", None),
+        ("loop", "Cargo.toml", None),
+        (
+            "explicit",
+            "nowhere.toml",
+            Some("[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2021\"\nworkspace = \"../sub\"\n"),
+        ),
+    ] {
+        let root = pinned_repo(&format!("above-used-{label}"));
+        symlink(root_target, root.join("Cargo.toml")).expect("broken root");
+        let member = match member_manifest {
+            None => {
+                fs::write(
+                    root.join("sub/Cargo.toml"),
+                    "[workspace]\nmembers = [\"crates/a\"]\nresolver = \"2\"\n",
+                )
+                .expect("nested workspace");
+                cargo_member(&root, "sub/crates/a", "a");
+                root.join("sub/crates/a")
+            }
+            Some(manifest) => {
+                fs::write(
+                    root.join("sub/Cargo.toml"),
+                    "[workspace]\nmembers = [\"../a\"]\nresolver = \"2\"\n",
+                )
+                .expect("workspace");
+                fs::create_dir_all(root.join("a/src")).expect("member");
+                fs::write(root.join("a/src/lib.rs"), "").expect("lib");
+                fs::write(root.join("a/Cargo.toml"), manifest).expect("member manifest");
+                root.join("a")
+            }
+        };
+        commit(&root, "init");
+        for dir in [root.join("sub"), member] {
+            let (code, stdout, stderr) = oakum_exit(&dir, &["status"]);
+            assert_eq!(code, Some(0), "{label} {}: {stdout}{stderr}", dir.display());
+        }
+    }
+}
+
+/// A permission error behind an absolute marker link is a look that did not
+/// finish, as it is behind a relative one.
+#[cfg(unix)]
+#[test]
+fn a_locked_marker_behind_an_absolute_link_is_unverified() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = pinned_repo("absolute-marker-locked");
+    fs::create_dir(root.join("locked")).expect("locked");
+    fs::write(
+        root.join("locked/Cargo.toml"),
+        "[workspace]\nmembers = []\nresolver = \"2\"\n",
+    )
+    .expect("manifest");
+    symlink(root.join("locked/Cargo.toml"), root.join("Cargo.toml")).expect("absolute");
+    commit(&root, "init");
+    let locked = root.join("locked");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).expect("lock");
+    let (code, stdout, stderr) = oakum_exit(&root, &["status"]);
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).expect("unlock");
+    assert_eq!(code, Some(2), "{stdout}{stderr}");
+    assert!(!stderr.contains("absolute path"), "{stderr}");
+}
+
+/// A member that names its workspace with `package.workspace` is not judged
+/// by an unrelated workspace above it.
+#[cfg(unix)]
+#[test]
+fn an_explicit_workspace_is_not_judged_by_an_ancestor() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = pinned_repo("explicit-workspace");
+    fs::write(
+        root.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"a\"]\nresolver = \"2\"\n",
+    )
+    .expect("root workspace");
+    symlink("a", root.join("a")).expect("loop");
+    fs::create_dir_all(root.join("project/src")).expect("project");
+    fs::write(root.join("project/src/lib.rs"), "").expect("lib");
+    fs::write(
+        root.join("project/Cargo.toml"),
+        "[package]\nname = \"p\"\nversion = \"0.1.0\"\nedition = \"2021\"\nworkspace = \"../actual\"\n",
+    )
+    .expect("project");
+    fs::create_dir(root.join("actual")).expect("actual");
+    fs::write(
+        root.join("actual/Cargo.toml"),
+        "[workspace]\nmembers = [\"../project\"]\nresolver = \"2\"\n",
+    )
+    .expect("actual");
+    commit(&root, "init");
+    let manifest = root.join("actual/Cargo.toml");
+    fs::set_permissions(&manifest, fs::Permissions::from_mode(0o000)).expect("lock");
+    let (_, stdout, stderr) = oakum_exit(&root.join("project"), &["status"]);
+    fs::set_permissions(&manifest, fs::Permissions::from_mode(0o644)).expect("unlock");
+    assert!(!stderr.contains("symlink loop"), "{stdout}{stderr}");
 }
 
 /// cargo folds `..` in a member path as text, so a link earlier in the entry

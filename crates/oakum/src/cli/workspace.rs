@@ -8,8 +8,8 @@ use oakum::plan::{CargoRoot, Package, PnpmRoot, Reading, Workspace};
 
 use super::config::LoadedConfig;
 use super::fs::{
-    ambient_dangling, dangling_at, link_fault, read_resolved, walked_fault, Absolute, Found,
-    LinkFault,
+    ambient_dangling, dangling_at, link_fault, read_resolved, resolve_capability_path,
+    walked_fault, Absolute, LinkFault, UnfollowedLink,
 };
 use super::repository::Repository;
 use super::CliError;
@@ -194,6 +194,7 @@ pub(super) fn refuse_unreadable_markers(repo: &Repository, cwd: &Path) -> Result
     };
     for name in ["Cargo.toml", "package.json", "pnpm-workspace.yaml"] {
         let mut dir = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+        let mut climbing_past_a_member = false;
         loop {
             let candidate = dir.join(name);
             let needed = std::fs::symlink_metadata(&candidate).is_ok_and(|meta| meta.is_symlink())
@@ -201,22 +202,34 @@ pub(super) fn refuse_unreadable_markers(repo: &Repository, cwd: &Path) -> Result
             let relative = candidate.strip_prefix(&root).ok().filter(|_| needed);
             // Before the file is taken: cargo and pnpm read one outside the
             // repository, which `version` then cannot write through.
-            if let Some(fault) = relative.and_then(|relative| {
-                dangling_at(repo.dir(), relative).or_else(|| {
-                    walked_fault(repo.dir(), relative, Absolute::FollowedInside(repo.path()))
-                })
-            }) {
-                return Err(fault.refuse("oakum looks for the workspace"));
-            }
-            if candidate.is_file() {
-                break;
-            }
             if let Some(relative) = relative {
-                if let Found::Broken(fault @ LinkFault::Unfollowed(_)) =
-                    read_resolved(repo.dir(), relative)?
-                {
+                let fault = dangling_at(repo.dir(), relative).or_else(|| {
+                    walked_fault(repo.dir(), relative, Absolute::FollowedInside(repo.path()))
+                });
+                // Above a member, cargo skips a manifest that names nothing.
+                let skipped = climbing_past_a_member
+                    && matches!(
+                        fault,
+                        Some(
+                            LinkFault::Dangling { .. }
+                                | LinkFault::Unfollowed(UnfollowedLink::Loop { .. })
+                        )
+                    );
+                if let Some(fault) = fault.filter(|_| !skipped) {
                     return Err(fault.refuse("oakum looks for the workspace"));
                 }
+                // A walk that stopped short is a look that did not finish.
+                match resolve_capability_path(repo.dir(), repo.path(), relative) {
+                    Err(err) if err.is_unverified() && !skipped => return Err(err),
+                    _ => {}
+                }
+            }
+            if candidate.is_file() {
+                // cargo climbs past a member's manifest to its workspace root.
+                if name != "Cargo.toml" || names_its_workspace(&candidate) {
+                    break;
+                }
+                climbing_past_a_member = true;
             }
             if same_walk_stop(&dir, &root) || !dir.pop() {
                 break;
@@ -224,6 +237,21 @@ pub(super) fn refuse_unreadable_markers(repo: &Repository, cwd: &Path) -> Result
         }
     }
     Ok(())
+}
+
+/// Whether the manifest at `path` is a workspace root, or names one with
+/// `package.workspace`; one oakum cannot read or parse ends the climb too, as
+/// cargo stops on it.
+fn names_its_workspace(path: &Path) -> bool {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| text.parse::<toml::Table>().ok())
+        .is_none_or(|table| {
+            table.contains_key("workspace")
+                || table
+                    .get("package")
+                    .is_some_and(|package| package.get("workspace").is_some())
+        })
 }
 
 /// cargo leaves out a `members` entry that names no directory and exits 0, so
@@ -328,8 +356,16 @@ fn workspace_manifest(repo: &Repository, start: &Path) -> Option<PathBuf> {
             // A FIFO would block the read.
             Ok(meta) if meta.is_file() => {
                 let text = std::fs::read_to_string(&manifest).ok()?;
-                if text.parse::<toml::Table>().ok()?.contains_key("workspace") {
+                let table = text.parse::<toml::Table>().ok()?;
+                if table.contains_key("workspace") {
                     return manifest.strip_prefix(&root).ok().map(Path::to_path_buf);
+                }
+                // `package.workspace` names the root, and oakum does not follow it.
+                if table
+                    .get("package")
+                    .is_some_and(|package| package.get("workspace").is_some())
+                {
+                    return None;
                 }
             }
             _ => return None,
