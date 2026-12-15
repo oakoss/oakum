@@ -133,8 +133,8 @@ mod tests {
             '\u{3164}',
         ]
         .into_iter()
-        .chain(['\u{034F}', '\u{17B4}', '\u{17B5}', '\u{180B}'])
-        .chain(['\u{180C}', '\u{180D}', '\u{180F}'])
+        .chain(['\u{034F}', '\u{17B4}', '\u{17B5}', '\u{180F}'])
+        .chain('\u{180B}'..='\u{180D}')
         .chain('\u{FE00}'..='\u{FE0F}')
         .chain('\u{E0100}'..='\u{E01EF}')
         {
@@ -159,6 +159,7 @@ mod tests {
             "\u{5E9}\u{5C1}\u{5B8}",
             "\u{915}\u{93F}",
             "a\u{20DD}",
+            "a\u{34E}\u{350}",
             "mi\u{200C}khaham",
             "\t",
             "\"'\\",
@@ -166,6 +167,14 @@ mod tests {
             assert_eq!(Printable(shown).to_string(), shown);
             assert_eq!(for_terminal(shown), shown);
         }
+    }
+
+    #[test]
+    fn every_invisible_mark_is_a_mark() {
+        let stray: Vec<char> = ('\0'..=char::MAX)
+            .filter(|&ch| super::invisible_mark(ch) && !super::is_mark(ch))
+            .collect();
+        assert!(stray.is_empty(), "not marks: {stray:?}");
     }
 
     /// The message's own line breaks are oakum's; a value's are not.

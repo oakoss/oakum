@@ -498,6 +498,10 @@ mod tests {
             Path::new(r"\\?\c:\repo"),
         ));
         assert!(!super::same_walk_stop(
+            Path::new("/Repo"),
+            Path::new("/repo")
+        ));
+        assert!(!super::same_walk_stop(
             Path::new(r"C:\a\oakum\oakum"),
             Path::new(r"\\?\C:\a\oakum\oakum\target\tmp\pin-npm"),
         ));
