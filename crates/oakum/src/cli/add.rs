@@ -12,7 +12,7 @@ use oakum::changeset::{
 };
 use oakum::plan::{BumpLevel, Workspace};
 
-use super::changelog::heading_list;
+use super::changelog::{code_list, heading_list};
 use super::config::{load_config, require_config, LoadedConfig, UNMANAGED_FIX};
 use super::fs::{repo_path_display, resolve_capability_path, write_file_exclusive};
 use super::init::ensure_changeset_dir;
@@ -250,6 +250,13 @@ pub(super) fn write_bump_file_in(
             return Err(CliError::new(format!(
                 "the note has a heading with nothing under it ({}), so that section would reach no changelog: put text under the heading or remove it, or use `--none` for a change that is deliberately releaseless",
                 heading_list(&dropped)
+            )));
+        }
+        let stray = super::changelog::stray_headings(message, level);
+        if !stray.is_empty() {
+            return Err(CliError::new(format!(
+                "the note has a heading at a changelog section's level ({}), which would split the section it lands in: make it `####` or bold text",
+                code_list(&stray)
             )));
         }
     }

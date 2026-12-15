@@ -425,6 +425,123 @@ fn a_note_that_loses_one_heading_of_several_is_reported() {
     );
 }
 
+/// A note's own `###` heading that is not a Keep a Changelog section renders
+/// verbatim at the section's level, so the next note reads as part of it.
+#[test]
+fn a_note_heading_that_would_split_its_section_is_reported() {
+    let root = temp_git_repo("stray-heading");
+    write_pinned_config(&root, BINARY_VERSION, "");
+    cargo_package(&root, "demo", "0.1.0");
+    fs::write(
+        root.join(".changeset/first.md"),
+        "---\ndemo: patch\n---\n\nFirst note.\n\n### Why it matters\n\nMore text.\n",
+    )
+    .expect("bump file");
+    fs::write(
+        root.join(".changeset/second.md"),
+        "---\ndemo: patch\n---\n\nSecond note, a separate fix.\n",
+    )
+    .expect("second bump file");
+    commit(&root, "init");
+    git(&root, &["tag", "v0.1.0"]);
+
+    let named = "`first.md` has a heading at a changelog section's level (`### Why it matters`)";
+    let (code, _, reported) = oakum_exit(&root, &["check"]);
+    assert_eq!(code, Some(0), "{reported}");
+    assert!(reported.contains(named), "{reported}");
+    assert!(!reported.contains("`second.md`"), "{reported}");
+    let (strict_code, _, strict_err) = oakum_exit(&root, &["check", "--strict"]);
+    assert_eq!(strict_code, Some(1), "{strict_err}");
+    assert!(
+        strict_err
+            .contains("1 bump file note(s) have a heading the changelog would not keep as written"),
+        "{strict_err}"
+    );
+    assert!(strict_err.contains(named), "{strict_err}");
+}
+
+/// One note with both an empty heading and a stray one is one note, and the
+/// summary words the refusal by the kinds it holds, not by its lines' text.
+#[test]
+fn a_note_with_both_kinds_of_heading_counts_once() {
+    let root = temp_git_repo("both-headings");
+    write_pinned_config(&root, BINARY_VERSION, "");
+    cargo_package(&root, "demo", "0.1.0");
+    fs::write(
+        root.join(".changeset/both.md"),
+        "---\ndemo: minor\n---\n\n### Added\n\nreal text\n\n## Part\n\nmore\n\n### Fixed\n",
+    )
+    .expect("bump file");
+    fs::write(
+        root.join(".changeset/has a heading with nothing under it.md"),
+        "---\ndemo: patch\n---\n\nFirst.\n\n### Why\n\nMore.\n",
+    )
+    .expect("decoy-named bump file");
+    commit(&root, "init");
+    git(&root, &["tag", "v0.1.0"]);
+
+    let (code, _, stderr) = oakum_exit(&root, &["check", "--strict"]);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(
+        stderr
+            .contains("2 bump file note(s) have a heading the changelog would not keep as written"),
+        "{stderr}"
+    );
+}
+
+/// One file whose heading reaches no changelog beside one whose heading splits
+/// a section: the summary names the kind that is not "no changelog".
+#[test]
+fn an_empty_heading_beside_a_stray_one_words_the_refusal_for_both() {
+    let root = temp_git_repo("empty-beside-stray");
+    write_pinned_config(&root, BINARY_VERSION, "");
+    cargo_package(&root, "demo", "0.1.0");
+    fs::write(
+        root.join(".changeset/a.md"),
+        "---\ndemo: patch\n---\n\n### Fixed\n",
+    )
+    .expect("empty heading");
+    fs::write(
+        root.join(".changeset/b.md"),
+        "---\ndemo: patch\n---\n\nFirst.\n\n### Why\n\nMore.\n",
+    )
+    .expect("stray heading");
+    commit(&root, "init");
+    git(&root, &["tag", "v0.1.0"]);
+
+    let (code, _, stderr) = oakum_exit(&root, &["check", "--strict"]);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(
+        stderr
+            .contains("2 bump file note(s) have a heading the changelog would not keep as written"),
+        "{stderr}"
+    );
+}
+
+/// The highest level in a file decides, so a `none` entry beside a releasing
+/// one does not hide a stray heading.
+#[test]
+fn a_none_entry_beside_a_release_does_not_hide_a_stray_heading() {
+    let root = temp_git_repo("none-beside-patch");
+    write_pinned_config(&root, BINARY_VERSION, "");
+    super::cargo_members(&root, &[("alpha", "0.1.0"), ("beta", "0.1.0")]);
+    fs::write(
+        root.join(".changeset/mixed.md"),
+        "---\nalpha: none\nbeta: patch\n---\n\nFirst.\n\n### Why it matters\n\nMore.\n",
+    )
+    .expect("bump file");
+    commit(&root, "init");
+    git(&root, &["tag", "alpha-v0.1.0"]);
+    git(&root, &["tag", "beta-v0.1.0"]);
+
+    let (code, _, stderr) = oakum_exit(&root, &["check", "--strict"]);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(
+        stderr.contains("`mixed.md` has a heading at a changelog section's level"),
+        "{stderr}"
+    );
+}
+
 /// `--strict` decides two looks, so the document names them rather than
 /// answering yes or no. A bool could not say which of them refused.
 #[test]

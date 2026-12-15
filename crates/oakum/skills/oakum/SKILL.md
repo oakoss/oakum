@@ -25,7 +25,7 @@ Every command exits 0 when it is satisfied, 1 when it refuses (the message names
 Commit the change with a conventional message: `fix` asks for a patch, `feat` for a minor, and a `!` after the type or a `BREAKING CHANGE:` footer for a major; any other type (`refactor`, `perf`, `chore`) releases nothing. What comes next depends on `change-files` and `conventional-commits` in `.changeset/_config.toml`, both on unless set to `false`:
 
 - **Both on.** Run `oakum generate`. It reads every conventional commit on the branch and writes one bump file under `.changeset/`; `oakum generate --dry-run` prints it without writing. On a branch that already has a bump file, run `oakum generate --from <commit>`, naming the commit before this change, so earlier changes are not noted twice.
-- **Only `change-files` on.** Write the bump file with `oakum add --packages <name>:<level> --message <note>`, covering the packages `oakum check --strict` names as uncovered.
+- **Only `change-files` on.** Write the bump file with `oakum add --packages <name>:<level> --message <note>`, covering the packages `oakum check --strict` names as uncovered. Inside a note, use `####` or bold text for a sub-heading: a `#`, `##` or `###` heading that is not one of Keep a Changelog's sections is refused, since it would split the changelog section.
 - **Only `conventional-commits` on.** There are no bump files: the commit is the release intent, so its type is the level and its subject, after the type, is the release note. Make the judgments below on the commit instead.
 
 When `oakum generate` reports `no package bumps detected`, the change releases nothing unless `oakum check --strict` names a package as uncovered; cover only those.
