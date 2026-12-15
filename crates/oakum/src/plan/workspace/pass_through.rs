@@ -148,15 +148,12 @@ impl Workspace {
     /// [`Workspace::runtime_dependent_nodes`].
     #[must_use]
     pub fn runtime_dependency_nodes(&self, id: &PackageId) -> Vec<PackageId> {
-        let mut out: Vec<PackageId> = self
-            .get(id)
-            .map(|package| {
-                package
-                    .runtime_dependencies()
-                    .map(Dependency::on_id)
-                    .collect()
-            })
-            .unwrap_or_default();
+        let mut out: Vec<PackageId> = self.get(id).map_or_default(|package| {
+            package
+                .runtime_dependencies()
+                .map(Dependency::on_id)
+                .collect()
+        });
         for project in &self.pnpm.pass_through {
             if project.taken_by.contains(id) {
                 out.push(project.id.clone());

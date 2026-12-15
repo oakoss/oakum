@@ -22,12 +22,11 @@ authors = ["Jace Babin"]
 categories = ["command-line-utilities", "development-tools"]
 documentation = "https://docs.rs/oakum"
 edition = "2021"
-homepage = "https://github.com/oakoss/oakum"
 keywords = ["release", "versioning", "changelog", "semver", "monorepo"]
 license = "MIT"
 readme = "README.md"
 repository = "https://github.com/oakoss/oakum"
-rust-version = "1.99.1"
+rust-version = "1.100.1"
 
 [workspace.lints.rust]
 # `forbid` so no per-module `#[allow(unsafe_code)]` can reopen it without an

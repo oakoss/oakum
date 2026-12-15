@@ -62,20 +62,42 @@ fn shown_as_written(ch: char, newline: bool) -> bool {
         // orthographically required in Persian, Urdu and Indic scripts and in
         // emoji sequences.
         '\t' | '"' | '\'' | '\\' | '\u{200C}' | '\u{200D}' => true,
-        _ => printable_after_a_base(ch),
+        _ => printable(ch),
     }
 }
 
-/// Rust's own printability table, which escapes Cc, Cf, Cs, Co, Cn, Zl and Zp:
-/// every hand-written range list tried here missed a carrier, tag characters
-/// and U+2028 among them. `str::escape_debug` escapes a combining mark only at
-/// the start of a string, so asking after a base character keeps Vietnamese,
-/// Hebrew and Devanagari marks readable.
-fn printable_after_a_base(ch: char) -> bool {
-    let mut pair = String::with_capacity(5);
-    pair.push('a');
-    pair.push(ch);
-    pair.escape_debug().count() == 2
+/// `escape_debug` escapes every grapheme extender, so marks go by category; the
+/// rest stays on Rust's table, since every hand-written range list missed a carrier.
+fn printable(ch: char) -> bool {
+    if is_mark(ch) {
+        !invisible_mark(ch)
+    } else {
+        ch.escape_debug().count() == 1
+    }
+}
+
+fn is_mark(ch: char) -> bool {
+    use unicode_general_category::{get_general_category, GeneralCategory};
+    matches!(
+        get_general_category(ch),
+        GeneralCategory::NonspacingMark
+            | GeneralCategory::SpacingMark
+            | GeneralCategory::EnclosingMark
+    )
+}
+
+/// The marks in Unicode's `Default_Ignorable_Code_Point`, which render as
+/// nothing: variation selectors carry hidden bytes after any character.
+fn invisible_mark(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{034F}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180B}'..='\u{180D}'
+            | '\u{180F}'
+            | '\u{FE00}'..='\u{FE0F}'
+            | '\u{E0100}'..='\u{E01EF}'
+    )
 }
 
 #[cfg(test)]
@@ -106,7 +128,14 @@ mod tests {
             '\u{2028}',
             '\u{00AD}',
             '\u{FEFF}',
-        ] {
+            '\u{3164}',
+        ]
+        .into_iter()
+        .chain(['\u{034F}', '\u{17B4}', '\u{17B5}', '\u{180F}'])
+        .chain('\u{180B}'..='\u{180D}')
+        .chain('\u{FE00}'..='\u{FE0F}')
+        .chain('\u{E0100}'..='\u{E01EF}')
+        {
             for rendered in [
                 Printable(&hidden.to_string()).to_string(),
                 for_terminal(&hidden.to_string()).into_owned(),
@@ -125,6 +154,10 @@ mod tests {
             "é",
             "e\u{301}",
             "\u{301}",
+            "\u{5E9}\u{5C1}\u{5B8}",
+            "\u{915}\u{93F}",
+            "a\u{20DD}",
+            "a\u{34E}\u{350}",
             "mi\u{200C}khaham",
             "\t",
             "\"'\\",
@@ -132,6 +165,14 @@ mod tests {
             assert_eq!(Printable(shown).to_string(), shown);
             assert_eq!(for_terminal(shown), shown);
         }
+    }
+
+    #[test]
+    fn every_invisible_mark_is_a_mark() {
+        let stray: Vec<char> = ('\0'..=char::MAX)
+            .filter(|&ch| super::invisible_mark(ch) && !super::is_mark(ch))
+            .collect();
+        assert!(stray.is_empty(), "not marks: {stray:?}");
     }
 
     /// The message's own line breaks are oakum's; a value's are not.

@@ -931,16 +931,12 @@ mod tests {
     }
 
     fn reasons(changes: &RootChanges, id: &PackageId) -> Vec<String> {
-        changes
-            .members
-            .get(id)
-            .map(|reasons| {
-                reasons
-                    .iter()
-                    .map(|reason| format!("{}: {}", reason.file.file_name(), reason.name))
-                    .collect()
-            })
-            .unwrap_or_default()
+        changes.members.get(id).map_or_default(|reasons| {
+            reasons
+                .iter()
+                .map(|reason| format!("{}: {}", reason.file.file_name(), reason.name))
+                .collect()
+        })
     }
 
     const MANIFEST: &str = r#"[workspace]

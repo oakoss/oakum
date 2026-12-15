@@ -670,16 +670,13 @@ fn intent() -> Verdict {
 /// or alias one of its own edges carries, which elsewhere may name another
 /// package.
 fn member_names(workspace: &Workspace, id: &PackageId) -> BTreeSet<String> {
-    let declared: Vec<String> = workspace
-        .get(id)
-        .map(|package| {
-            package
-                .dependencies()
-                .iter()
-                .map(|edge| edge.declared_as.clone())
-                .collect()
-        })
-        .unwrap_or_default();
+    let declared: Vec<String> = workspace.get(id).map_or_default(|package| {
+        package
+            .dependencies()
+            .iter()
+            .map(|edge| edge.declared_as.clone())
+            .collect()
+    });
     workspace
         .packages()
         .map(|member| member.id().name.clone())
