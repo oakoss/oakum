@@ -40,6 +40,9 @@ pub(super) fn walk(dir: &Dir, path: &Path, absolute: Absolute<'_>) -> Result<Pat
     let mut resolved = PathBuf::new();
     let mut followed = 0;
     let mut last_link: Option<(PathBuf, PathBuf)> = None;
+    // The last link whose target landed above the link itself: the one a
+    // written `..` past the root climbs out through.
+    let mut lowered_by: Option<(PathBuf, PathBuf)> = None;
     while let Some(component) = pending.pop_front() {
         match component {
             PendingComponent::Here(origin) => {
@@ -61,7 +64,7 @@ pub(super) fn walk(dir: &Dir, path: &Path, absolute: Absolute<'_>) -> Result<Pat
                     }
                 })?;
                 if !resolved.pop() {
-                    return Err(match (origin, last_link) {
+                    return Err(match (origin, lowered_by.or(last_link)) {
                         (Some((link, target)), _) => {
                             stop_at(UnfollowedLink::Leaves { link, target })
                         }
@@ -102,7 +105,8 @@ pub(super) fn walk(dir: &Dir, path: &Path, absolute: Absolute<'_>) -> Result<Pat
                         target: target.clone(),
                     })
                 };
-                let within = if target.is_absolute() {
+                let link_depth = resolved.components().count() + 1;
+                let (within, landing) = if target.is_absolute() {
                     let Absolute::FollowedInside(repo_path) = absolute else {
                         return Err(stop_at(UnfollowedLink::Absolute {
                             link: candidate,
@@ -110,11 +114,16 @@ pub(super) fn walk(dir: &Dir, path: &Path, absolute: Absolute<'_>) -> Result<Pat
                         }));
                     };
                     resolved.clear();
-                    within_repository(repo_path, &candidate, &target, path)?
+                    let within = within_repository(repo_path, &candidate, &target, path)?;
+                    let landing = written_depth(&within, 0);
+                    (within, landing)
                 } else {
-                    target.clone()
+                    (target.clone(), written_depth(&target, link_depth - 1))
                 };
                 let origin = (candidate.clone(), target.clone());
+                if landing < Some(link_depth) {
+                    lowered_by = Some(origin.clone());
+                }
                 let mut target_components =
                     relative_components(&within, Some(&origin)).ok_or_else(leaves)?;
                 while let Some(target_component) = target_components.pop_back() {
@@ -309,24 +318,21 @@ pub(super) enum PendingComponent {
 /// the caller wrote.
 type Origin = Option<(PathBuf, PathBuf)>;
 
+/// How deep `path`'s text, links unread, lands from `from` directories below
+/// the root; `None` when it climbs above the root.
+fn written_depth(path: &Path, from: usize) -> Option<usize> {
+    path.components()
+        .try_fold(from, |depth, component| match component {
+            Component::Normal(_) => Some(depth + 1),
+            Component::CurDir => Some(depth),
+            Component::ParentDir => depth.checked_sub(1),
+            Component::RootDir | Component::Prefix(_) => None,
+        })
+}
+
 /// Whether `path`'s own text, links unread, names a place above the root.
 fn written_to_leave(path: &Path) -> bool {
-    let mut depth = 0_usize;
-    path.components().any(|component| match component {
-        Component::Normal(_) => {
-            depth += 1;
-            false
-        }
-        Component::CurDir => false,
-        Component::ParentDir => match depth.checked_sub(1) {
-            Some(up) => {
-                depth = up;
-                false
-            }
-            None => true,
-        },
-        Component::RootDir | Component::Prefix(_) => true,
-    })
+    written_depth(path, 0).is_none()
 }
 
 /// `None` for a path with a root or a drive in it.

@@ -167,6 +167,22 @@ mod tests {
         assert!(!err.is_unverified(), "{err}");
     }
 
+    /// A written `..` that climbs out names the link that lowered the walk,
+    /// not a working link expanded after it.
+    #[cfg(unix)]
+    #[test]
+    fn the_link_that_lowered_the_walk_is_named() {
+        let root = Fixture::new("tpl", "lowered-by");
+        fs::create_dir_all(root.join("a/b")).expect("a/b");
+        fs::create_dir(root.join("real")).expect("real");
+        std::os::unix::fs::symlink("../..", root.join("a/b/up")).expect("up");
+        std::os::unix::fs::symlink("real", root.join("alias")).expect("alias");
+        let dir = Dir::open_ambient_dir(&root, ambient_authority()).expect("dir");
+        let err = load_contained_file(&dir, &root, "a/b/up/alias/../../x.md", "--notes-file")
+            .expect_err("out");
+        assert!(err.to_string().contains("through `a/b/up`"), "{err}");
+    }
+
     /// A loop is named by a link inside it, not by the link that led there.
     #[cfg(unix)]
     #[test]
