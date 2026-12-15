@@ -361,6 +361,53 @@ fn a_pin_naming_another_version_leaves_the_schema_uncompared() {
     }
 }
 
+/// Another version's oakum decides whether the README's text is stale, but a
+/// README this binary could not read is said whichever version is pinned.
+#[cfg(unix)]
+#[test]
+fn an_unreadable_readme_is_said_under_a_pin_naming_another_version() {
+    use crate::support::fixture::Sealed;
+    let root = schema_fixture(
+        "readme-unreadable-pin-other",
+        NAMES_SCHEMA,
+        Some(&oakum::config::schema_json()),
+    );
+    write_install_pin(&root, MISMATCHED_PIN);
+    let readme = root.join(".changeset/README.md");
+    fs::write(&readme, "x\n").expect("readme");
+    commit(&root, "pin another version");
+    let (code, stderr, row) = {
+        let _sealed = Sealed::set(&readme, 0o000);
+        let (code, _, stderr) = oakum_exit(&root, &["check"]);
+        (code, stderr, schema_row(&root))
+    };
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(
+        stderr.contains("unverified: `.changeset/README.md` could not be read"),
+        "{stderr}"
+    );
+    assert_eq!(row["outcome"], "unverified", "{row}");
+
+    let stale = schema_fixture(
+        "readme-stale-pin-other",
+        NAMES_SCHEMA,
+        Some(&oakum::config::schema_json()),
+    );
+    write_install_pin(&stale, MISMATCHED_PIN);
+    let shipped = fs::read_to_string(
+        support::workspace_root().join("crates/oakum/src/cli/changeset-readme-shipped/v0.9.2.txt"),
+    )
+    .expect("shipped readme");
+    fs::write(stale.join(".changeset/README.md"), shipped).expect("readme");
+    commit(&stale, "pin another version");
+    let (code, _, stderr) = oakum_exit(&stale, &["check"]);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(
+        !stderr.contains("is the text an earlier oakum wrote"),
+        "the pinned version decides which text is stale: {stderr}"
+    );
+}
+
 /// Unsettled pins leave this binary as the only one to compare against, but
 /// `oakum upgrade` refuses until they settle, so the remedy says so. The exit
 /// code is the install-pin look's, the same with a current schema.

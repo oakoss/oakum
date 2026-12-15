@@ -339,9 +339,6 @@ pub(super) fn refresh_readme(repo: &Repository, changeset: &Path) -> Result<bool
 /// can be refreshed, since a user's own README is theirs to keep, or that it
 /// could not be read.
 pub(super) fn readme_note(repo: &Repository, pins: &Standing<'_>) -> Option<Note> {
-    if matches!(pins, Standing::Elsewhere(_)) {
-        return None;
-    }
     // Resolved as the config loader resolves it, as the schema look does.
     let changeset = resolve_capability_path(repo.dir(), repo.path(), Path::new(".changeset"));
     let stale = readme_path(repo, changeset).and_then(|path| match path {
@@ -350,6 +347,9 @@ pub(super) fn readme_note(repo: &Repository, pins: &Standing<'_>) -> Option<Note
     });
     match stale {
         Ok(false) => None,
+        // Another version's oakum decides which text is stale; a read that
+        // failed is said whichever version is pinned.
+        Ok(true) if matches!(pins, Standing::Elsewhere(_)) => None,
         Ok(true) => Some(Note::said(format!(
             "`{README_REL}` is the text an earlier oakum wrote; run `oakum upgrade` to refresh it"
         ))),

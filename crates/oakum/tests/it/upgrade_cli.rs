@@ -332,10 +332,10 @@ fn upgrade_refreshes_an_earlier_releases_readme_and_keeps_a_users_own() {
     }
 }
 
-/// A README oakum cannot read is not one it can claim, so it never stands in
-/// the way of the config migration `upgrade` exists for.
+/// A README that is a directory is not one oakum can claim, so it never
+/// stands in the way of the config migration `upgrade` exists for.
 #[test]
-fn a_readme_upgrade_cannot_read_does_not_block_the_migration() {
+fn a_readme_that_is_a_directory_does_not_block_the_migration() {
     let root = temp_repo("readme-dir");
     write_install_pin(&root, BINARY_VERSION);
     write_config(&root, "tool-version = \"0.1.0\"\nversioning = \"semver\"\n");
