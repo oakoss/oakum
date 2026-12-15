@@ -628,12 +628,11 @@ mod tests {
 
         let error = open_config(&open_root(&root), &canonical_root(&root))
             .expect_err("climbing ancestor must fail");
-        assert!(
-            error
-                .to_string()
-                .contains("`.changeset` is a symlink to `../..`, which leaves the repository"),
-            "{error}"
+        let named = format!(
+            "`.changeset` is a symlink to `{}`, which leaves the repository",
+            Path::new("..").join("..").display()
         );
+        assert!(error.to_string().contains(&named), "{error}");
         assert!(!error.is_unverified(), "{error}");
     }
 
@@ -1454,10 +1453,10 @@ mod tests {
         )
         .expect_err("external UNC ancestor must fail");
         assert!(
-            error
-                .to_string()
-                .contains("resolves outside the repository"),
+            error.to_string().contains("`.changeset` is a symlink to `")
+                && error.to_string().contains("which leaves the repository"),
             "{error}"
         );
+        assert!(!error.is_unverified(), "{error}");
     }
 }
