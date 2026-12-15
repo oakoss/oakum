@@ -27,6 +27,197 @@ fn a_changesets_changelog_title_is_unverified_and_names_the_fix() {
     );
 }
 
+/// A released `demo` whose `CHANGELOG.md` is `changelog`, written by `write`.
+fn released_with_changelog(label: &str, write: impl FnOnce(&Path)) -> Fixture {
+    let root = temp_git_repo(&format!("changelog-once-{label}"));
+    cargo_package(&root, "demo", "0.1.0");
+    write(&root.join("CHANGELOG.md"));
+    write_pinned_config(&root, BINARY_VERSION, "");
+    fs::write(
+        root.join(".changeset/fix.md"),
+        "---\ndemo: patch\n---\nfix\n",
+    )
+    .expect("bump");
+    commit(&root, "init");
+    git(&root, &["tag", "v0.1.0"]);
+    root
+}
+
+/// A released package's changelog `version` would refuse is the version look's
+/// refusal, named once with its fix: the changelogs look leaves it to that look.
+#[test]
+fn a_released_changelog_version_refuses_is_named_once() {
+    let cases: [(&str, &[u8], &str); 3] = [
+        (
+            "title",
+            b"# demo\n\n## 0.1.0\n",
+            "change the first line to `# Changelog`",
+        ),
+        (
+            "bom",
+            b"\xEF\xBB\xBF# Changelog\n\n## 0.1.0\n",
+            "remove the byte-order mark",
+        ),
+        (
+            "html",
+            b"# Changelog\n\n<details>\n\n## 0.1.0\n",
+            "close it, or remove the opening tag",
+        ),
+    ];
+    for (label, text, fix) in cases {
+        let root = released_with_changelog(label, |path| fs::write(path, text).expect("changelog"));
+        let (code, stdout, stderr) = oakum_exit(&root, &["check"]);
+        let said = format!("{stdout}{stderr}");
+        assert_eq!(code, Some(1), "{label}: {said}");
+        assert_eq!(said.matches("CHANGELOG.md").count(), 1, "{label}: {said}");
+        assert!(said.contains(fix), "{label}: {said}");
+    }
+}
+
+/// A refused entry never reaches the file, so the file's own problem is still
+/// the changelogs look's to name: each is said once.
+#[test]
+fn a_refused_entry_leaves_its_foreign_changelog_named() {
+    let root = released_with_changelog("entry-refused", |path| {
+        fs::write(path, "# demo\n\n## 0.1.0\n").expect("changelog");
+    });
+    fs::write(
+        root.join(".changeset/fix.md"),
+        "---\ndemo: patch\n---\nfix\n\n```\ncode\n",
+    )
+    .expect("bump");
+    commit(&root, "a note that leaves a fence open");
+    let (code, stdout, stderr) = oakum_exit(&root, &["check"]);
+    let said = format!("{stdout}{stderr}");
+    assert_eq!(code, Some(1), "{said}");
+    assert_eq!(
+        said.matches("leaves a code fence open").count(),
+        1,
+        "{said}"
+    );
+    assert_eq!(
+        said.matches("CHANGELOG.md does not start with `# Changelog`")
+            .count(),
+        1,
+        "{said}"
+    );
+}
+
+/// The version look names the released package's changelog; the changelogs
+/// look still names an unreleased one's, each once.
+#[test]
+fn an_unreleased_foreign_changelog_beside_a_released_one_is_named() {
+    let root = temp_git_repo("changelog-once-unreleased");
+    two_member_workspace(&root, ["# @scope/alpha", "# @scope/beta"]);
+    write_pinned_config(&root, BINARY_VERSION, "");
+    fs::write(
+        root.join(".changeset/fix.md"),
+        "---\nalpha: patch\n---\nfix\n",
+    )
+    .expect("bump");
+    commit(&root, "init");
+    git(&root, &["tag", "alpha/v0.1.0"]);
+    git(&root, &["tag", "beta/v0.1.0"]);
+    let (code, stdout, stderr) = oakum_exit(&root, &["check"]);
+    let said = format!("{stdout}{stderr}");
+    assert_eq!(code, Some(1), "{said}");
+    for path in ["alpha/CHANGELOG.md", "beta/CHANGELOG.md"] {
+        assert_eq!(said.matches(path).count(), 1, "{path}: {said}");
+    }
+}
+
+/// A changelog two packages share is named once when one of them releases,
+/// and `status --json` blames no one package for it.
+#[test]
+fn a_shared_foreign_changelog_is_named_once_and_blames_no_package() {
+    let root = temp_git_repo("changelog-once-shared");
+    cargo_package(&root, "demo", "0.1.0");
+    fs::write(
+        root.join("package.json"),
+        "{\"name\":\"demo-js\",\"version\":\"0.1.0\"}\n",
+    )
+    .expect("npm package");
+    fs::write(root.join("CHANGELOG.md"), "# demo\n\n## 0.1.0\n").expect("changelog");
+    write_pinned_config(&root, BINARY_VERSION, "");
+    fs::write(
+        root.join(".changeset/fix.md"),
+        "---\ndemo: patch\n---\nfix\n",
+    )
+    .expect("bump");
+    commit(&root, "init");
+    git(&root, &["tag", "demo/v0.1.0"]);
+    git(&root, &["tag", "demo-js/v0.1.0"]);
+    let (code, stdout, stderr) = oakum_exit(&root, &["check"]);
+    let said = format!("{stdout}{stderr}");
+    assert_eq!(code, Some(1), "{said}");
+    assert_eq!(said.matches("CHANGELOG.md").count(), 1, "{said}");
+    let (code, json, err) = oakum_exit(&root, &["status", "--json"]);
+    let state: serde_json::Value =
+        serde_json::from_str(&json).unwrap_or_else(|e| panic!("{code:?} {e}: {err}"));
+    let changelog = state["blocked"]
+        .as_array()
+        .expect("blocked")
+        .iter()
+        .find(|entry| entry["reason"] == "changelog")
+        .unwrap_or_else(|| panic!("a changelog entry: {json}"));
+    assert!(changelog["package"].is_null(), "{changelog}");
+}
+
+/// A changelog that cannot be read does not end the look: a foreign one after
+/// it is still named.
+#[test]
+fn an_unreadable_changelog_leaves_a_foreign_one_named() {
+    let root = temp_git_repo("changelog-unread-then-foreign");
+    two_member_workspace(&root, ["# Changelog", "# @scope/beta"]);
+    fs::remove_file(root.join("alpha/CHANGELOG.md")).expect("remove");
+    fs::create_dir_all(root.join("alpha/CHANGELOG.md")).expect("changelog dir");
+    fs::write(root.join("alpha/CHANGELOG.md/keep"), "").expect("keep");
+    write_pinned_config(&root, BINARY_VERSION, "");
+    commit(&root, "init");
+    git(&root, &["tag", "alpha/v0.1.0"]);
+    git(&root, &["tag", "beta/v0.1.0"]);
+    let (code, stdout, stderr) = oakum_exit(&root, &["check"]);
+    let said = format!("{stdout}{stderr}");
+    assert_eq!(code, Some(2), "{said}");
+    // Windows may refuse to open a directory rather than say what it is.
+    assert!(said.contains("alpha/CHANGELOG.md"), "{said}");
+    assert!(
+        said.contains("beta/CHANGELOG.md does not start with `# Changelog`"),
+        "{said}"
+    );
+}
+
+/// The tag look reads an untagged package's changelog too, and refuses a link
+/// out of the repository in the same words: the two looks name it once.
+#[cfg(unix)]
+#[test]
+fn an_unreadable_changelog_two_looks_read_is_named_once() {
+    let root = temp_git_repo("changelog-unread-twice");
+    write_pinned_config(&root, BINARY_VERSION, "");
+    cargo_package(&root, "demo", "0.1.0");
+    std::os::unix::fs::symlink("/nonexistent/CHANGELOG.md", root.join("CHANGELOG.md"))
+        .expect("link");
+    commit(&root, "init");
+    let (code, stdout, stderr) = oakum_exit(&root, &["check"]);
+    let said = format!("{stdout}{stderr}");
+    assert_eq!(code, Some(2), "{said}");
+    assert_eq!(said.matches("CHANGELOG.md").count(), 1, "{said}");
+}
+
+/// A changelog in a symlink loop stops `version`'s planning; the stop names it
+/// once, unverified.
+#[cfg(unix)]
+#[test]
+fn a_released_changelog_in_a_symlink_loop_is_named_once() {
+    let root = released_with_changelog("loop", |path| {
+        std::os::unix::fs::symlink("CHANGELOG.md", path).expect("loop");
+    });
+    let (code, stdout, stderr) = oakum_exit(&root, &["check"]);
+    let said = format!("{stdout}{stderr}");
+    assert_eq!(code, Some(2), "{said}");
+    assert_eq!(said.matches("CHANGELOG.md").count(), 1, "{said}");
+}
+
 /// A changelog that is a link to nowhere is one `version` cannot write, not
 /// one it will create: a refusal naming the link and its target, in every
 /// command and once in each.

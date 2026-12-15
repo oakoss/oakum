@@ -1,7 +1,8 @@
 //! `version`'s planning over a run's pending plan, and what each command makes
 //! of it: `version` writes or refuses, `status` reports, `check` looks.
 
-use std::path::Path;
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 
 use oakum::state::{Blocked, BlockedReason};
 
@@ -57,6 +58,7 @@ impl Planning {
     pub(super) fn look(self) -> PlanningLook {
         match self.outcome {
             Ok((_, lifted)) => PlanningLook {
+                changelogs: BTreeSet::new(),
                 blocked: Vec::new(),
                 lifted,
                 stopped: None,
@@ -90,8 +92,10 @@ fn refused(failure: PlanningFailure) -> Box<dyn std::error::Error> {
 }
 
 fn looked(failure: PlanningFailure) -> PlanningLook {
+    let changelogs = failure.changelogs().iter().cloned().collect();
     let (refusals, lifted, stop) = failure.into_parts();
     PlanningLook {
+        changelogs,
         blocked: refusals
             .into_iter()
             .map(|refusal| Blocked::new(refusal.reason, refusal.package, refusal.err.to_string()))
@@ -119,7 +123,11 @@ fn before_it<S: AsRef<str>>(before: &[S]) -> String {
 }
 
 /// What `status` and `check` report of [`Planning`].
+#[derive(Clone)]
 pub(super) struct PlanningLook {
+    /// The changelog files whose write a refusal or the stop is about,
+    /// which the changelogs look leaves to this one.
+    pub(super) changelogs: BTreeSet<PathBuf>,
     /// Every refusal `version` would make.
     pub(super) blocked: Vec<Blocked>,
     /// Changelog entries refused as the tree stands that the merge's

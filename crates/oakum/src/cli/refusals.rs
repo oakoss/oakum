@@ -1,6 +1,7 @@
 //! What `version`'s planning refuses, and what stops it.
 
 use std::io;
+use std::path::PathBuf;
 
 use oakum::plan::PackageId;
 use oakum::state::BlockedReason;
@@ -16,12 +17,20 @@ pub(super) struct PlanningFailure {
     lifted: Vec<String>,
     /// What ended planning, after the refusals found before it.
     stop: Option<Stop>,
+    /// The changelog files whose write a refusal or the stop is about.
+    changelogs: Vec<PathBuf>,
 }
 
 impl PlanningFailure {
     /// The refusals, the lifted entries, and the stop, for a caller to read.
     pub(super) fn into_parts(self) -> (Vec<Refusal>, Vec<String>, Option<Stop>) {
         (self.refusals, self.lifted, self.stop)
+    }
+
+    /// The changelog files a refusal or the stop is about, which `check`'s
+    /// changelogs look leaves to the version look.
+    pub(super) fn changelogs(&self) -> &[PathBuf] {
+        &self.changelogs
     }
 }
 
@@ -58,6 +67,7 @@ pub(super) struct Refusal {
 pub(super) struct Refusals {
     kept: Vec<Refusal>,
     lifted: Vec<String>,
+    changelogs: Vec<PathBuf>,
 }
 
 impl Refusals {
@@ -69,26 +79,39 @@ impl Refusals {
         let mut refusals = Self {
             kept: Vec::new(),
             lifted: Vec::new(),
+            changelogs: Vec::new(),
         };
         let planned = plan(&mut refusals);
-        let Self { kept, lifted } = refusals;
+        let Self {
+            kept,
+            lifted,
+            changelogs,
+        } = refusals;
         match planned {
             Ok(value) if kept.is_empty() => Ok((value, lifted)),
             Ok(_) => Err(PlanningFailure {
                 refusals: kept,
                 lifted,
                 stop: None,
+                changelogs,
             }),
             Err(stop) => Err(PlanningFailure {
                 refusals: kept,
                 lifted,
                 stop: Some(stop),
+                changelogs,
             }),
         }
     }
 
     pub(super) fn lift(&mut self, refused: String) {
         self.lifted.push(refused);
+    }
+
+    /// Notes that writing the changelog at `path` failed, whether that is kept
+    /// as a refusal or stops planning.
+    pub(super) fn changelog_failed(&mut self, path: PathBuf) {
+        self.changelogs.push(path);
     }
 
     /// A read that failed, or a look that could not happen, stops planning; a
@@ -211,6 +234,7 @@ mod tests {
             refusals: kept,
             lifted,
             stop: Some(stop),
+            ..
         }) = collected
         else {
             panic!("not a stop: {collected:?}");
@@ -240,6 +264,7 @@ mod tests {
             refusals,
             lifted,
             stop: None,
+            ..
         }) = refused
         else {
             panic!("not refused: {refused:?}");
