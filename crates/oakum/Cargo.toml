@@ -71,6 +71,8 @@ toml = { version = "1", default-features = false, features = [
 ] }
 # Cargo depends on this; `*item = value(v)` still resets decor (okm-299).
 toml_edit = "0.25"
+# Which combining marks reach a terminal unescaped (`cli/printable.rs`).
+unicode-general-category = "1.1.0"
 # A base-side source id spelled as cargo parses the URL.
 url = "2.5.8"
 

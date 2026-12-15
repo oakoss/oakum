@@ -68,14 +68,38 @@ fn shown_as_written(ch: char, newline: bool) -> bool {
 
 /// Rust's own printability table, which escapes Cc, Cf, Cs, Co, Cn, Zl and Zp:
 /// every hand-written range list tried here missed a carrier, tag characters
-/// and U+2028 among them. `str::escape_debug` escapes a combining mark only at
-/// the start of a string, so asking after a base character keeps Vietnamese,
-/// Hebrew and Devanagari marks readable.
+/// and U+2028 among them. `str::escape_debug` also escapes a grapheme extender
+/// even after a base character, so a mark is shown by its general category
+/// instead, keeping Vietnamese, Hebrew and Devanagari marks readable.
 fn printable_after_a_base(ch: char) -> bool {
     let mut pair = String::with_capacity(5);
     pair.push('a');
     pair.push(ch);
-    pair.escape_debug().count() == 2
+    pair.escape_debug().count() == 2 || (is_mark(ch) && !invisible_mark(ch))
+}
+
+fn is_mark(ch: char) -> bool {
+    use unicode_general_category::{get_general_category, GeneralCategory};
+    matches!(
+        get_general_category(ch),
+        GeneralCategory::NonspacingMark
+            | GeneralCategory::SpacingMark
+            | GeneralCategory::EnclosingMark
+    )
+}
+
+/// The marks in Unicode's `Default_Ignorable_Code_Point`, which render as
+/// nothing: variation selectors carry hidden bytes after any character.
+fn invisible_mark(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{034F}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180B}'..='\u{180D}'
+            | '\u{180F}'
+            | '\u{FE00}'..='\u{FE0F}'
+            | '\u{E0100}'..='\u{E01EF}'
+    )
 }
 
 #[cfg(test)]
@@ -106,7 +130,14 @@ mod tests {
             '\u{2028}',
             '\u{00AD}',
             '\u{FEFF}',
-        ] {
+            '\u{3164}',
+        ]
+        .into_iter()
+        .chain(['\u{034F}', '\u{17B4}', '\u{17B5}', '\u{180B}'])
+        .chain(['\u{180C}', '\u{180D}', '\u{180F}'])
+        .chain('\u{FE00}'..='\u{FE0F}')
+        .chain('\u{E0100}'..='\u{E01EF}')
+        {
             for rendered in [
                 Printable(&hidden.to_string()).to_string(),
                 for_terminal(&hidden.to_string()).into_owned(),
@@ -125,6 +156,9 @@ mod tests {
             "é",
             "e\u{301}",
             "\u{301}",
+            "\u{5E9}\u{5C1}\u{5B8}",
+            "\u{915}\u{93F}",
+            "a\u{20DD}",
             "mi\u{200C}khaham",
             "\t",
             "\"'\\",
