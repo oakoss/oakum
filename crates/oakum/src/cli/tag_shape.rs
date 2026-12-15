@@ -168,14 +168,12 @@ pub(super) fn derive(
     if tags.is_empty() {
         return TagShape::NoTags;
     }
-    let names: Vec<&str> = workspace
-        .map(|workspace| {
-            workspace
-                .packages()
-                .map(|package| package.id().name.as_str())
-                .collect()
-        })
-        .unwrap_or_default();
+    let names: Vec<&str> = workspace.map_or_default(|workspace| {
+        workspace
+            .packages()
+            .map(|package| package.id().name.as_str())
+            .collect()
+    });
 
     let mut agreed: Option<(&str, BTreeSet<String>)> = None;
     let mut skipped: Vec<&str> = Vec::new();

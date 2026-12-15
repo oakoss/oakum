@@ -565,14 +565,13 @@ fn inherited_fields(manifest: &DocumentMut) -> BTreeSet<String> {
     manifest
         .get("package")
         .and_then(Item::as_table_like)
-        .map(|table| {
+        .map_or_default(|table| {
             table
                 .iter()
                 .filter(|(_, item)| item_workspace_true(item))
                 .map(|(key, _)| key.to_owned())
                 .collect()
         })
-        .unwrap_or_default()
 }
 
 /// Cargo metadata: `null` = any registry; empty list = nowhere; non-empty

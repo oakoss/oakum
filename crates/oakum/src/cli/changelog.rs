@@ -324,8 +324,7 @@ fn left_open_by(bump: Option<&AggregatedBump>, input: &ChangelogPlan<'_>) -> Str
         };
     }
     let files: Vec<String> = bump
-        .map(AggregatedBump::contributions)
-        .unwrap_or_default()
+        .map_or_default(AggregatedBump::contributions)
         .iter()
         .filter(|contribution| {
             contribution.level().is_release() && Hidden::left_open(contribution.note()).is_some()

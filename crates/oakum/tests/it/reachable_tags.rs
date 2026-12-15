@@ -443,12 +443,11 @@ fn trace2_start_argvs(path: &std::path::Path) -> Vec<Vec<String>> {
         let argv = value
             .get("argv")
             .and_then(|argv| argv.as_array())
-            .map(|arr| {
+            .map_or_default(|arr| {
                 arr.iter()
                     .filter_map(|item| item.as_str().map(str::to_owned))
                     .collect()
-            })
-            .unwrap_or_default();
+            });
         argvs.push(argv);
     }
     argvs

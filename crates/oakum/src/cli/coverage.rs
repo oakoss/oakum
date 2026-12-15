@@ -952,7 +952,7 @@ impl BranchBumpFiles {
             committed: changed.intersection(&in_head).cloned().collect(),
             // Unread, it adds nothing, leaving `HEAD`'s answer; `check`'s
             // worktree half runs the same listing and reports the failure.
-            uncommitted: uncommitted_paths(git).map(names).unwrap_or_default(),
+            uncommitted: uncommitted_paths(git).map_or_default(names),
         })
     }
 

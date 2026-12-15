@@ -692,7 +692,7 @@ fn templated(label: &str, template: Option<&str>, note: Option<&str>) -> Fixture
     write_pinned_config(
         &root,
         BINARY_VERSION,
-        &template.map(template_key).unwrap_or_default(),
+        &template.map_or_default(template_key),
     );
     if let Some(note) = note {
         fs::write(

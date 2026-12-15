@@ -183,8 +183,7 @@ pub(super) fn run(args: &CheckArgs) -> Result<(), CliError> {
     if !args.json {
         for line in verdict
             .changed(COVERAGE)
-            .map(super::reasons::summary_lines)
-            .unwrap_or_default()
+            .map_or_default(super::reasons::summary_lines)
         {
             super::say_out(&line);
         }
@@ -948,8 +947,7 @@ fn evaluate_changelogs(context: &LookContext<'_>) -> LookReport {
     let named = context
         .planning()
         .as_ref()
-        .map(|look| look.changelogs.clone())
-        .unwrap_or_default();
+        .map_or_default(|look| look.changelogs.clone());
     LookReport::refusing(foreign_changelogs(context.invocation, &named))
 }
 

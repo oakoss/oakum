@@ -257,12 +257,12 @@ pub(in crate::cli) fn declared_at(
         .map(|package| (package.manifest_dir(), package.id().name.as_str()))
         .collect();
     Ok(
-        super::super::base_tree::base_workspace(git, base, &start, root, &members)?
-            .map(|workspace| {
+        super::super::base_tree::base_workspace(git, base, &start, root, &members)?.map_or_default(
+            |workspace| {
                 cargo_packages(&workspace)
                     .map(|package| (package.id().clone(), package.clone()))
                     .collect()
-            })
-            .unwrap_or_default(),
+            },
+        ),
     )
 }

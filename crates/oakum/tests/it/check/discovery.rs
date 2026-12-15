@@ -795,8 +795,7 @@ fn a_changelog_link_through_a_file_is_refused() {
     assert_eq!(code, Some(0), "status: {stderr}");
     let blocked = stdout
         .split_once("Blocked;")
-        .map(|(_, rest)| rest)
-        .unwrap_or_default();
+        .map_or_default(|(_, rest)| rest);
     assert!(blocked.contains(named), "status: {stdout}{stderr}");
 }
 

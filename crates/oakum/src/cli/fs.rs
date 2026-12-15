@@ -449,7 +449,7 @@ fn staging_parts(target: &Path) -> Result<(PathBuf, &str), CliError> {
         .file_name()
         .and_then(|name| name.to_str())
         .ok_or_else(|| CliError::new("write target has no file name"))?;
-    let parent = target.parent().map(Path::to_path_buf).unwrap_or_default();
+    let parent = target.parent().map_or_default(Path::to_path_buf);
     Ok((parent, file_name))
 }
 

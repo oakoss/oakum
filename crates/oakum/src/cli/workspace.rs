@@ -163,15 +163,13 @@ pub(super) fn cargo_start(root: &Path) -> String {
         return String::new();
     };
     let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
-    dir.strip_prefix(&root)
-        .map(|relative| {
-            relative
-                .components()
-                .map(|part| part.as_os_str().to_string_lossy())
-                .collect::<Vec<_>>()
-                .join("/")
-        })
-        .unwrap_or_default()
+    dir.strip_prefix(&root).map_or_default(|relative| {
+        relative
+            .components()
+            .map(|part| part.as_os_str().to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("/")
+    })
 }
 
 /// A manifest the walk up from `cwd` reaches as a link it cannot follow is
@@ -231,8 +229,7 @@ fn refuse_dangling_members(repo: &Repository, root: &CargoRoot) -> Result<(), Cl
     let table = text.parse::<toml::Table>().map_err(|err| unread(&err))?;
     let base = Path::new(&manifest)
         .parent()
-        .map(Path::to_path_buf)
-        .unwrap_or_default();
+        .map_or_default(Path::to_path_buf);
     let members = table
         .get("workspace")
         .and_then(|workspace| workspace.get("members"))
@@ -345,17 +342,18 @@ fn find_manifest_dir(start: &Path, stop: &Path, file_name: &str) -> Option<PathB
 /// workspace. Canonicalize when the path exists; also treat Windows
 /// drive/UNC spellings as one identity.
 fn same_walk_stop(dir: &Path, stop: &Path) -> bool {
-    if dir == stop {
-        return true;
-    }
-    #[cfg(any(windows, test))]
-    {
-        let a = super::fs::normalized_windows_path(dir);
-        let b = super::fs::normalized_windows_path(stop);
-        if windows_abs(&a) && a.eq_ignore_ascii_case(&b) {
-            return true;
-        }
-    }
+    dir == stop || same_windows_spelling(dir, stop)
+}
+
+#[cfg(any(windows, test))]
+fn same_windows_spelling(dir: &Path, stop: &Path) -> bool {
+    let a = super::fs::normalized_windows_path(dir);
+    let b = super::fs::normalized_windows_path(stop);
+    windows_abs(&a) && a.eq_ignore_ascii_case(&b)
+}
+
+#[cfg(not(any(windows, test)))]
+fn same_windows_spelling(_: &Path, _: &Path) -> bool {
     false
 }
 
