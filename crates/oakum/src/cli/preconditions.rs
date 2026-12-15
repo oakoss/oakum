@@ -950,11 +950,7 @@ fn evaluate_changelogs(context: &LookContext<'_>) -> LookReport {
         .as_ref()
         .map(|look| look.changelogs.clone())
         .unwrap_or_default();
-    LookReport::refusing(
-        foreign_changelogs(context.invocation, &named)
-            .into_iter()
-            .collect(),
-    )
+    LookReport::refusing(foreign_changelogs(context.invocation, &named))
 }
 
 /// What `oakum version` would refuse for the pending plan, read from
@@ -1012,29 +1008,30 @@ fn planning_look(context: &LookContext<'_>) -> Result<PlanningLook, CliError> {
     Ok(Planning::of(context.invocation, merge_into, context.notes_file)?.look())
 }
 
-fn foreign_changelogs(invocation: &Invocation, named: &BTreeSet<PathBuf>) -> Option<Refusal> {
-    let reports = match changelog::foreign_changelogs(
-        invocation.repo.dir(),
-        &invocation.workspace,
-        |package| {
+fn foreign_changelogs(invocation: &Invocation, named: &BTreeSet<PathBuf>) -> Vec<Refusal> {
+    let found =
+        changelog::foreign_changelogs(invocation.repo.dir(), &invocation.workspace, |package| {
             invocation.config.version_managed(package)
                 && !named.contains(&changelog::changelog_path(package))
-        },
-    ) {
-        Ok(reports) => reports,
-        Err(err) => {
-            return Some(Refusal::bare(CliError::unverified(format!(
-                "unverified: {err}"
-            ))))
-        }
-    };
-    (!reports.is_empty()).then(|| Refusal {
+        });
+    let refused = (!found.refused.is_empty()).then(|| Refusal {
         error: CliError::unverified(format!(
             "unverified: {} changelog(s) `oakum version` would refuse to append to",
-            reports.len()
+            found.refused.len()
         )),
-        lines: reports,
-    })
+        lines: found.refused,
+    });
+    // One refusal each, worded as another look reading the same file words
+    // it, so `verdict::carry` says it once.
+    refused
+        .into_iter()
+        .chain(
+            found
+                .unread
+                .into_iter()
+                .map(|err| Refusal::bare(CliError::unverified(format!("unverified: {err}")))),
+        )
+        .collect()
 }
 
 /// A bump file whose note renders no changelog section loses what its author

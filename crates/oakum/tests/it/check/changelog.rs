@@ -163,6 +163,47 @@ fn a_shared_foreign_changelog_is_named_once_and_blames_no_package() {
     assert!(changelog["package"].is_null(), "{changelog}");
 }
 
+/// A changelog that cannot be read does not end the look: a foreign one after
+/// it is still named.
+#[test]
+fn an_unreadable_changelog_leaves_a_foreign_one_named() {
+    let root = temp_git_repo("changelog-unread-then-foreign");
+    two_member_workspace(&root, ["# Changelog", "# @scope/beta"]);
+    fs::remove_file(root.join("alpha/CHANGELOG.md")).expect("remove");
+    fs::create_dir_all(root.join("alpha/CHANGELOG.md")).expect("changelog dir");
+    fs::write(root.join("alpha/CHANGELOG.md/keep"), "").expect("keep");
+    write_pinned_config(&root, BINARY_VERSION, "");
+    commit(&root, "init");
+    git(&root, &["tag", "alpha/v0.1.0"]);
+    git(&root, &["tag", "beta/v0.1.0"]);
+    let (code, stdout, stderr) = oakum_exit(&root, &["check"]);
+    let said = format!("{stdout}{stderr}");
+    assert_eq!(code, Some(2), "{said}");
+    // Windows may refuse to open a directory rather than say what it is.
+    assert!(said.contains("alpha/CHANGELOG.md"), "{said}");
+    assert!(
+        said.contains("beta/CHANGELOG.md does not start with `# Changelog`"),
+        "{said}"
+    );
+}
+
+/// The tag look reads an untagged package's changelog too, and refuses a link
+/// out of the repository in the same words: the two looks name it once.
+#[cfg(unix)]
+#[test]
+fn an_unreadable_changelog_two_looks_read_is_named_once() {
+    let root = temp_git_repo("changelog-unread-twice");
+    write_pinned_config(&root, BINARY_VERSION, "");
+    cargo_package(&root, "demo", "0.1.0");
+    std::os::unix::fs::symlink("/nonexistent/CHANGELOG.md", root.join("CHANGELOG.md"))
+        .expect("link");
+    commit(&root, "init");
+    let (code, stdout, stderr) = oakum_exit(&root, &["check"]);
+    let said = format!("{stdout}{stderr}");
+    assert_eq!(code, Some(2), "{said}");
+    assert_eq!(said.matches("CHANGELOG.md").count(), 1, "{said}");
+}
+
 /// A changelog in a symlink loop stops `version`'s planning; the stop names it
 /// once, unverified.
 #[cfg(unix)]

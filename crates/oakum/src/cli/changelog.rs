@@ -1136,28 +1136,39 @@ pub(super) fn open_html(text: &str) -> Option<SpliceRefusal> {
     Hidden::open_html(text).map(|(block, line)| SpliceRefusal::OpenHtml { block, line })
 }
 
-/// The changelogs of `managed` packages that `version` would refuse, each as
-/// `reason; fix`. Packages sharing a directory share one file and one report.
-///
-/// # Errors
-///
-/// A changelog that cannot be read.
+/// The changelogs of `managed` packages that `version` would refuse, and
+/// those that cannot be read. Packages sharing a directory share one file and
+/// one report.
 pub(super) fn foreign_changelogs(
     dir: &Dir,
     workspace: &Workspace,
     managed: impl Fn(&Package) -> bool,
-) -> Result<Vec<String>, Box<dyn std::error::Error>> {
-    let mut reports = Vec::new();
+) -> ForeignChangelogs {
+    let mut found = ForeignChangelogs::default();
     for path in changelog_paths(workspace, managed) {
         // A link to nowhere is refused by the write `version` plans, and only
         // for a package it releases; absent is one it will create.
-        if let Some(text) = read_text(dir, &path)? {
-            if let Some(refusal) = splice_refusal(&text) {
-                reports.push(format!("{}; {}", refusal.reason(&path), refusal.fix()));
+        match read_text(dir, &path) {
+            Ok(Some(text)) => {
+                if let Some(refusal) = splice_refusal(&text) {
+                    found
+                        .refused
+                        .push(format!("{}; {}", refusal.reason(&path), refusal.fix()));
+                }
             }
+            Ok(None) => {}
+            Err(err) => found.unread.push(err),
         }
     }
-    Ok(reports)
+    found
+}
+
+/// What [`foreign_changelogs`] found.
+#[derive(Debug, Default)]
+pub(super) struct ForeignChangelogs {
+    /// Each refused changelog as `reason; fix`.
+    pub(super) refused: Vec<String>,
+    pub(super) unread: Vec<Box<dyn std::error::Error>>,
 }
 
 /// The changelogs of `managed` packages that are links to nowhere, each as

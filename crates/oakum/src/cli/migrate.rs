@@ -438,7 +438,11 @@ fn foreign_changelog_reports(
     };
     let config = LoadedConfig::from_parsed(repo, oakum::config::OakumConfig::defaults(), "")?;
     let managed = |package: &oakum::plan::Package| config.version_managed(package);
-    let mut reports = foreign_changelogs(repo.dir(), workspace, managed)?;
+    let found = foreign_changelogs(repo.dir(), workspace, managed);
+    if let Some(err) = found.unread.into_iter().next() {
+        return Err(CliError::from_boxed(err));
+    }
+    let mut reports = found.refused;
     reports.extend(dangling_changelogs(repo.dir(), workspace, managed)?);
     Ok(reports)
 }
