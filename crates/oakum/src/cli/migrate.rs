@@ -919,8 +919,9 @@ fn conclude_plan_comparison(
         }
         (_, _, AfterPlan::Failed(err)) => {
             say_out("plan comparison: failed to recompute");
-            return Err(CliError::new(format!(
-                "failed to recompute the release plan: {err}"
+            return Err(err.recast(format!(
+                "failed to recompute the release plan: {}",
+                err.detail()
             )));
         }
         _ => false,
@@ -1104,8 +1105,10 @@ fn compose_plan(
         }
     }
     let intent = aggregate(files);
-    compose(workspace, &intent, |_| versioning, CascadeAs::Patch)
-        .map_err(|err| CliError::new(err.to_string()))
+    compose(workspace, &intent, |_| versioning, CascadeAs::Patch).map_err(|err| match err {
+        oakum::plan::ComposeError::Unread(unread) => CliError::from(unread),
+        err => CliError::new(err.to_string()),
+    })
 }
 
 fn same_bump_file(left: &str, right: &str) -> bool {

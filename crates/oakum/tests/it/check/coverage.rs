@@ -3196,6 +3196,24 @@ fn a_release_cascades_past_an_unversioned_project_to_the_bin_above() {
             "{label}: {stdout}{stderr}"
         );
     }
+
+    // The same `glue` in a `package.yaml`: oakum cannot see what it takes,
+    // so the release cannot say which bins take `mid` through it.
+    let root = lock_past_unversioned(
+        "cascade-past-unread",
+        ("package.yaml", "name: glue\nprivate: true"),
+    );
+    git(&root, &["reset", "--hard", "HEAD~1"]);
+    support::repo_files::write_patch_changeset(&root, "mid");
+    commit(&root, "fix(mid): a fix");
+    for args in [&["status"][..], &["check", "--strict"], &["version"]] {
+        let (code, stdout, stderr) = oakum_exit(&root, args);
+        assert_eq!(code, Some(2), "{args:?}: {stdout}{stderr}");
+        assert!(
+            stderr.contains("oakum does not read `packages/glue/package.yaml`"),
+            "{args:?}: {stdout}{stderr}"
+        );
+    }
 }
 
 const UNVERSIONED_GLUE: &str =
@@ -3490,7 +3508,7 @@ fn pr_status_comment_says(root: &Path, listed_line: &str, named: bool) {
 
 /// pnpm lists a `package.json5` or `package.yaml` project with no name or
 /// version, so its edges are unknown: a walk that must cross it cannot finish,
-/// and one that starts at a managed package never asks.
+/// and a change to a managed package's own files never asks.
 #[test]
 fn a_walk_past_a_manifest_oakum_does_not_read_is_unverified() {
     for (file, text) in [
@@ -3528,9 +3546,11 @@ fn a_walk_past_a_manifest_oakum_does_not_read_is_unverified() {
         assert!(stderr.contains(&named), "{file} generate\n{stderr}");
         git(&root, &["reset", "--hard", "HEAD~1"]);
 
+        // Releasing nothing: an npm release here would be unverified, since the
+        // project may carry it (ADR-0046).
         fs::write(root.join("packages/cli/index.js"), "x\n").expect("source");
-        support::repo_files::write_changeset(&root, "cli", "patch");
-        commit(&root, "fix(cli): a change of its own");
+        support::repo_files::write_changeset(&root, "cli", "none");
+        commit(&root, "chore(cli): a change of its own");
         let lock = fs::read_to_string(root.join("pnpm-lock.yaml")).expect("lock");
         fs::write(root.join("pnpm-lock.yaml"), &moved).expect("lock");
         let (code, stdout, stderr) = oakum_exit(&root, &["check", "--strict", "--from", "HEAD~1"]);

@@ -5,6 +5,7 @@
 //! with highest-wins against direct intent. Pure: no I/O (ADR-0002 / ADR-0024).
 
 use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
+use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::fmt;
 
@@ -29,9 +30,21 @@ pub struct PlannedChange {
     to: Version,
     applied: AppliedBump,
     source: ChangeSource,
+    carried: Option<(PackageId, Vec<PackageId>)>,
 }
 
 impl PlannedChange {
+    /// When a bumping cascade reached this package past what oakum does not
+    /// version (ADR-0046), as a direct edge's would, intent or not: the planned
+    /// package it came from, and the unversioned packages and pnpm projects it
+    /// crossed, nearest that package first.
+    #[must_use]
+    pub fn carried(&self) -> Option<(&PackageId, &[PackageId])> {
+        self.carried
+            .as_ref()
+            .map(|(trigger, via)| (trigger, via.as_slice()))
+    }
+
     #[must_use]
     pub const fn id(&self) -> &PackageId {
         &self.id
@@ -93,9 +106,10 @@ pub enum ComposeError {
     /// Release intent names a package the `managed` predicate rejects.
     Unmanaged(PackageId),
     Bump(BumpError),
-    /// A cascade crossed an npm package oakum does not version, in a workspace
-    /// with projects it cannot read, any of which may take that package.
+    /// An npm release, where a project oakum cannot read may carry its cascade.
     Unread(UnreadManifests),
+    /// Packages that take each other through pnpm projects with no version.
+    Cycle(Vec<PackageId>),
 }
 
 impl fmt::Display for ComposeError {
@@ -106,9 +120,17 @@ impl fmt::Display for ComposeError {
             Self::Bump(err) => write!(f, "bump failed: {err}"),
             Self::Unread(unread) => write!(
                 f,
-                "a cascade crosses a project oakum does not read: {}",
+                "a release may cascade through a project oakum does not read: {}",
                 unread.paths.join(", ")
             ),
+            Self::Cycle(ids) => {
+                let named: Vec<String> = ids.iter().map(ToString::to_string).collect();
+                write!(
+                    f,
+                    "{} take each other through pnpm projects with no version, so none can release after the others",
+                    named.join(", ")
+                )
+            }
         }
     }
 }
@@ -117,7 +139,7 @@ impl core::error::Error for ComposeError {
     fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
         match self {
             Self::Bump(err) => Some(err),
-            Self::UnknownPackage(_) | Self::Unmanaged(_) | Self::Unread(_) => None,
+            Self::UnknownPackage(_) | Self::Unmanaged(_) | Self::Unread(_) | Self::Cycle(_) => None,
         }
     }
 }
@@ -248,30 +270,19 @@ where
 
 /// Packages with every runtime dependency before its dependents, including one
 /// taken through pnpm projects with no version (ADR-0045), ties in
-/// [`PackageId`] order. [`Workspace::new`] refuses multi-package cycles; one
-/// only a project closes leaves its packages last, in [`PackageId`] order.
-fn dependencies_first(workspace: &Workspace) -> Vec<&Package> {
-    let nodes: BTreeSet<PackageId> = workspace
+/// [`PackageId`] order. [`Workspace::new`] refuses only the cycles packages'
+/// own edges close, so one through a project is [`ComposeError::Cycle`].
+fn dependencies_first(workspace: &Workspace) -> Result<Vec<&Package>, ComposeError> {
+    let under: BTreeMap<&PackageId, BTreeSet<PackageId>> = workspace
         .packages()
-        .map(|package| package.id().clone())
-        .chain(
-            workspace
-                .pass_through()
-                .iter()
-                .map(|project| project.id.clone()),
-        )
+        .map(|package| (package.id(), packages_under(workspace, package.id())))
         .collect();
     let mut waiting: BTreeMap<&PackageId, usize> = BTreeMap::new();
     let mut dependents: BTreeMap<PackageId, BTreeSet<&PackageId>> = BTreeMap::new();
-    for node in &nodes {
-        let on: BTreeSet<PackageId> = workspace
-            .runtime_dependency_nodes(node)
-            .into_iter()
-            .filter(|on| on != node && nodes.contains(on))
-            .collect();
-        waiting.insert(node, on.len());
+    for (id, on) in &under {
+        waiting.insert(id, on.len());
         for dependency in on {
-            dependents.entry(dependency).or_default().insert(node);
+            dependents.entry(dependency.clone()).or_default().insert(id);
         }
     }
     let mut ready: BTreeSet<&PackageId> = waiting
@@ -279,31 +290,62 @@ fn dependencies_first(workspace: &Workspace) -> Vec<&Package> {
         .filter(|(_, count)| **count == 0)
         .map(|(id, _)| *id)
         .collect();
-    let mut order: Vec<&Package> = Vec::new();
+    let mut order = Vec::new();
     while let Some(id) = ready.pop_first() {
         waiting.remove(id);
-        order.extend(workspace.get(id));
+        order.push(workspace.get(id).expect("ordered from the workspace"));
         for dependent in dependents.remove(id).unwrap_or_default() {
-            let count = waiting.get_mut(dependent).expect("a dependent is a node");
+            let count = waiting
+                .get_mut(dependent)
+                .expect("dependent in the workspace");
             *count -= 1;
             if *count == 0 {
                 ready.insert(dependent);
             }
         }
     }
-    order.extend(waiting.keys().filter_map(|id| workspace.get(id)));
-    order
+    if waiting.is_empty() {
+        return Ok(order);
+    }
+    // What is left is on a loop or above one; only a package that reaches
+    // itself is on one.
+    let on_loop = waiting
+        .keys()
+        .filter(|start| {
+            let mut seen = BTreeSet::new();
+            let mut stack: Vec<&PackageId> = under[*start].iter().collect();
+            while let Some(at) = stack.pop() {
+                if at == **start {
+                    return true;
+                }
+                if seen.insert(at) {
+                    stack.extend(under.get(at).into_iter().flatten());
+                }
+            }
+            false
+        })
+        .map(|id| (*id).clone())
+        .collect();
+    Err(ComposeError::Cycle(on_loop))
 }
 
-/// The pnpm projects with no version that take `id`: never published, they
-/// take it through the workspace, so a release of it always reaches them.
-pub(super) fn projects_taking(workspace: &Workspace, id: &PackageId) -> Vec<PackageId> {
-    workspace
-        .pass_through()
-        .iter()
-        .filter(|project| project.takes.contains(id))
-        .map(|project| project.id.clone())
-        .collect()
+/// The other packages `id` takes at runtime, directly or through pnpm
+/// projects with no version, which carry no version of their own to order.
+fn packages_under(workspace: &Workspace, id: &PackageId) -> BTreeSet<PackageId> {
+    let mut found = BTreeSet::new();
+    let mut seen = BTreeSet::from([id.clone()]);
+    let mut queue = workspace.runtime_dependency_nodes(id);
+    while let Some(on) = queue.pop() {
+        if !seen.insert(on.clone()) {
+            continue;
+        }
+        if workspace.get(&on).is_some() {
+            found.insert(on);
+        } else if workspace.is_pass_through(&on) {
+            queue.extend(workspace.runtime_dependency_nodes(&on));
+        }
+    }
+    found
 }
 
 /// Each package once, after every runtime dependency: its level is the higher
@@ -349,7 +391,7 @@ where
     // fewest unmanaged packages on it, then the lowest in `PackageId` order.
     let mut triggers: BTreeMap<PackageId, Trigger> = BTreeMap::new();
     let mut changes = BTreeMap::new();
-    for package in dependencies_first(workspace) {
+    for package in dependencies_first(workspace)? {
         let id = package.id();
         let intent = intended.remove(id);
         let trigger = triggers.remove(id);
@@ -357,6 +399,10 @@ where
         let Some(requested) = intent.as_ref().map(|(level, _)| *level).max(cascade_level) else {
             continue;
         };
+        let crossed = trigger
+            .as_ref()
+            .filter(|trigger| cascade_level.is_some() && !trigger.via.is_empty())
+            .map(|trigger| (trigger.id.clone(), trigger.via.clone()));
         let (source, mut path, carried, from) = match (intent, trigger) {
             (Some((_, from)), _) => (ChangeSource::Intent, Vec::new(), 0, from),
             (
@@ -365,6 +411,7 @@ where
                     path,
                     carried,
                     id: trigger,
+                    ..
                 }),
             ) => (
                 ChangeSource::Cascade { trigger },
@@ -376,10 +423,17 @@ where
         };
         path.push(id.clone());
         let (to, applied) = apply_bump(&from, requested, versioning(id))?;
+        // A project that takes the release is never published, so the
+        // workspace link always fires; an unread one may be such a project.
+        let projects = workspace
+            .runtime_dependent_nodes(id)
+            .map_err(ComposeError::Unread)?
+            .into_iter()
+            .filter_map(|(node, package)| package.is_none().then_some(node));
         let firing: BTreeSet<PackageId> =
             cascading_dependents(workspace, id, &from, &to, &mut published_range_of)
                 .map(|dependent| dependent.id().clone())
-                .chain(projects_taking(workspace, id))
+                .chain(projects)
                 .collect();
         for (dependent, via) in
             past_unmanaged(workspace, firing, &mut managed).map_err(ComposeError::Unread)?
@@ -387,6 +441,7 @@ where
             let candidate = Trigger {
                 carried: carried + via.len(),
                 path: path.iter().chain(&via).cloned().collect(),
+                via,
                 id: id.clone(),
             };
             triggers
@@ -406,17 +461,20 @@ where
                 to,
                 applied,
                 source,
+                carried: crossed,
             },
         );
     }
     Ok(Plan { changes })
 }
 
-/// The planned package a cascade names, and the path that reached its target.
+/// The planned package a cascade names, the path that reached its target, and
+/// the unmanaged nodes on the path's last stretch.
 #[derive(Clone)]
 struct Trigger {
     path: Vec<PackageId>,
     carried: usize,
+    via: Vec<PackageId>,
     id: PackageId,
 }
 
@@ -1281,13 +1339,150 @@ mod tests {
         );
 
         let unread = vec![String::from("x/package.yaml")];
-        assert_eq!(
-            plan(&workspace(unread.clone()), "lib"),
-            Err(ComposeError::Unread(UnreadManifests {
-                paths: unread.clone()
+        for name in ["lib", "cli"] {
+            assert_eq!(
+                plan(&workspace(unread.clone()), name),
+                Err(ComposeError::Unread(UnreadManifests {
+                    paths: unread.clone()
+                })),
+                "{name}: an unread project may take it"
+            );
+        }
+
+        let cargo_beside = Workspace::new([
+            package(cargo("core"), ResolvesDependenciesAt::Install, vec![]),
+            package(
+                cargo("cli"),
+                ResolvesDependenciesAt::Build(BuildResolution::BinaryTarget),
+                vec![edge(
+                    cargo("core"),
+                    DependencyKind::cargo(CargoKind::Normal),
+                )],
+            ),
+        ])
+        .expect("workspace")
+        .with_unread_manifests(unread);
+        let cargo_plan = compose_managed(
+            &cargo_beside,
+            &intent(vec![(cargo("core"), BumpLevel::Patch)]),
+            |_| Versioning::ZeroMajor,
+            CascadeAs::Patch,
+            |_| true,
+        )
+        .expect("a Cargo release reads no npm project");
+        assert!(cargo_plan.get(&cargo("cli")).is_some());
+    }
+
+    /// `z` takes project `p`, which takes `z` back; `c` takes `z`. The loop
+    /// orders nothing, so `c` still follows `z` and cascades. A loop between
+    /// two packages through projects has no order and is refused.
+    #[test]
+    fn a_loop_through_a_project_orders_by_the_packages_it_joins() {
+        use crate::plan::workspace::PassThrough;
+        let npm = |name: &str| PackageId::new(Ecosystem::Npm, name);
+        let npm_edge = |on: &str| Dependency {
+            on: on.into(),
+            kind: DependencyKind::Npm(crate::plan::workspace::NpmKind::Normal),
+            declared_as: on.into(),
+            range: DeclaredRange::Plain(
+                crate::plan::Bounds::from_npm_text("0.1.0").expect("range"),
+            ),
+        };
+        let project = |name: &str, takes: &[&str], taken_by: &[&str]| PassThrough {
+            id: npm(name),
+            dir: name.into(),
+            takes: takes.iter().map(|on| npm(on)).collect(),
+            taken_by: taken_by.iter().map(|by| npm(by)).collect(),
+        };
+        let packages = |names: &[(&str, &[&str])]| {
+            Workspace::new(names.iter().map(|(name, on)| {
+                Package::new(
+                    npm(name),
+                    Version::new(0, 1, 0),
+                    ResolvesDependenciesAt::Install,
+                    true,
+                    on.iter().map(|on| npm_edge(on)).collect(),
+                )
             }))
+            .expect("workspace")
+        };
+        let plan = |workspace: &Workspace| {
+            compose_managed(
+                workspace,
+                &intent(vec![(npm("z"), BumpLevel::Patch)]),
+                |_| Versioning::ZeroMajor,
+                CascadeAs::Patch,
+                |_| true,
+            )
+        };
+
+        let looped = packages(&[("z", &[]), ("c", &["z"])])
+            .with_pass_through(vec![project("p", &["z"], &["z"])])
+            .expect("pass-through");
+        let planned = plan(&looped).expect("plan");
+        assert_eq!(
+            planned
+                .changes()
+                .keys()
+                .map(|id| id.name.as_str())
+                .collect::<Vec<_>>(),
+            ["c", "z"]
         );
-        assert!(plan(&workspace(unread), "cli").is_ok());
+
+        let chained = packages(&[("z", &[]), ("c", &[])])
+            .with_pass_through(vec![
+                project("p", &["z"], &[]),
+                project("q", &["p"], &["c"]),
+            ])
+            .expect("pass-through");
+        assert_eq!(
+            plan(&chained)
+                .expect("plan")
+                .get(&npm("c"))
+                .map(PlannedChange::source),
+            Some(&ChangeSource::Cascade { trigger: npm("z") }),
+            "`c` takes `z` through two projects"
+        );
+
+        let across = packages(&[("z", &[]), ("a", &[]), ("c", &["a"])])
+            .with_pass_through(vec![
+                project("p", &["z"], &["a"]),
+                project("q", &["a"], &["z"]),
+            ])
+            .expect("pass-through");
+        assert_eq!(
+            plan(&across),
+            Err(ComposeError::Cycle(vec![npm("a"), npm("z")])),
+            "`c` only sits above the loop"
+        );
+    }
+
+    /// Under `CascadeAs::Minor` a managed package with patch intent behind an
+    /// unmanaged dependency is raised, as a direct edge raises it.
+    #[test]
+    fn a_minor_cascade_through_an_unmanaged_package_raises_intent() {
+        let bin = ResolvesDependenciesAt::Build(BuildResolution::BinaryTarget);
+        let normal = || DependencyKind::cargo(CargoKind::Normal);
+        let workspace = Workspace::new([
+            package(cargo("core"), ResolvesDependenciesAt::Install, vec![]),
+            package(cargo("mid"), bin, vec![edge(cargo("core"), normal())]),
+            package(cargo("leaf"), bin, vec![edge(cargo("mid"), normal())]),
+        ])
+        .expect("workspace");
+        let plan = compose_managed(
+            &workspace,
+            &intent(vec![
+                (cargo("core"), BumpLevel::Patch),
+                (cargo("leaf"), BumpLevel::Patch),
+            ]),
+            |_| Versioning::ZeroMajor,
+            CascadeAs::Minor,
+            |package| package.id() != &cargo("mid"),
+        )
+        .expect("intent managed");
+        let leaf = plan.get(&cargo("leaf")).expect("leaf");
+        assert_eq!(leaf.applied().requested(), BumpLevel::Minor);
+        assert_eq!(leaf.source(), &ChangeSource::Intent);
     }
 
     #[test]

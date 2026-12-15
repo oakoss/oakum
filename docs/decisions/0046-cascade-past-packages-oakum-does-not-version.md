@@ -3,7 +3,7 @@
 - Status: accepted
 - Date: 2026-12-14
 - Deciders: Jace Babin
-- Amends: [ADR-0008](0008-cascade-only-along-runtime-edges.md), [ADR-0009](0009-delivery-artifacts-always-cascade.md)
+- Amends: [ADR-0008](0008-cascade-only-along-runtime-edges.md), [ADR-0009](0009-delivery-artifacts-always-cascade.md), [ADR-0045](0045-unversioned-pnpm-projects-are-pass-through-nodes.md)
 
 ## Context and Problem Statement
 
@@ -29,9 +29,11 @@ Chosen option: **carry on past it to the first managed package on each path**, b
 
 The edge from the released package onto the unmanaged one is judged as any edge is: ADR-0008 decides whether it can fire, and ADR-0009 and ADR-0010 whether it does. Once it fires, the cascade carries on along every runtime edge onto the unmanaged package, through any number of packages oakum does not version (excluded, private with `private-packages.version` unset, or a pnpm project with no version, [ADR-0045](0045-unversioned-pnpm-projects-are-pass-through-nodes.md)), and lands on the first managed package of each path, which cascades at the cascade level. A pnpm project with no version is never published, so an edge onto it always fires. The unmanaged packages are not planned, written or tagged.
 
-A cascade names the planned package it came from (`cascaded from mid`), since that is the version the changelog names. Among several, the shortest path wins, counting the packages oakum does not version, then the path with fewer of them, then the lowest by name. `check --explain` shows each hop: the edge onto the unmanaged package reads `carry on (not version-managed)`, and an edge out of it reads as it lands.
+A cascade names the planned package it came from (`cascaded from mid`), since that is the version the changelog names. Among several, the shortest path wins, counting the packages oakum does not version, then the path with fewer of them, then the lowest by name, so a direct managed dependency is named before one reached through an internal package. The cascade level applies as on a direct edge: under a `minor` cascade, a managed package with patch intent above an unmanaged one is raised to minor. `check --explain` shows each hop: the edge onto the unmanaged package reads `carry on (not version-managed)`, and the rest of the path the plan took reads `(carried)`, ending in the cascade where it lands; the plan records that path, so the trace is the one the plan followed. A cascade that bumps nothing carries nothing.
 
-In a workspace holding a pnpm project oakum cannot read (the ADR-0045 amendment of 2026-12-13), a cascade that would cross an npm package oakum does not version cannot finish, since that project may take it: `status`, `check` and `version` stop unverified, exit 2, naming the manifest. A cascade that reaches only managed packages plans as before.
+Releases are planned each after what it takes, through pnpm projects with no version as well, so a project that loops back onto the package it takes orders nothing. Two packages that take each other through such projects have no such order, and every command that plans refuses them, exit 1, naming both, as `Workspace::new` refuses a cycle their own edges close (ADR-0008).
+
+In a workspace holding a pnpm project oakum cannot read (the ADR-0045 amendment of 2026-12-13), its edges are unknown in both directions, so any npm package's release may carry through it: an npm release there is unverified, exit 2, in `status`, `check` and `version`, naming the manifest, as every walk up the npm graph is. ADR-0045 let such a release plan when no change walked past a project; a change to a managed package's own files still walks nothing. A Cargo release is not affected.
 
 ### Consequences
 

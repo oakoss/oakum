@@ -170,8 +170,8 @@ fn a_managed_dependent_another_trigger_reaches_survives_an_excluded_one() {
     assert!(
         out.contains(
             "edge core (cargo) → a (cargo) (normal as core): always → carry on (not version-managed)"
-        ) && out.contains("edge a (cargo) → leaf (cargo) (normal as a): always → cascade patch"),
-        "{out}\n{err}"
+        ) && !out.contains("edge a (cargo) → leaf"),
+        "the plan took the path through `z`, so the trace shows that one: {out}\n{err}"
     );
 
     let (code, status, err) = oakum_exit(&root, &["status"]);
@@ -251,8 +251,8 @@ fn a_cascade_through_a_project_with_no_version_names_each_hop() {
     let (_, out, err) = oakum_exit(&root, &["check", "--explain"]);
     for line in [
         "bump cli (npm): 1.0.0 → 1.0.1 (patch); cascade from mid (npm)",
-        "edge mid (npm) → glue (npm) (through a project with no version) → carry on (not version-managed)",
-        "edge glue (npm) → cli (npm) (through a project with no version) → cascade patch",
+        "edge mid (npm) → glue (npm) (carried) → carry on (not version-managed)",
+        "edge glue (npm) → cli (npm) (carried) → cascade patch",
     ] {
         assert!(out.contains(line), "{line}\n{out}\n{err}");
     }
