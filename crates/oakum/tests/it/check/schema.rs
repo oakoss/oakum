@@ -121,6 +121,44 @@ fn an_unreadable_schema_is_unverified_not_ok() {
     }
 }
 
+/// A socket where an owned file goes fails to open before its type can be
+/// checked; it is no file oakum could have written, so it is no look left
+/// unfinished: the schema stays a note, the README stays its owner's, and
+/// `upgrade` leaves it alone.
+#[cfg(unix)]
+#[test]
+fn a_socket_in_place_of_an_owned_file_is_not_unverified() {
+    for name in ["_schema.json", "README.md"] {
+        let root = schema_fixture(
+            &format!("owned-socket-{name}"),
+            NAMES_SCHEMA,
+            (name != "_schema.json")
+                .then(oakum::config::schema_json)
+                .as_deref(),
+        );
+        // Bound by a relative name from inside `.changeset`, since the
+        // fixture's path is longer than a socket address may be.
+        let bound = std::process::Command::new("python3")
+            .args([
+                "-I",
+                "-c",
+                &format!("import socket; socket.socket(socket.AF_UNIX).bind({name:?})"),
+            ])
+            .current_dir(root.join(".changeset"))
+            .status()
+            .expect("python3");
+        assert!(bound.success(), "{name}: bind");
+        let (code, _, stderr) = oakum_exit(&root, &["check", "--strict"]);
+        assert_eq!(code, Some(0), "{name}: {stderr}");
+        assert!(!stderr.contains("unverified"), "{name}: {stderr}");
+        assert_ne!(schema_row(&root)["outcome"], "unverified", "{name}");
+        if name == "README.md" {
+            let (code, _, stderr) = oakum_exit(&root, &["upgrade"]);
+            assert_eq!(code, Some(0), "a socket README is left alone: {stderr}");
+        }
+    }
+}
+
 /// A README oakum could not read is said as unverified, where a readable one
 /// says nothing.
 #[cfg(unix)]

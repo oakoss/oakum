@@ -128,7 +128,8 @@ fn read_owned(dir: &Dir, path: &Path, rel: &str) -> Result<Owned, CliError> {
         Ok(file) => file,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Owned::Absent),
         // A socket, or a directory on Windows, fails to open before its type
-        // can be checked.
+        // can be checked; a file that is not regular is never oakum's, so why
+        // its open failed does not matter.
         Err(err) => {
             return match dir.metadata(path) {
                 Ok(meta) if !meta.is_file() => Ok(Owned::NotRegular),
