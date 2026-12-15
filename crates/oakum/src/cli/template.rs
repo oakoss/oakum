@@ -308,18 +308,24 @@ mod tests {
         let dir = Dir::open_ambient_dir(&root, ambient_authority()).expect("dir");
         let locked = root.join("locked");
         fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).expect("chmod");
-        let errs = ["locked/../../x.md", "locked/../x.md"]
-            .map(|relative| load_contained_file(&dir, &root, relative, "--notes-file"));
+        let errs = [
+            "locked/../../x.md",
+            "locked/sub/../../../x.md",
+            "locked/../x.md",
+        ]
+        .map(|relative| load_contained_file(&dir, &root, relative, "--notes-file"));
         fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).expect("restore");
-        let [leaves, inside] = errs;
-        let leaves = leaves.expect_err("leaves");
-        assert!(
-            leaves
-                .to_string()
-                .contains("resolves outside the repository"),
-            "{leaves}"
-        );
-        assert!(!leaves.is_unverified(), "{leaves}");
+        let [leaves, leaves_past_a_name, inside] = errs;
+        for leaves in [leaves, leaves_past_a_name] {
+            let leaves = leaves.expect_err("leaves");
+            assert!(
+                leaves
+                    .to_string()
+                    .contains("resolves outside the repository"),
+                "{leaves}"
+            );
+            assert!(!leaves.is_unverified(), "{leaves}");
+        }
         assert!(inside.expect_err("locked").is_unverified());
     }
 

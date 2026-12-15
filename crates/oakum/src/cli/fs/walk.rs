@@ -78,9 +78,13 @@ pub(super) fn walk(dir: &Dir, path: &Path, absolute: Absolute<'_>) -> Result<Pat
             }
             PendingComponent::Normal(component, origin) => {
                 let candidate = resolved.join(&component);
-                let metadata = dir
-                    .symlink_metadata(&candidate)
-                    .map_err(|err| names_nothing(path, origin.as_ref(), &err))?;
+                let metadata = dir.symlink_metadata(&candidate).map_err(|err| {
+                    if last_link.is_none() && written_to_leave(path) {
+                        outside_repository(path)
+                    } else {
+                        names_nothing(path, origin.as_ref(), &err)
+                    }
+                })?;
                 if !metadata.file_type().is_symlink() {
                     resolved.push(component);
                     continue;
