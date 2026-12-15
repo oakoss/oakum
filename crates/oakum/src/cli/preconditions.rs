@@ -265,7 +265,7 @@ fn refusal(key: &str, filter: &str) -> String {
         .and_then(|rest| rest.strip_suffix(".partialclonefilter"))
         .unwrap_or(key);
     format!(
-        "unverified: this clone fetches `{remote}` with `--filter={filter}`, which leaves out more than file contents, and `check` would fetch what its history reads need; bring them in and keep them with `git fetch --refetch --filter=blob:none {}` and `git config {} blob:none`; in CI, check out with no filter",
+        "unverified: this clone fetches `{remote}` with `--filter={filter}`, which leaves out more than file contents, and `check` would fetch what its history reads need; bring them in and keep them with `git fetch --refetch --filter=blob:none -- {}` and `git config {} blob:none`; in CI, check out with no filter",
         tags::shell_quote(remote),
         tags::shell_quote(key),
     )
@@ -1882,13 +1882,13 @@ mod tests {
         .expect("my.fork leaves out trees");
         assert!(
             message.contains("`my.fork` with `--filter=tree:0`")
-                && message.contains("--filter=blob:none my.fork`")
+                && message.contains("--filter=blob:none -- my.fork`")
                 && message.contains("git config remote.my.fork.partialclonefilter blob:none"),
             "{message}"
         );
         let message = super::refusal("remote.a b.partialclonefilter", "tree:0");
         assert!(
-            message.contains("--filter=blob:none 'a b'`")
+            message.contains("--filter=blob:none -- 'a b'`")
                 && message.contains("git config 'remote.a b.partialclonefilter' blob:none"),
             "{message}"
         );

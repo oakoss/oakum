@@ -1483,5 +1483,6 @@ mod tests {
         assert_eq!(pick(&["upstream"]).as_deref(), Some("upstream"));
         assert_eq!(pick(&[]), None);
         assert_eq!(pick(&["upstream\u{a0}"]).as_deref(), Some("upstream\u{a0}"));
+        assert_eq!(pick(&["origin\u{a0}"]).as_deref(), Some("origin\u{a0}"));
     }
 }
