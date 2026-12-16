@@ -986,6 +986,97 @@ fn a_pnpm_manifest_link_pnpm_cannot_read_is_named() {
     }
 }
 
+/// A `package.json` pnpm could not read for its permissions is a look that
+/// did not finish, named, rather than pnpm's text exiting 1.
+#[cfg(unix)]
+#[test]
+fn a_pnpm_manifest_pnpm_could_not_read_is_unverified() {
+    use std::os::unix::fs::PermissionsExt;
+
+    for (label, locked, named) in [
+        (
+            "member-file",
+            "packages/b/package.json",
+            "packages/b/package.json",
+        ),
+        ("member-dir", "packages/b", "packages/b"),
+        (
+            "member-dir-listable",
+            "packages/b",
+            "packages/b/package.json",
+        ),
+        ("member-link", "real-b.json", "packages/b/package.json"),
+        (
+            "beside-a-stray-dir",
+            "packages/b/package.json",
+            "packages/b/package.json",
+        ),
+        ("beside-a-stray-manifest", "packages/b", "packages/b"),
+    ] {
+        let root = member_beside(
+            &format!("pnpm-locked-{label}"),
+            "",
+            written(
+                "packages/b/package.json",
+                "{\"name\":\"b\",\"version\":\"1.0.0\"}\n",
+            ),
+            "fix: x",
+            ("notes.txt", "x\n"),
+        );
+        if label == "member-link" {
+            fs::rename(
+                root.join("packages/b/package.json"),
+                root.join("real-b.json"),
+            )
+            .expect("move aside");
+            std::os::unix::fs::symlink("../../real-b.json", root.join("packages/b/package.json"))
+                .expect("link");
+            commit(&root, "link b's manifest");
+        }
+        // Something locked that pnpm never reads, beside what it stops on.
+        let stray = match label {
+            "beside-a-stray-dir" => {
+                fs::create_dir(root.join("aaa")).expect("stray");
+                Some("aaa")
+            }
+            "beside-a-stray-manifest" => {
+                written("other/package.json", "{\"name\":\"other\"}\n")(&root);
+                Some("other/package.json")
+            }
+            _ => None,
+        };
+        if let Some(stray) = stray {
+            fs::set_permissions(root.join(stray), fs::Permissions::from_mode(0o000))
+                .expect("lock stray");
+        }
+        let locked = root.join(locked);
+        let mode = fs::metadata(&locked).expect("mode").permissions().mode();
+        // Listed but not entered: the names show, the files do not open.
+        let lock = if label == "member-dir-listable" {
+            0o444
+        } else {
+            0o000
+        };
+        fs::set_permissions(&locked, fs::Permissions::from_mode(lock)).expect("lock");
+        let (code, _, stderr) = oakum_exit(&root, &["status"]);
+        if let Some(stray) = stray {
+            fs::set_permissions(root.join(stray), fs::Permissions::from_mode(0o755))
+                .expect("unlock stray");
+        }
+        fs::set_permissions(&locked, fs::Permissions::from_mode(mode)).expect("unlock");
+        assert_eq!(code, Some(2), "{label}: {stderr}");
+        // pnpm names nothing, so each candidate is listed: what it stopped
+        // on is among them, beside what it never reads.
+        for listed in std::iter::once(named).chain(stray) {
+            assert!(
+                stderr.contains("unverified: failed to read `")
+                    && stderr.contains(&format!("`{listed}`: ")),
+                "{label}: {stderr}"
+            );
+        }
+    }
+}
+
 /// pnpm skips a member whose manifest is a link to nowhere, so a released
 /// package that only lost its manifest would read as removed: refused, naming
 /// the link, where a removed one stays history.
