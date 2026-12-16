@@ -908,6 +908,8 @@ pub(super) struct BranchBumpFiles {
     committed: BTreeSet<String>,
     /// Changed, staged or untracked in the working tree.
     uncommitted: BTreeSet<String>,
+    /// Why the working tree could not be listed, leaving `uncommitted` empty.
+    unread_worktree: Option<String>,
 }
 
 impl BranchBumpFiles {
@@ -948,12 +950,20 @@ impl BranchBumpFiles {
         let changed = names(git.paths(Op::ChangedPaths {
             from: fork.as_str(),
         })?);
+        // Unread, it adds nothing, leaving `HEAD`'s answer, and says why.
+        let (uncommitted, unread_worktree) = match uncommitted_paths(git) {
+            Ok(paths) => (names(paths), None),
+            Err(err) => (BTreeSet::new(), Some(err.detail())),
+        };
         Ok(Self {
             committed: changed.intersection(&in_head).cloned().collect(),
-            // Unread, it adds nothing, leaving `HEAD`'s answer; `check`'s
-            // worktree half runs the same listing and reports the failure.
-            uncommitted: uncommitted_paths(git).map_or_default(names),
+            uncommitted,
+            unread_worktree,
         })
+    }
+
+    pub(super) fn unread_worktree(&self) -> Option<&str> {
+        self.unread_worktree.as_deref()
     }
 
     /// The files on disk the branch touched, committed or not.
@@ -1510,6 +1520,13 @@ mod tests {
             .expect("an unreadable worktree leaves the committed answer");
         let own: Vec<String> = branch.own(&disk).into_iter().map(|f| f.id).collect();
         assert_eq!(own, ["committed.md"]);
+        assert!(
+            branch
+                .unread_worktree()
+                .is_some_and(|why| why.contains("bad index")),
+            "{:?}",
+            branch.unread_worktree()
+        );
     }
 
     /// The committed half is already answered by the time the worktree is

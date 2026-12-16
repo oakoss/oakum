@@ -1285,6 +1285,57 @@ exec {} \"$@\"
     );
 }
 
+/// A bump file the working tree holds covers its package only while the
+/// tree can be read, so `status` says when it cannot rather than call the
+/// package uncovered with no reason.
+#[cfg(unix)]
+#[test]
+fn an_unreadable_worktree_is_said_where_it_hides_a_bump_file() {
+    let root = temp_git_repo("unread-worktree-bump");
+    write_pinned_config(&root, BINARY_VERSION, "");
+    cargo_package(&root, "demo", "0.1.0");
+    commit(&root, "init");
+    git(&root, &["tag", "v0.1.0"]);
+    fs::write(root.join("src/lib.rs"), "// changed\n").expect("edit");
+    commit(&root, "fix: touch demo");
+    fs::write(
+        root.join(".changeset/demo.md"),
+        "---\ndemo: patch\n---\n\nfix\n",
+    )
+    .expect("uncommitted bump file");
+    let shim_dir = path_shim(
+        &root,
+        "git",
+        format!(
+            "#!/bin/sh
+for a in \"$@\"; do
+  if [ \"$a\" = status ]; then
+    echo 'fatal: status is not available' >&2
+    exit 128
+  fi
+done
+exec {} \"$@\"
+",
+            ambient_tool("git").display()
+        ),
+    );
+    for args in [&["status"][..], &["status", "--json"]] {
+        let out = oakum(&root)
+            .args(args)
+            .args(["--from", "v0.1.0"])
+            .env("PATH", path_prefixed_by(&shim_dir))
+            .output()
+            .expect("oakum");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "{args:?}: {stderr}");
+        assert!(
+            stderr.contains("the working tree could not be checked")
+                && stderr.contains("status --porcelain -z"),
+            "{args:?}: the unread worktree must be said: {stderr}"
+        );
+    }
+}
+
 /// The rule the line is worth having: it fires where committing would change
 /// the answer, and nowhere else. A dirty tree is the normal state of the loop
 /// this runs in, so a line on every one of them is a line people stop reading.
