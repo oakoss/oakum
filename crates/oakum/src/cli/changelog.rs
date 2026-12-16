@@ -21,11 +21,11 @@ use semver::Version;
 use serde::Serialize;
 
 use super::config::LoadedConfig;
-use super::fs::{dangling_link, read_resolved, read_resolved_text, repo_path_display, Found};
+use super::fs::{read_resolved, repo_path_display, Found, LinkFault};
 use super::git::Git;
 use super::markdown::{as_commonmark_reads_it, indent_columns, Hidden};
 use super::refusals::{Refusals, Stop};
-use super::write_set::{read_planned, read_text, PlannedWrite};
+use super::write_set::{read_found, read_planned, PlannedWrite};
 use super::CliError;
 
 const CHANGELOG_NAME: &str = "CHANGELOG.md";
@@ -394,19 +394,46 @@ pub(super) fn changelog_repo_path(package: &Package) -> String {
     repo_path_display(&changelog_path(package))
 }
 
+/// What one read of a changelog says about the manifest's version.
+pub(super) enum VersionSection {
+    Present,
+    Absent,
+    /// A link to nothing, or one oakum does not follow, named with its fix:
+    /// a version with no section must name it rather than call it hand-set.
+    Broken(String),
+}
+
 /// Read from the working tree, like the manifest it is compared with.
+pub(super) fn section_state(
+    dir: &Dir,
+    package: &Package,
+    owner: Owner,
+) -> Result<VersionSection, CliError> {
+    let path = changelog_path(package);
+    Ok(match read_resolved(dir, &path)? {
+        Found::Text(text) => {
+            if section_or_refusal(&path, &text, owner, package.version())? {
+                VersionSection::Present
+            } else {
+                VersionSection::Absent
+            }
+        }
+        Found::Absent => VersionSection::Absent,
+        Found::Broken(fault @ LinkFault::Dangling { .. }) => VersionSection::Broken(format!(
+            "{fault}; point the link at the changelog, or remove it"
+        )),
+        Found::Broken(fault) => VersionSection::Broken(format!("{fault}; {}", fault.fix())),
+    })
+}
+
+/// A link to nowhere holds no section either; the write `version` plans is
+/// where it is refused.
 pub(super) fn has_version_section(
     dir: &Dir,
     package: &Package,
     owner: Owner,
 ) -> Result<bool, CliError> {
-    let path = changelog_path(package);
-    match read_resolved(dir, &path)? {
-        Found::Text(text) => section_or_refusal(&path, &text, owner, package.version()),
-        // A link to nowhere holds no section either; the write `version`
-        // plans is where it is refused.
-        Found::Absent | Found::Dangling(_) => Ok(false),
-    }
+    section_state(dir, package, owner).map(|section| matches!(section, VersionSection::Present))
 }
 
 /// Whether the changelog has a section, read as [`version_section`] reads
@@ -416,7 +443,8 @@ pub(super) fn has_earlier_section(
     package: &Package,
     owner: Owner,
 ) -> Result<bool, CliError> {
-    let Some(text) = read_resolved_text(dir, &changelog_path(package))? else {
+    // A broken link holds no section either, as in [`has_version_section`].
+    let Some(text) = read_resolved(dir, &changelog_path(package))?.text() else {
         return Ok(false);
     };
     let mut hidden = Hidden::of(&text).lines();
@@ -1145,17 +1173,17 @@ pub(super) fn foreign_changelogs(
 ) -> ForeignChangelogs {
     let mut found = ForeignChangelogs::default();
     for path in changelog_paths(workspace, managed) {
-        // A link to nowhere is refused by the write `version` plans, and only
-        // for a package it releases; absent is one it will create.
-        match read_text(dir, &path) {
-            Ok(Some(text)) => {
+        match read_found(dir, &path) {
+            Ok(Found::Text(text)) => {
                 if let Some(refusal) = splice_refusal(&text) {
                     found
                         .refused
                         .push(format!("{}; {}", refusal.reason(&path), refusal.fix()));
                 }
             }
-            Ok(None) => {}
+            // A broken link is refused by the write `version` plans, and only
+            // for a package it releases; absent is one it will create.
+            Ok(Found::Absent | Found::Broken(_)) => {}
             Err(err) => found.unread.push(err),
         }
     }
@@ -1183,11 +1211,8 @@ pub(super) fn dangling_changelogs(
 ) -> Result<Vec<String>, CliError> {
     let mut reports = Vec::new();
     for path in changelog_paths(workspace, managed) {
-        if let Found::Dangling(target) = read_resolved(dir, &path)? {
-            reports.push(format!(
-                "{}; point it at a file, or remove it",
-                dangling_link(&path, &target)
-            ));
+        if let Some(broken) = read_resolved(dir, &path)?.broken() {
+            reports.push(format!("{broken}; point it at a file, or remove it"));
         }
     }
     Ok(reports)

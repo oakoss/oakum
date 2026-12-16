@@ -109,7 +109,7 @@ fn a_dangling_pnpm_workspace_file_is_refused() {
 
 #[cfg(unix)]
 #[test]
-fn an_unfollowable_manifest_link_is_unverified_not_absent() {
+fn an_unfollowable_manifest_link_is_refused_not_absent() {
     let member_workspace = |root: &Path| {
         fs::write(
             root.join("Cargo.toml"),
@@ -119,15 +119,10 @@ fn an_unfollowable_manifest_link_is_unverified_not_absent() {
         fs::create_dir_all(root.join("crates/a")).expect("member dir");
     };
     for (label, named) in [
-        ("loop", "unverified: failed to read `Cargo.toml`"),
-        (
-            "outside",
-            "unverified: `Cargo.toml` is a symlink with an absolute target",
-        ),
-        (
-            "member-loop",
-            "unverified: failed to read `crates/a/Cargo.toml`",
-        ),
+        ("loop", "`Cargo.toml` is a symlink loop"),
+        // `version`'s cap-std read meets it first and names it its own way.
+        ("outside", "`Cargo.toml` is a symlink to `"),
+        ("member-loop", "`crates/a/Cargo.toml` is a symlink loop"),
     ] {
         let root = pinned_repo(&format!("unfollowable-{label}"));
         match label {
@@ -147,7 +142,7 @@ fn an_unfollowable_manifest_link_is_unverified_not_absent() {
         commit(&root, "init");
         for command in ["check", "status", "version"] {
             let (code, _stdout, stderr) = oakum_exit(&root, &[command]);
-            assert_eq!(code, Some(2), "{label} {command}: {stderr}");
+            assert_eq!(code, Some(1), "{label} {command}: {stderr}");
             assert!(stderr.contains(named), "{label} {command}: {stderr}");
             assert!(
                 !stderr.contains("nothing to discover"),
@@ -240,34 +235,200 @@ fn a_literal_member_directory_that_links_to_nothing_is_refused() {
     }
 }
 
-/// A member cargo dropped that oakum could not follow either is a look that
-/// did not finish.
+/// A member cargo dropped through a link oakum does not follow is fixed by
+/// changing the link, so it is refused naming it.
 #[cfg(unix)]
 #[test]
-fn a_literal_member_directory_oakum_cannot_follow_is_unverified() {
-    for label in ["loop", "absolute"] {
+fn a_literal_member_directory_oakum_cannot_follow_is_refused() {
+    for label in ["loop", "absolute", "written-up", "written-absolute"] {
         let root = pinned_repo(&format!("unfollowed-member-dir-{label}"));
+        let outside = sibling(&root, &format!("member-{label}"));
+        let entry = match label {
+            "written-up" => format!("../member-{label}"),
+            "written-absolute" => outside.display().to_string(),
+            _ => String::from("crates/c"),
+        };
         fs::write(
             root.join("Cargo.toml"),
-            "[workspace]\nmembers = [\"crates/a\", \"crates/c\"]\nresolver = \"2\"\n",
+            format!("[workspace]\nmembers = [\"crates/a\", \"{entry}\"]\nresolver = \"2\"\n"),
         )
         .expect("workspace");
         cargo_member(&root, "crates/a", "a");
-        if label == "loop" {
-            symlink("c", root.join("crates/c")).expect("loop");
-        } else {
-            symlink(root.join("gone"), root.join("crates/c")).expect("absolute");
-        }
+        let named = match label {
+            "loop" => {
+                symlink("c", root.join("crates/c")).expect("loop");
+                String::from(
+                    "`crates/c` is a symlink loop, or a chain of more than 40 links, where oakum reads the workspace's members: point the link at what it should name, or remove it",
+                )
+            }
+            "absolute" => {
+                symlink(root.join("gone"), root.join("crates/c")).expect("absolute");
+                format!(
+                    "`crates/c` is a symlink to `{}`, which does not exist, where cargo reads the workspace's members: point the link at what it should name, or remove it",
+                    root.join("gone").display()
+                )
+            }
+            _ => {
+                symlink("gone", &outside).expect("outside link");
+                String::from(
+                    "is a symlink to `gone`, which does not exist, where cargo reads the workspace's members: point the link at what it should name, or remove it",
+                )
+            }
+        };
         commit(&root, "init");
         for command in ["check", "status"] {
             let (code, stdout, stderr) = oakum_exit(&root, &[command]);
-            assert_eq!(code, Some(2), "{label} {command}: {stdout}{stderr}");
-            assert!(
-                stderr.contains("unverified: failed to read the workspace member `crates/c`"),
-                "{label} {command}: {stderr}"
-            );
+            assert_eq!(code, Some(1), "{label} {command}: {stdout}{stderr}");
+            assert!(stderr.contains(&named), "{label} {command}: {stderr}");
         }
     }
+}
+
+/// Each reader family refuses each kind of link it does not follow, naming
+/// it, rather than reading the look as unverified.
+#[cfg(unix)]
+#[test]
+fn every_reader_family_refuses_a_link_it_does_not_follow() {
+    let families: [(&str, &str, &[&str]); 5] = [
+        ("action", ".github/actions/setup/action.yml", &["check"]),
+        ("bump", ".changeset/other.md", &["check"]),
+        (
+            "notes",
+            "release-notes.md",
+            &["version", "--notes-file", "release-notes.md"],
+        ),
+        ("tool-look", "knope.toml", &["init"]),
+        ("staging", ".changeset", &["init"]),
+    ];
+    for (family, site, args) in families {
+        for class in ["loop", "escape", "absolute"] {
+            let label = format!("family-{family}-{class}");
+            let root = temp_git_repo(&label);
+            cargo_package(&root, "demo", "0.1.0");
+            if family != "tool-look" && family != "staging" {
+                write_pinned_config(&root, BINARY_VERSION, "");
+                fs::write(
+                    root.join(".changeset/fix.md"),
+                    "---\ndemo: patch\n---\n\nfix\n",
+                )
+                .expect("bump file");
+            }
+            let at = root.join(site);
+            fs::create_dir_all(at.parent().expect("parent")).expect("parent dir");
+            let real = root.join(format!("real-{family}"));
+            fs::write(&real, "content\n").expect("real");
+            let outside = sibling(&root, &format!("outside-{label}"));
+            fs::write(&outside, "content\n").expect("outside");
+            let up = "../".repeat(Path::new(site).components().count());
+            let target = match class {
+                "loop" => PathBuf::from(at.file_name().expect("name")),
+                "escape" => PathBuf::from(format!(
+                    "{up}{}",
+                    outside.file_name().expect("name").to_string_lossy()
+                )),
+                _ => real,
+            };
+            symlink(&target, &at).expect("link");
+            commit(&root, "init");
+            let (code, stdout, stderr) = oakum_exit(&root, args);
+            // The resolver follows an absolute link into the repository.
+            if family == "notes" && class == "absolute" {
+                assert_eq!(code, Some(0), "{label}: {stdout}{stderr}");
+                continue;
+            }
+            let named = match class {
+                "loop" => "is a symlink loop",
+                "escape" => "which leaves the repository",
+                _ => "an absolute path, which oakum does not follow",
+            };
+            assert_eq!(code, Some(1), "{label}: {stdout}{stderr}");
+            assert!(stderr.contains(named), "{label}: {stderr}");
+            assert!(!stderr.contains("unverified"), "{label}: {stderr}");
+        }
+    }
+}
+
+/// cargo follows an absolute link into the repository, so a loop past one
+/// at a member manifest names the loop, not the absolute link.
+#[cfg(unix)]
+#[test]
+fn a_loop_past_an_absolute_member_manifest_link_names_the_loop() {
+    let root = pinned_repo("member-manifest-past-absolute");
+    fs::write(
+        root.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"crates/a\", \"crates/c\"]\nresolver = \"2\"\n",
+    )
+    .expect("workspace");
+    cargo_member(&root, "crates/a", "a");
+    fs::create_dir_all(root.join("crates/c/src")).expect("member dir");
+    fs::write(root.join("crates/c/src/lib.rs"), "").expect("lib");
+    symlink("loop.toml", root.join("loop.toml")).expect("loop");
+    symlink(root.join("loop.toml"), root.join("crates/c/Cargo.toml")).expect("absolute");
+    commit(&root, "init");
+    let (code, stdout, stderr) = oakum_exit(&root, &["status"]);
+    assert_eq!(code, Some(1), "{stdout}{stderr}");
+    assert!(
+        stderr.contains(
+            "`loop.toml` is a symlink loop, or a chain of more than 40 links, where oakum reads a workspace member's manifest: point the link at what it should name, or remove it"
+        ),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("absolute path"), "{stderr}");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_absolute_member_manifest_link_to_nothing_is_named() {
+    let root = pinned_repo("member-manifest-absolute-gone");
+    fs::write(
+        root.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"crates/a\", \"crates/c\"]\nresolver = \"2\"\n",
+    )
+    .expect("workspace");
+    cargo_member(&root, "crates/a", "a");
+    fs::create_dir_all(root.join("crates/c/src")).expect("member dir");
+    fs::write(root.join("crates/c/src/lib.rs"), "").expect("lib");
+    symlink(root.join("gone.toml"), root.join("crates/c/Cargo.toml")).expect("absolute");
+    commit(&root, "init");
+    let (code, stdout, stderr) = oakum_exit(&root, &["status"]);
+    assert_eq!(code, Some(1), "{stdout}{stderr}");
+    assert!(
+        stderr.contains(&format!(
+            "`crates/c/Cargo.toml` is a symlink to `{}`, which does not exist, where cargo reads a workspace member's manifest: point the link at what it should name, or remove it",
+            root.join("gone.toml").display()
+        )),
+        "{stderr}"
+    );
+}
+
+/// cargo follows an absolute member link into the repository, so it is no
+/// link oakum refuses.
+#[cfg(unix)]
+#[test]
+fn an_absolute_member_link_into_the_repository_is_read() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = pinned_repo("absolute-member-inside");
+    fs::write(
+        root.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"crates/a\", \"crates/c\"]\nresolver = \"2\"\n",
+    )
+    .expect("workspace");
+    cargo_member(&root, "crates/a", "a");
+    cargo_member(&root, "real-c", "c");
+    symlink(root.join("real-c"), root.join("crates/c")).expect("absolute");
+    commit(&root, "init");
+    let (code, stdout, stderr) = oakum_exit(&root, &["status"]);
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    assert!(!stderr.contains("symlink"), "{stderr}");
+
+    // A manifest behind it that cannot be read is that, not the link.
+    let manifest = root.join("real-c/Cargo.toml");
+    fs::set_permissions(&manifest, fs::Permissions::from_mode(0o000)).expect("chmod");
+    let (code, stdout, stderr) = oakum_exit(&root, &["status"]);
+    fs::set_permissions(&manifest, fs::Permissions::from_mode(0o644)).expect("restore");
+    assert_eq!(code, Some(2), "{stdout}{stderr}");
+    assert!(!stderr.contains("absolute path"), "{stderr}");
 }
 
 /// Members resolve beside the workspace's own `Cargo.toml`, not the
@@ -305,39 +466,241 @@ fn a_nested_workspace_reads_its_members_beside_its_manifest() {
     }
 }
 
-/// cargo reads a root manifest linked out of the repository, so the members
-/// check reads it the same way.
+/// cargo lists no members when its only one links to nothing, so discovery
+/// fails before the members check runs on its answer.
 #[cfg(unix)]
 #[test]
-fn a_root_manifest_linked_out_of_the_repository_is_read() {
-    for (label, members) in [
-        ("clean", "[\"crates/a\"]"),
-        ("dangling", "[\"crates/a\", \"crates/c\"]"),
-    ] {
-        let root = pinned_repo(&format!("external-root-manifest-{label}"));
-        let outside = sibling(&root, "external-Cargo.toml");
+fn a_sole_member_that_links_to_nothing_is_named() {
+    for (label, entry) in [("relative", "crates/c"), ("written-up", "../sole-gone")] {
+        let root = pinned_repo(&format!("sole-member-{label}"));
         fs::write(
-            &outside,
-            format!("[workspace]\nmembers = {members}\nresolver = \"2\"\n"),
+            root.join("Cargo.toml"),
+            format!("[workspace]\nmembers = [\"{entry}\"]\nresolver = \"2\"\n"),
         )
-        .expect("outside manifest");
-        symlink(&outside, root.join("Cargo.toml")).expect("link");
-        cargo_member(&root, "crates/a", "a");
-        if label == "dangling" {
-            symlink("../missing", root.join("crates/c")).expect("dangling");
-        }
+        .expect("workspace");
+        let at = if label == "relative" {
+            fs::create_dir_all(root.join("crates")).expect("crates");
+            root.join(entry)
+        } else {
+            sibling(&root, "sole-gone")
+        };
+        symlink("gone", &at).expect("dangling");
         commit(&root, "init");
         let (code, stdout, stderr) = oakum_exit(&root, &["status"]);
-        if label == "clean" {
-            assert_eq!(code, Some(0), "{stdout}{stderr}");
-        } else {
-            assert_eq!(code, Some(1), "{stdout}{stderr}");
-            assert!(
-                stderr.contains("`crates/c` is a symlink to `../missing`"),
-                "{stderr}"
-            );
+        assert_eq!(code, Some(1), "{label}: {stdout}{stderr}");
+        assert!(
+            stderr.contains("is a symlink to `gone`, which does not exist, where cargo reads the workspace's members"),
+            "{label}: {stderr}"
+        );
+    }
+}
+
+/// From a nested workspace, a broken member of the root's workspace is not
+/// what stopped cargo.
+#[cfg(unix)]
+#[test]
+fn a_nested_workspace_is_judged_by_its_own_members() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = pinned_repo("nested-own-members");
+    fs::write(
+        root.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"a\"]\nresolver = \"2\"\n",
+    )
+    .expect("root workspace");
+    symlink("a", root.join("a")).expect("loop");
+    fs::write(
+        root.join("sub/Cargo.toml"),
+        "[workspace]\nmembers = [\"b\"]\nresolver = \"2\"\n",
+    )
+    .expect("nested workspace");
+    cargo_member(&root, "sub/b", "b");
+    commit(&root, "init");
+    let manifest = root.join("sub/b/Cargo.toml");
+    fs::set_permissions(&manifest, fs::Permissions::from_mode(0o000)).expect("lock");
+    let (code, stdout, stderr) = oakum_exit(&root.join("sub"), &["check"]);
+    fs::set_permissions(&manifest, fs::Permissions::from_mode(0o644)).expect("unlock");
+    assert!(!stderr.contains("symlink loop"), "{stdout}{stderr}");
+    assert_eq!(code, Some(2), "{stdout}{stderr}");
+
+    // A nested manifest oakum cannot parse says nothing about which workspace
+    // cargo was in, so the root's members are not blamed either.
+    fs::write(root.join("sub/Cargo.toml"), "[workspace\n").expect("malformed");
+    let (_, stdout, stderr) = oakum_exit(&root.join("sub"), &["check"]);
+    assert!(!stderr.contains("symlink loop"), "{stdout}{stderr}");
+}
+
+/// cargo and pnpm read a workspace marker linked out of the repository, but
+/// `version` cannot write through it, so discovery refuses it for every
+/// command alike.
+#[cfg(unix)]
+#[test]
+fn a_workspace_marker_linked_out_of_the_repository_is_refused() {
+    for (name, body) in [
+        (
+            "Cargo.toml",
+            "[workspace]\nmembers = [\"crates/a\"]\nresolver = \"2\"\n",
+        ),
+        ("pnpm-workspace.yaml", "packages:\n  - packages/*\n"),
+    ] {
+        let root = pinned_repo(&format!("external-marker-{name}"));
+        cargo_member(&root, "crates/a", "a");
+        let outside = sibling(&root, &format!("external-{name}"));
+        fs::write(&outside, body).expect("outside marker");
+        let outside_name = outside.file_name().expect("name").to_string_lossy();
+        for (form, target) in [
+            ("absolute", outside.display().to_string()),
+            ("relative", format!("../{outside_name}")),
+        ] {
+            let _ = fs::remove_file(root.join(name));
+            symlink(&target, root.join(name)).expect("link");
+            commit(&root, form);
+            // A cap-std read in `version` meets the absolute form first and
+            // names it as one it does not follow; the link and fix agree.
+            for named in [
+                format!("`{name}` is a symlink to `{target}`, "),
+                String::from("point the link at a path inside the repository"),
+            ] {
+                refused_naming(&root, &["check", "status", "version"], &named);
+            }
+            // From a member, cargo climbs past its manifest to the root's.
+            let (code, stdout, stderr) = oakum_exit(&root.join("crates/a"), &["status"]);
+            assert_eq!(code, Some(1), "{name} {form} member: {stdout}{stderr}");
         }
     }
+}
+
+/// cargo stops at the workspace root it uses and skips an ancestor manifest
+/// that links to nothing, so neither is refused.
+#[cfg(unix)]
+#[test]
+fn a_broken_manifest_above_the_workspace_cargo_uses_is_skipped() {
+    for (label, root_target, member_manifest) in [
+        ("nested", "nowhere.toml", None),
+        ("loop", "Cargo.toml", None),
+        (
+            "explicit",
+            "nowhere.toml",
+            Some("[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2021\"\nworkspace = \"../sub\"\n"),
+        ),
+    ] {
+        let root = pinned_repo(&format!("above-used-{label}"));
+        symlink(root_target, root.join("Cargo.toml")).expect("broken root");
+        let member = match member_manifest {
+            None => {
+                fs::write(
+                    root.join("sub/Cargo.toml"),
+                    "[workspace]\nmembers = [\"crates/a\"]\nresolver = \"2\"\n",
+                )
+                .expect("nested workspace");
+                cargo_member(&root, "sub/crates/a", "a");
+                root.join("sub/crates/a")
+            }
+            Some(manifest) => {
+                fs::write(
+                    root.join("sub/Cargo.toml"),
+                    "[workspace]\nmembers = [\"../a\"]\nresolver = \"2\"\n",
+                )
+                .expect("workspace");
+                fs::create_dir_all(root.join("a/src")).expect("member");
+                fs::write(root.join("a/src/lib.rs"), "").expect("lib");
+                fs::write(root.join("a/Cargo.toml"), manifest).expect("member manifest");
+                root.join("a")
+            }
+        };
+        commit(&root, "init");
+        for dir in [root.join("sub"), member] {
+            let (code, stdout, stderr) = oakum_exit(&dir, &["status"]);
+            assert_eq!(code, Some(0), "{label} {}: {stdout}{stderr}", dir.display());
+        }
+    }
+}
+
+/// cargo skips a `Cargo.toml` link that names nothing, outside the repository
+/// or not, wherever a manifest it reads stands below or above it.
+#[cfg(unix)]
+#[test]
+fn a_manifest_link_to_nothing_cargo_climbs_past_is_skipped() {
+    let workspace = "[workspace]\nmembers = [\"crates/a\"]\nresolver = \"2\"\n";
+    for label in ["outside-above-member", "partway-without-manifest"] {
+        let root = pinned_repo(&format!("skipped-{label}"));
+        // A real root workspace keeps cargo's climb inside the fixture.
+        let from = if label == "outside-above-member" {
+            fs::write(root.join("Cargo.toml"), workspace).expect("workspace");
+            cargo_member(&root, "crates/a", "a");
+            symlink("../../nowhere-outside.toml", root.join("crates/Cargo.toml"))
+                .expect("dangling out");
+            root.join("crates/a")
+        } else {
+            fs::write(root.join("Cargo.toml"), workspace).expect("workspace");
+            cargo_member(&root, "crates/a", "a");
+            fs::create_dir_all(root.join("docs/x/y")).expect("docs");
+            symlink("nowhere.toml", root.join("docs/x/Cargo.toml")).expect("dangling");
+            root.join("docs/x/y")
+        };
+        commit(&root, "init");
+        let (code, stdout, stderr) = oakum_exit(&from, &["status"]);
+        assert_eq!(code, Some(0), "{label}: {stdout}{stderr}");
+    }
+}
+
+/// A permission error behind an absolute marker link is a look that did not
+/// finish, as it is behind a relative one.
+#[cfg(unix)]
+#[test]
+fn a_locked_marker_behind_an_absolute_link_is_unverified() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = pinned_repo("absolute-marker-locked");
+    fs::create_dir(root.join("locked")).expect("locked");
+    fs::write(
+        root.join("locked/Cargo.toml"),
+        "[workspace]\nmembers = []\nresolver = \"2\"\n",
+    )
+    .expect("manifest");
+    symlink(root.join("locked/Cargo.toml"), root.join("Cargo.toml")).expect("absolute");
+    commit(&root, "init");
+    let locked = root.join("locked");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).expect("lock");
+    let (code, stdout, stderr) = oakum_exit(&root, &["status"]);
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).expect("unlock");
+    assert_eq!(code, Some(2), "{stdout}{stderr}");
+    assert!(!stderr.contains("absolute path"), "{stderr}");
+}
+
+/// A member that names its workspace with `package.workspace` is not judged
+/// by an unrelated workspace above it.
+#[cfg(unix)]
+#[test]
+fn an_explicit_workspace_is_not_judged_by_an_ancestor() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = pinned_repo("explicit-workspace");
+    fs::write(
+        root.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"a\"]\nresolver = \"2\"\n",
+    )
+    .expect("root workspace");
+    symlink("a", root.join("a")).expect("loop");
+    fs::create_dir_all(root.join("project/src")).expect("project");
+    fs::write(root.join("project/src/lib.rs"), "").expect("lib");
+    fs::write(
+        root.join("project/Cargo.toml"),
+        "[package]\nname = \"p\"\nversion = \"0.1.0\"\nedition = \"2021\"\nworkspace = \"../actual\"\n",
+    )
+    .expect("project");
+    fs::create_dir(root.join("actual")).expect("actual");
+    fs::write(
+        root.join("actual/Cargo.toml"),
+        "[workspace]\nmembers = [\"../project\"]\nresolver = \"2\"\n",
+    )
+    .expect("actual");
+    commit(&root, "init");
+    let manifest = root.join("actual/Cargo.toml");
+    fs::set_permissions(&manifest, fs::Permissions::from_mode(0o000)).expect("lock");
+    let (_, stdout, stderr) = oakum_exit(&root.join("project"), &["status"]);
+    fs::set_permissions(&manifest, fs::Permissions::from_mode(0o644)).expect("unlock");
+    assert!(!stderr.contains("symlink loop"), "{stdout}{stderr}");
 }
 
 /// cargo folds `..` in a member path as text, so a link earlier in the entry
@@ -390,6 +753,59 @@ fn cargo_member(root: &Path, dir: &str, name: &str) {
         format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
     )
     .expect("member manifest");
+}
+
+/// cargo follows a member directory out of the repository and discovery then
+/// refuses the package it finds there; every command names the link, the
+/// install-pin look that reads the workspace first included.
+#[cfg(unix)]
+#[test]
+fn a_member_directory_linked_out_of_the_repository_is_refused() {
+    let root = pinned_repo("member-dir-outside");
+    fs::write(
+        root.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"crates/a\", \"crates/c\"]\nresolver = \"2\"\n",
+    )
+    .expect("workspace");
+    cargo_member(&root, "crates/a", "a");
+    let outside = sibling(&root, "outside-c");
+    cargo_member(&outside, "", "c");
+    symlink("../../outside-c", root.join("crates/c")).expect("link");
+    commit(&root, "init");
+    let named = "`crates/c` is a symlink to `../../outside-c`, which leaves the repository";
+    for command in ["check", "status", "version"] {
+        let (code, stdout, stderr) = oakum_exit(&root, &[command]);
+        assert_eq!(code, Some(1), "{command}: {stdout}{stderr}");
+        assert!(stderr.contains(named), "{command}: {stderr}");
+    }
+}
+
+/// `status` plans through the bump files, and a `.changeset` reached through
+/// an absolute link is refused there as everywhere, not read as unverified.
+#[cfg(unix)]
+#[test]
+fn status_refuses_an_absolute_changeset_link() {
+    let root = temp_git_repo("status-absolute-changeset");
+    cargo_package(&root, "demo", "0.1.0");
+    write_pinned_config(&root, BINARY_VERSION, "");
+    fs::write(
+        root.join(".changeset/fix.md"),
+        "---\ndemo: patch\n---\n\nfix\n",
+    )
+    .expect("bump file");
+    fs::rename(root.join(".changeset"), root.join("real-changeset")).expect("move");
+    symlink(root.join("real-changeset"), root.join(".changeset")).expect("link");
+    commit(&root, "init");
+    let named = format!(
+        "`.changeset` is a symlink to `{}`, an absolute path, which oakum does not follow",
+        root.join("real-changeset").display()
+    );
+    for command in ["status", "check"] {
+        let (code, stdout, stderr) = oakum_exit(&root, &[command]);
+        assert_eq!(code, Some(1), "{command}: {stdout}{stderr}");
+        assert!(stderr.contains(&named), "{command}: {stderr}");
+        assert!(!stderr.contains("unverified"), "{command}: {stderr}");
+    }
 }
 
 #[cfg(unix)]
@@ -466,7 +882,7 @@ fn a_dangling_config_is_refused_naming_its_link() {
 
 #[cfg(unix)]
 #[test]
-fn a_config_link_oakum_does_not_follow_is_unverified() {
+fn a_config_link_oakum_does_not_follow_is_refused() {
     for label in ["loop", "outside"] {
         let root = temp_git_repo(&format!("unfollowed-config-{label}"));
         cargo_package(&root, "demo", "0.1.0");
@@ -482,9 +898,13 @@ fn a_config_link_oakum_does_not_follow_is_unverified() {
         commit(&root, "init");
         for command in ["check", "status"] {
             let (code, _stdout, stderr) = oakum_exit(&root, &[command]);
-            assert_eq!(code, Some(2), "{label} {command}: {stderr}");
+            assert_eq!(code, Some(1), "{label} {command}: {stderr}");
             assert!(
-                stderr.contains("unverified: `.changeset/_config.toml`"),
+                stderr.contains("`.changeset/_config.toml` is a symlink"),
+                "{label} {command}: {stderr}"
+            );
+            assert!(
+                !stderr.contains("unverified"),
                 "{label} {command}: {stderr}"
             );
         }
@@ -650,8 +1070,8 @@ fn a_config_link_the_kernel_cannot_walk_is_not_read() {
     for (label, code, named) in [
         (
             "absolute-through-file",
-            2,
-            "an absolute target that does not exist",
+            1,
+            "/README.md/../cs`, which does not exist",
         ),
         ("absolute-through-locked", 2, "Permission denied"),
         (
@@ -713,10 +1133,10 @@ fn upgrade_names_a_schema_link_to_nothing() {
 }
 
 /// `init` looks in `.changeset` for unfinished writes before it reads the
-/// config, and a loop there is a look that did not finish there too.
+/// config, and refuses a loop there as the config reader does.
 #[cfg(unix)]
 #[test]
-fn init_reads_a_changeset_loop_as_unverified() {
+fn init_refuses_a_changeset_loop() {
     for args in [&["init"][..], &["migrate", "--yes"]] {
         let command = args[0];
         let root = temp_git_repo(&format!("{command}-changeset-loop"));
@@ -724,9 +1144,9 @@ fn init_reads_a_changeset_loop_as_unverified() {
         symlink(".changeset", root.join(".changeset")).expect("loop");
         commit(&root, "init");
         let (code, _stdout, stderr) = oakum_exit(&root, args);
-        assert_eq!(code, Some(2), "{command}: {stderr}");
+        assert_eq!(code, Some(1), "{command}: {stderr}");
         assert!(
-            stderr.contains("unverified: failed to read `.changeset`"),
+            stderr.contains("`.changeset` is a symlink loop"),
             "{command}: {stderr}"
         );
     }
@@ -816,9 +1236,12 @@ fn an_absolute_link_to_nothing_is_named_as_one() {
         symlink(root.join(to), root.join(link)).expect("link");
         commit(&root, "init");
         let (code, _stdout, stderr) = oakum_exit(&root, &["check"]);
-        assert_eq!(code, Some(2), "{label}: {stderr}");
+        assert_eq!(code, Some(1), "{label}: {stderr}");
         assert!(
-            stderr.contains("an absolute target that does not exist, which oakum does not follow"),
+            stderr.contains(&format!(
+                "`{link}` is a symlink to `{}`, which does not exist",
+                root.join(to).display()
+            )),
             "{label}: {stderr}"
         );
         assert!(

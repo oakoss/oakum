@@ -159,6 +159,28 @@ fn a_lock_pnpm_wrote_reads_clean() {
     assert_silent(code, &row, &stderr);
 }
 
+/// pnpm follows an absolute link into the repository, so the look reads the
+/// files it links to as pnpm does.
+#[cfg(unix)]
+#[test]
+fn files_linked_absolutely_inside_the_repository_read_clean() {
+    let members = nested_members();
+    let (root, dir) = workspace(
+        "check-absolute",
+        "js",
+        &["packages/*", "../tools/*"],
+        &members,
+    );
+    for name in ["pnpm-workspace.yaml", "pnpm-lock.yaml", "package.json"] {
+        let real = dir.join(format!("real-{name}"));
+        fs::rename(dir.join(name), &real).expect("move aside");
+        std::os::unix::fs::symlink(&real, dir.join(name)).expect("absolute link");
+    }
+    commit(&root, "link");
+    let (code, row, stderr) = lockfiles(&dir);
+    assert_silent(code, &row, &stderr);
+}
+
 /// pnpm records an overridden dependency's specifier after the override, and
 /// a frozen install accepts that lockfile.
 #[test]

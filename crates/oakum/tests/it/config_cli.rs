@@ -493,9 +493,9 @@ fn config_symlink_outside_repository_refuses_without_reading_source() {
 
     let output = add_demo(&root);
     fs::remove_file(&external).expect("remove external config");
-    assert!(!output.status.success());
+    assert_eq!(output.status.code(), Some(1));
     let err = String::from_utf8_lossy(&output.stderr);
-    assert!(err.contains("outside the repository"), "stderr: {err}");
+    assert!(err.contains("which leaves the repository"), "stderr: {err}");
     assert!(
         !err.contains("external-source-must-not-be-printed"),
         "stderr: {err}"
@@ -551,9 +551,9 @@ fn changeset_symlink_outside_repository_refuses() {
 
     let output = add_demo(&root);
     fs::remove_dir_all(&external).expect("remove external changeset");
-    assert!(!output.status.success());
+    assert_eq!(output.status.code(), Some(1));
     let err = String::from_utf8_lossy(&output.stderr);
-    assert!(err.contains("repository"), "stderr: {err}");
+    assert!(err.contains("which leaves the repository"), "stderr: {err}");
     assert!(
         !err.contains("ancestor-source-must-not-be-printed"),
         "stderr: {err}"
@@ -606,9 +606,9 @@ fn external_directory_is_rejected_before_file_validation() {
 
     let output = add_demo(&root);
     fs::remove_dir(&external).expect("remove external directory");
-    assert!(!output.status.success());
+    assert_eq!(output.status.code(), Some(1));
     let err = String::from_utf8_lossy(&output.stderr);
-    assert!(err.contains("outside the repository"), "stderr: {err}");
+    assert!(err.contains("which leaves the repository"), "stderr: {err}");
     assert!(!err.contains("regular file"), "stderr: {err}");
 }
 
@@ -731,8 +731,8 @@ fn external_config_fifo_is_rejected_without_reading() {
     let (status, err) = add_demo_with_deadline(&root);
     fs::remove_file(&external).expect("remove external FIFO");
 
-    assert!(!status.success());
-    assert!(err.contains("outside the repository"), "stderr: {err}");
+    assert_eq!(status.code(), Some(1));
+    assert!(err.contains("which leaves the repository"), "stderr: {err}");
 }
 
 #[test]

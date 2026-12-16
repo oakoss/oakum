@@ -11,9 +11,9 @@ use cap_std::fs::Dir;
 
 use super::consume::{create_consume_marker, mark_rolled_back};
 use super::fs::{
-    dangling_link, link_staging_dir, link_target, outside_repository_message, own_staging_files,
-    read_regular, repo_path_display, stage_aside, write_file_exclusive, write_file_via_rename,
-    write_landing, Found, Landing, ReadFailure, ReplacedLink,
+    link_staging_dir, link_target, outside_repository_message, own_staging_files, read_regular,
+    repo_path_display, stage_aside, write_file_exclusive, write_file_via_rename, write_landing,
+    Found, Landing, LinkFault, ReadFailure, ReplacedLink,
 };
 use super::printable::Printable;
 use super::CliError;
@@ -145,15 +145,21 @@ impl WriteSet {
     }
 }
 
-/// [`read_found`] with a dangling symlink read as absent.
+/// [`read_found`] with a dangling symlink read as absent; a link oakum does
+/// not follow is kept as a refusal, as [`read_planned`] keeps a dangling one.
 pub(super) fn read_text(
     dir: &Dir,
     path: &Path,
 ) -> Result<Option<String>, Box<dyn std::error::Error>> {
-    read_found(dir, path).map(Found::text)
+    match read_found(dir, path)? {
+        Found::Broken(fault @ LinkFault::Unfollowed(_)) => {
+            Err(io::Error::new(io::ErrorKind::NotFound, fault.with_fix()).into())
+        }
+        found => Ok(found.text()),
+    }
 }
 
-fn read_found(dir: &Dir, path: &Path) -> Result<Found, Box<dyn std::error::Error>> {
+pub(super) fn read_found(dir: &Dir, path: &Path) -> Result<Found, Box<dyn std::error::Error>> {
     let shown = repo_path_display(path);
     let found = read_regular(dir, path).map_err(|failure| -> Box<dyn std::error::Error> {
         let err = match failure {
@@ -185,11 +191,10 @@ pub(super) fn read_planned(
     dir: &Dir,
     path: &Path,
 ) -> Result<Option<String>, Box<dyn std::error::Error>> {
-    match read_found(dir, path)? {
-        Found::Dangling(target) => {
-            Err(io::Error::new(io::ErrorKind::NotFound, dangling_link(path, &target)).into())
-        }
-        found => Ok(found.text()),
+    let found = read_found(dir, path)?;
+    match found.broken() {
+        Some(broken) => Err(io::Error::new(io::ErrorKind::NotFound, broken.with_fix()).into()),
+        None => Ok(found.text()),
     }
 }
 

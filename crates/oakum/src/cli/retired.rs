@@ -10,7 +10,7 @@ use oakum::state::RetiredPackage;
 use oakum::tags::{absent_package_tag, prefixed_package};
 use semver::Version;
 
-use super::fs::{dangling_link, read_regular, Found};
+use super::fs::{read_regular, Found, LinkFault};
 use super::git::{Commit, Git, Op};
 use super::tags::CommitTags;
 use super::CliError;
@@ -287,10 +287,10 @@ fn guessed_member(git: &Git, workspace: &Workspace, name: &str) -> Option<String
             format!("{parent}/{leaf}")
         };
         let manifest = Path::new(&member).join(PackageManager::Pnpm.manifest_name());
-        if let Ok(Found::Dangling(target)) = read_regular(dir, &manifest) {
+        if let Ok(Found::Broken(fault @ LinkFault::Dangling { .. })) = read_regular(dir, &manifest)
+        {
             return Some(format!(
-                "{}; if `{name}` lives there, point the link at its manifest",
-                dangling_link(&manifest, &target)
+                "{fault}; if `{name}` lives there, point the link at its manifest"
             ));
         }
         workspace
@@ -306,16 +306,15 @@ fn guessed_member(git: &Git, workspace: &Workspace, name: &str) -> Option<String
 /// The first of `manifests` the working tree has as a link to nowhere.
 fn lost(git: &Git, name: &str, manifests: &[String], tag: &str) -> Option<String> {
     let dir = git.tree_dir()?;
-    let (path, target) = manifests.iter().find_map(|manifest| {
-        let path = Path::new(manifest);
-        match read_regular(dir, path) {
-            Ok(Found::Dangling(target)) => Some((path, target)),
-            _ => None,
-        }
-    })?;
+    let fault =
+        manifests
+            .iter()
+            .find_map(|manifest| match read_regular(dir, Path::new(manifest)) {
+                Ok(Found::Broken(fault @ LinkFault::Dangling { .. })) => Some(fault),
+                _ => None,
+            })?;
     Some(format!(
-        "{}, so `{name}`, last released as `{tag}`, would read as removed from the workspace; point the link at its manifest, or remove the link if `{name}` is gone",
-        dangling_link(path, &target)
+        "{fault}, so `{name}`, last released as `{tag}`, would read as removed from the workspace; point the link at its manifest, or remove the link if `{name}` is gone"
     ))
 }
 

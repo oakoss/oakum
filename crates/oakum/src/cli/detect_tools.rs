@@ -147,6 +147,7 @@ fn uninspected(dir: &Dir, path: &str, err: &io::Error) -> CliError {
         dir,
         Path::new(path),
         "looks for a release tool's files",
+        err,
         format!("failed to inspect `{path}`: {err}"),
     )
 }

@@ -7,7 +7,10 @@ use oakum::discover::{discover_cargo, discover_pnpm, DiscoverError};
 use oakum::plan::{CargoRoot, Package, PnpmRoot, Reading, Workspace};
 
 use super::config::LoadedConfig;
-use super::fs::{dangling_at, read_resolved};
+use super::fs::{
+    ambient_dangling, dangling_at, link_fault, read_resolved, resolve_capability_path,
+    walked_fault, Absolute, LinkFault, UnfollowedLink,
+};
 use super::repository::Repository;
 use super::CliError;
 
@@ -74,13 +77,13 @@ pub(super) fn try_discover_workspace(
         match discover_cargo(start, path) {
             Ok(ws) => {
                 if let Some(root) = ws.cargo_root() {
-                    refuse_dangling_members(repo, root)?;
+                    refuse_dangling_members(repo, &root.manifest(Reading::InPlace))?;
                 }
                 cargo_root = ws.cargo_root().cloned();
                 packages.extend(ws.packages().cloned());
             }
             Err(err) => {
-                if let Some(refusal) = unreadable_member_manifest(repo, &err) {
+                if let Some(refusal) = unreadable_member_manifest(repo, start, &err) {
                     return Err(Box::new(refusal));
                 }
                 unanswered &= err.is_unverified();
@@ -191,20 +194,51 @@ pub(super) fn refuse_unreadable_markers(repo: &Repository, cwd: &Path) -> Result
     };
     for name in ["Cargo.toml", "package.json", "pnpm-workspace.yaml"] {
         let mut dir = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+        let mut climbing_past_a_member = false;
         loop {
             let candidate = dir.join(name);
-            if candidate.is_file() {
-                break;
-            }
             let needed = std::fs::symlink_metadata(&candidate).is_ok_and(|meta| meta.is_symlink())
                 && !(name == "package.json" && listed(&dir));
-            if let (true, Ok(relative)) = (needed, candidate.strip_prefix(&root)) {
-                if let Some(dangling) = dangling_at(repo.dir(), relative) {
-                    return Err(CliError::new(format!(
-                        "{dangling}, where oakum looks for the workspace: point the link at what it should name, or remove it"
-                    )));
+            let relative = candidate.strip_prefix(&root).ok().filter(|_| needed);
+            // Before the file is taken: cargo and pnpm read one outside the
+            // repository, which `version` then cannot write through.
+            if let Some(relative) = relative {
+                let fault = dangling_at(repo.dir(), relative).or_else(|| {
+                    walked_fault(repo.dir(), relative, Absolute::FollowedInside(repo.path()))
+                });
+                // cargo skips a manifest that names nothing and reads the
+                // next one, so only a link with nothing past it hides the
+                // workspace.
+                let names_nothing = matches!(
+                    fault,
+                    Some(
+                        LinkFault::Dangling { .. }
+                            | LinkFault::Unfollowed(UnfollowedLink::Loop { .. })
+                    )
+                ) || std::fs::metadata(&candidate).is_err_and(|err| {
+                    matches!(
+                        err.kind(),
+                        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                    )
+                });
+                let skipped = name == "Cargo.toml"
+                    && names_nothing
+                    && (climbing_past_a_member || manifest_above(&dir, &root));
+                if let Some(fault) = fault.filter(|_| !skipped) {
+                    return Err(fault.refuse("oakum looks for the workspace"));
                 }
-                read_resolved(repo.dir(), relative)?;
+                // A walk that stopped short is a look that did not finish.
+                match resolve_capability_path(repo.dir(), repo.path(), relative) {
+                    Err(err) if err.is_unverified() && !skipped => return Err(err),
+                    _ => {}
+                }
+            }
+            if candidate.is_file() {
+                // cargo climbs past a member's manifest to its workspace root.
+                if name != "Cargo.toml" || names_its_workspace(&candidate) {
+                    break;
+                }
+                climbing_past_a_member = true;
             }
             if same_walk_stop(&dir, &root) || !dir.pop() {
                 break;
@@ -214,20 +248,45 @@ pub(super) fn refuse_unreadable_markers(repo: &Repository, cwd: &Path) -> Result
     Ok(())
 }
 
+/// Whether a `Cargo.toml` cargo would read stands above `dir`, up to `root`.
+fn manifest_above(dir: &Path, root: &Path) -> bool {
+    let mut up = dir.to_path_buf();
+    while !same_walk_stop(&up, root) && up.pop() {
+        if up.join("Cargo.toml").is_file() {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether the manifest at `path` is a workspace root, or names one with
+/// `package.workspace`; one oakum cannot read or parse ends the climb too, as
+/// cargo stops on it.
+fn names_its_workspace(path: &Path) -> bool {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| text.parse::<toml::Table>().ok())
+        .is_none_or(|table| {
+            table.contains_key("workspace")
+                || table
+                    .get("package")
+                    .is_some_and(|package| package.get("workspace").is_some())
+        })
+}
+
 /// cargo leaves out a `members` entry that names no directory and exits 0, so
 /// a literal entry is checked here, through the filesystem as cargo reads it.
 /// A glob entry is not: oakum does not expand cargo's globs.
-fn refuse_dangling_members(repo: &Repository, root: &CargoRoot) -> Result<(), CliError> {
-    let manifest = root.manifest(Reading::InPlace);
+fn refuse_dangling_members(repo: &Repository, manifest: &str) -> Result<(), CliError> {
     let unread = |err: &dyn std::fmt::Display| {
         CliError::unverified(format!(
             "unverified: failed to read the workspace's members in `{manifest}`: {err}"
         ))
     };
     let ambient = repo.ambient_path()?;
-    let text = std::fs::read_to_string(ambient.join(&manifest)).map_err(|err| unread(&err))?;
+    let text = std::fs::read_to_string(ambient.join(manifest)).map_err(|err| unread(&err))?;
     let table = text.parse::<toml::Table>().map_err(|err| unread(&err))?;
-    let base = Path::new(&manifest)
+    let base = Path::new(manifest)
         .parent()
         .map_or_default(Path::to_path_buf);
     let members = table
@@ -249,10 +308,19 @@ fn refuse_dangling_members(repo: &Repository, root: &CargoRoot) -> Result<(), Cl
                 )));
             }
             Err(err) => {
-                return Err(match dangling_at(repo.dir(), &relative) {
-                    Some(dangling) => CliError::new(format!(
-                        "{dangling}, where cargo reads the workspace's members: point the link at what it should name, or remove it"
-                    )),
+                let fault = dangling_at(repo.dir(), &relative)
+                    .or_else(|| ambient_dangling(&ambient.join(&relative), &relative))
+                    .or_else(|| {
+                        link_fault(
+                            repo.dir(),
+                            &relative,
+                            Absolute::FollowedInside(repo.path()),
+                            &err,
+                        )
+                        .filter(|fault| matches!(fault, LinkFault::Unfollowed(_)))
+                    });
+                return Err(match fault {
+                    Some(fault) => fault.refuse(&reader(&fault, "the workspace's members")),
                     None => CliError::unverified(format!(
                         "unverified: failed to read the workspace member `{shown}`: {err}"
                     )),
@@ -261,6 +329,71 @@ fn refuse_dangling_members(repo: &Repository, root: &CargoRoot) -> Result<(), Cl
         }
     }
     Ok(())
+}
+
+/// Who reads `what` where `fault` stands: cargo met a link to nothing there,
+/// and oakum will not follow the other kind.
+fn reader(fault: &LinkFault, what: &str) -> String {
+    match fault {
+        LinkFault::Dangling { .. } => format!("cargo reads {what}"),
+        LinkFault::Unfollowed(_) => format!("oakum reads {what}"),
+    }
+}
+
+/// A literal `[workspace] members` entry of `manifest` that runs through a
+/// link cargo follows out of the repository or fails on.
+fn unfollowed_member(repo: &Repository, manifest: &Path) -> Option<CliError> {
+    let text = read_resolved(repo.dir(), manifest).ok()?.text()?;
+    let table = text.parse::<toml::Table>().ok()?;
+    let members = table.get("workspace")?.get("members")?.as_array()?;
+    let base = manifest.parent().map_or_default(Path::to_path_buf);
+    members
+        .iter()
+        .filter_map(toml::Value::as_str)
+        .filter(|member| !member.contains(['*', '?', '[']))
+        .find_map(|member| {
+            let fault = walked_fault(
+                repo.dir(),
+                &folded(&base.join(member)),
+                Absolute::FollowedInside(repo.path()),
+            )
+            .filter(|fault| matches!(fault, LinkFault::Unfollowed(_)))?;
+            Some(fault.refuse("oakum reads the workspace's members"))
+        })
+}
+
+/// The manifest of the cargo workspace `start` is in, relative to the
+/// repository: the nearest above it with a `[workspace]` table, as cargo looks.
+/// `None` past a manifest that is not a file oakum can read and parse: which
+/// workspace cargo was in is then unknown.
+fn workspace_manifest(repo: &Repository, start: &Path) -> Option<PathBuf> {
+    let root = std::fs::canonicalize(repo.ambient_path().ok()?).ok()?;
+    let mut dir = std::fs::canonicalize(start).ok()?;
+    loop {
+        let manifest = dir.join("Cargo.toml");
+        match std::fs::metadata(&manifest) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            // A FIFO would block the read.
+            Ok(meta) if meta.is_file() => {
+                let text = std::fs::read_to_string(&manifest).ok()?;
+                let table = text.parse::<toml::Table>().ok()?;
+                if table.contains_key("workspace") {
+                    return manifest.strip_prefix(&root).ok().map(Path::to_path_buf);
+                }
+                // `package.workspace` names the root, and oakum does not follow it.
+                if table
+                    .get("package")
+                    .is_some_and(|package| package.get("workspace").is_some())
+                {
+                    return None;
+                }
+            }
+            _ => return None,
+        }
+        if same_walk_stop(&dir, &root) || !dir.pop() {
+            return None;
+        }
+    }
 }
 
 /// cargo folds `.` and `..` in a member path as text, before following links;
@@ -287,8 +420,19 @@ fn folded(path: &Path) -> PathBuf {
 /// anything else that does not open is unverified.
 pub(super) fn unreadable_member_manifest(
     repo: &Repository,
+    start: &Path,
     err: &DiscoverError,
 ) -> Option<CliError> {
+    if let Some(manifest) = workspace_manifest(repo, start) {
+        // cargo lists no members when its only one links to nothing.
+        match refuse_dangling_members(repo, &manifest.to_string_lossy()) {
+            Err(refusal) if !refusal.is_unverified() => return Some(refusal),
+            _ => {}
+        }
+        if let Some(refusal) = unfollowed_member(repo, &manifest) {
+            return Some(refusal);
+        }
+    }
     let DiscoverError::CargoMetadata { message, .. } = err else {
         return None;
     };
@@ -312,10 +456,13 @@ pub(super) fn unreadable_member_manifest(
             )));
         };
         let relative = inside.join("Cargo.toml");
-        if let Some(dangling) = is_link.then(|| dangling_at(repo.dir(), &relative)).flatten() {
-            return Some(CliError::new(format!(
-                "{dangling}, where cargo reads a workspace member's manifest: point the link at what it should name, or remove it"
-            )));
+        if let Some(fault) = link_fault(
+            repo.dir(),
+            &relative,
+            Absolute::FollowedInside(repo.path()),
+            &unopened,
+        ) {
+            return Some(fault.refuse(&reader(&fault, "a workspace member's manifest")));
         }
         Some(CliError::unverified(format!(
             "unverified: failed to read `{}`: {unopened}",
@@ -378,6 +525,37 @@ mod tests {
     use super::{bun_note, workspace_from_discovered};
     use crate::test_fixture::Fixture;
     use oakum::discover::DiscoverError;
+
+    /// Above a member cargo skips a manifest that names nothing and takes the
+    /// member as its own root, so the link is no refusal; without a member
+    /// below, that link was the workspace. Run without cargo, whose climb on
+    /// CI would leave the fixture for oakum's own checkout.
+    #[cfg(unix)]
+    #[test]
+    fn a_manifest_link_to_nothing_above_a_member_is_skipped() {
+        for target in ["nowhere.toml", "../nowhere-outside.toml"] {
+            let root = Fixture::new("workspace", "skip-above-member");
+            std::fs::create_dir(root.join(".git")).expect("git marker");
+            std::fs::create_dir_all(root.join("crates/a")).expect("member");
+            std::fs::write(
+                root.join("crates/a/Cargo.toml"),
+                "[package]\nname = \"a\"\nversion = \"0.1.0\"\n",
+            )
+            .expect("plain member");
+            std::os::unix::fs::symlink(target, root.join("Cargo.toml")).expect("link");
+            let repo = super::super::repository::discover_from(&root).expect("repository");
+
+            let from_member = super::refuse_unreadable_markers(&repo, &root.join("crates/a"));
+            let from_root = super::refuse_unreadable_markers(&repo, &root);
+
+            assert!(from_member.is_ok(), "{target}: {:?}", from_member.err());
+            let refused = from_root.expect_err("nothing below the link");
+            assert!(
+                refused.to_string().contains("`Cargo.toml`"),
+                "{target}: {refused}"
+            );
+        }
+    }
 
     fn catalog_miss() -> DiscoverError {
         DiscoverError::UnresolvedCatalog {

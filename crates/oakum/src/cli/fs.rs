@@ -4,13 +4,17 @@
 //! Subprocess callers that still need a path must go through
 //! [`super::repository::Repository::ambient_path`].
 
-use std::collections::VecDeque;
-use std::ffi::OsString;
+mod walk;
+
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
 
 use cap_std::fs::{Dir, File, OpenOptions};
+
+#[cfg(any(windows, test))]
+pub(super) use walk::normalized_windows_path;
+use walk::{walk, Stop};
 
 use super::consume::{is_consume_leftover, CONSUME_CLAIM};
 use super::say_out;
@@ -97,7 +101,13 @@ pub(super) fn stray_staging_files(dir: &Dir, sub: &str) -> Result<Vec<String>, C
     let unread = |err: io::Error| {
         let detail = outside_repository_message(dir, Path::new(sub), &err)
             .unwrap_or_else(|| format!("failed to read `{sub}`: {err}"));
-        unreadable(dir, Path::new(sub), "looks for unfinished writes", detail)
+        unreadable(
+            dir,
+            Path::new(sub),
+            "looks for unfinished writes",
+            &err,
+            detail,
+        )
     };
     let entries = match dir.read_dir(sub) {
         Ok(entries) => entries,
@@ -534,18 +544,185 @@ pub(super) enum ReadFailure {
 pub(super) enum Found {
     Text(String),
     Absent,
-    /// The targets its chain of links names, as [`link_chain`] reads them.
-    Dangling(Vec<PathBuf>),
+    Broken(LinkFault),
 }
 
 impl Found {
-    /// The text, with absent and dangling alike `None`.
+    /// The text, with absent and a broken link alike `None`.
     pub(super) fn text(self) -> Option<String> {
         match self {
             Self::Text(text) => Some(text),
-            Self::Absent | Self::Dangling(_) => None,
+            Self::Absent | Self::Broken(_) => None,
         }
     }
+
+    pub(super) fn broken(&self) -> Option<&LinkFault> {
+        match self {
+            Self::Broken(fault) => Some(fault),
+            Self::Text(_) | Self::Absent => None,
+        }
+    }
+}
+
+/// A link a read stopped at that the repository's own content must fix: one
+/// to nothing, or one oakum does not follow.
+#[derive(Debug)]
+pub(super) enum LinkFault {
+    /// `hops` are the targets its chain of links names, as spelled.
+    Dangling {
+        link: PathBuf,
+        hops: Vec<PathBuf>,
+    },
+    Unfollowed(UnfollowedLink),
+}
+
+impl std::fmt::Display for LinkFault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Dangling { link, hops } => f.write_str(&dangling_link(link, hops)),
+            Self::Unfollowed(unfollowed) => unfollowed.fmt(f),
+        }
+    }
+}
+
+impl LinkFault {
+    pub(super) fn fix(&self) -> &'static str {
+        match self {
+            Self::Dangling { .. } => "point the link at what it should name, or remove it",
+            Self::Unfollowed(unfollowed) => unfollowed.fix(),
+        }
+    }
+
+    /// The refusal where `reader` met it; `reader` says who reads there and
+    /// what for, as "oakum reads bump files".
+    pub(super) fn refuse(&self, reader: &str) -> CliError {
+        CliError::new(format!("{self}, where {reader}: {}", self.fix()))
+    }
+
+    /// The fault and its fix, where no reader needs naming.
+    pub(super) fn with_fix(&self) -> String {
+        format!("{self}: {}", self.fix())
+    }
+}
+
+/// The link a walk stopped at and does not follow, where a path or a directory
+/// above it leads: fixed by changing that link.
+#[derive(Debug)]
+pub(super) enum UnfollowedLink {
+    Loop {
+        link: PathBuf,
+    },
+    Leaves {
+        link: PathBuf,
+        target: PathBuf,
+    },
+    /// `path`'s own `..` climbs out once `link` is followed.
+    Through {
+        path: PathBuf,
+        link: PathBuf,
+        target: PathBuf,
+    },
+    Absolute {
+        link: PathBuf,
+        target: PathBuf,
+    },
+}
+
+impl std::fmt::Display for UnfollowedLink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Loop { link } => write!(
+                f,
+                "`{}` is a symlink loop, or a chain of more than {MOST_LINKS} links",
+                repo_path_display(link)
+            ),
+            Self::Leaves { link, target } => write!(
+                f,
+                "`{}` is a symlink to `{}`, which leaves the repository",
+                repo_path_display(link),
+                target.display()
+            ),
+            Self::Through { path, link, target } => write!(
+                f,
+                "`{}` leaves the repository through `{}`, a symlink to `{}`",
+                repo_path_display(path),
+                repo_path_display(link),
+                target.display()
+            ),
+            Self::Absolute { link, target } => write!(
+                f,
+                "`{}` is a symlink to `{}`, an absolute path, which oakum does not follow",
+                repo_path_display(link),
+                target.display()
+            ),
+        }
+    }
+}
+
+/// Past this many links a walk is in a loop, as the OS would report.
+const MOST_LINKS: usize = 40;
+
+/// A cap-std read follows no absolute link; the resolver, cargo and pnpm
+/// follow one into the canonical repository path.
+#[derive(Clone, Copy)]
+pub(super) enum Absolute<'a> {
+    Unfollowed,
+    FollowedInside(&'a Path),
+}
+
+/// The link a read of `path` stopped at, as the repository's content made
+/// it: a link to nothing at `path` or a directory above it, or, when `err`
+/// is what that read reports for a link, the one walking `path` as the read
+/// does stops at. `None` leaves `err` to the caller: the look did not finish.
+pub(super) fn link_fault(
+    dir: &Dir,
+    path: &Path,
+    absolute: Absolute<'_>,
+    err: &io::Error,
+) -> Option<LinkFault> {
+    // An ambient read follows an absolute link, and reports one to nothing
+    // as missing.
+    let met_a_link = stopped_at_a_link(err)
+        || (matches!(absolute, Absolute::FollowedInside(_))
+            && matches!(
+                err.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            ));
+    dangling_fault(dir, path).or_else(|| {
+        met_a_link
+            .then(|| walked_fault(dir, path, absolute))
+            .flatten()
+    })
+}
+
+/// The link walking `path` as a read in `absolute`'s mode stops at, whatever
+/// stopped the read.
+pub(super) fn walked_fault(dir: &Dir, path: &Path, absolute: Absolute<'_>) -> Option<LinkFault> {
+    match walk(dir, path, absolute) {
+        Err(Stop::Fault(fault)) => Some(fault),
+        _ => None,
+    }
+}
+
+/// A link to nothing at `path` or a directory above it.
+pub(super) fn dangling_fault(dir: &Dir, path: &Path) -> Option<LinkFault> {
+    path.ancestors()
+        .filter(|prefix| !prefix.as_os_str().is_empty())
+        .find_map(|prefix| dangling_at(dir, prefix))
+}
+
+/// Whether `err` is what a read reports for a link it would not follow: a
+/// loop, or cap-std's refusal of a path that leaves the directory, which it
+/// gives for any absolute link too.
+fn stopped_at_a_link(err: &io::Error) -> bool {
+    #[cfg(unix)]
+    let looped = err.raw_os_error() == Some(libc::ELOOP);
+    // ERROR_CANT_RESOLVE_FILENAME, Windows' word for a reparse-point loop.
+    #[cfg(windows)]
+    let looped = err.raw_os_error() == Some(1921);
+    looped
+        || (err.kind() == io::ErrorKind::PermissionDenied
+            && err.to_string() == "a path led outside of the filesystem")
 }
 
 /// How every reader names a symlink to nothing: the link, and each target its
@@ -589,9 +766,9 @@ pub(super) fn link_chain(dir: &Dir, path: &Path) -> Vec<PathBuf> {
     hops
 }
 
-/// [`dangling_link`] for a link to a missing target, one through a file
-/// included; `None` for a loop or a link out of `dir`.
-pub(super) fn dangling_at(dir: &Dir, path: &Path) -> Option<String> {
+/// A link to a missing target at `path`, one through a file included; `None`
+/// for a loop or a link out of `dir`.
+pub(super) fn dangling_at(dir: &Dir, path: &Path) -> Option<LinkFault> {
     let is_link = dir
         .symlink_metadata(path)
         .is_ok_and(|meta| meta.is_symlink());
@@ -601,36 +778,80 @@ pub(super) fn dangling_at(dir: &Dir, path: &Path) -> Option<String> {
             io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
         )
     });
-    (is_link && missing).then(|| dangling_link(path, &link_chain(dir, path)))
+    (is_link && missing).then(|| dangling(dir, path))
+}
+
+fn dangling(dir: &Dir, path: &Path) -> LinkFault {
+    LinkFault::Dangling {
+        link: path.to_path_buf(),
+        hops: link_chain(dir, path),
+    }
+}
+
+/// [`dangling_at`] read through the ambient path, for an entry written
+/// outside the repository, which a [`Dir`] cannot reach; named as `shown`.
+pub(super) fn ambient_dangling(ambient: &Path, shown: &Path) -> Option<LinkFault> {
+    let mut hops = Vec::new();
+    let mut at = ambient.to_path_buf();
+    while hops.len() < MOST_LINKS {
+        let target = fs::read_link(&at).ok()?;
+        let next = at
+            .parent()
+            .map_or_else(|| target.clone(), |parent| parent.join(&target));
+        hops.push(target);
+        match fs::symlink_metadata(&next) {
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                ) =>
+            {
+                return Some(LinkFault::Dangling {
+                    link: shown.to_path_buf(),
+                    hops,
+                });
+            }
+            Ok(meta) if meta.is_symlink() => at = next,
+            _ => return None,
+        }
+    }
+    None
 }
 
 /// Refuses a link to nothing at `path` or a directory above it, naming the
 /// link and each hop; `place` says what oakum was looking for there.
 pub(super) fn refuse_dangling(dir: &Dir, path: &Path, place: &str) -> Result<(), CliError> {
-    let dangling = path
-        .ancestors()
-        .filter(|prefix| !prefix.as_os_str().is_empty())
-        .find_map(|prefix| dangling_at(dir, prefix));
-    match dangling {
-        Some(dangling) => Err(CliError::new(format!(
-            "{dangling}, where oakum {place}: point the link at what it should name, or remove it"
-        ))),
+    match dangling_fault(dir, path) {
+        Some(fault) => Err(fault.refuse(&format!("oakum {place}"))),
         None => Ok(()),
     }
 }
 
-/// What every reader reports for a path it could not read: a link to nothing
-/// is refused, as [`refuse_dangling`] words it; anything else is a look that
-/// did not finish (ADR-0043).
+/// What every cap-std reader reports for a path it could not read: a
+/// [`link_fault`] is refused; anything else is a look that did not finish
+/// (ADR-0043).
 pub(super) fn unreadable(
     dir: &Dir,
     path: &Path,
     place: &str,
+    err: &io::Error,
     detail: impl std::fmt::Display,
 ) -> CliError {
-    refuse_dangling(dir, path, place)
-        .err()
-        .unwrap_or_else(|| CliError::unverified(format!("unverified: {detail}")))
+    match link_fault(dir, path, Absolute::Unfollowed, err) {
+        Some(fault) => fault.refuse(&format!("oakum {place}")),
+        None => CliError::unverified(format!("unverified: {detail}")),
+    }
+}
+
+impl UnfollowedLink {
+    fn fix(&self) -> &'static str {
+        match self {
+            Self::Loop { .. } => "point the link at what it should name, or remove it",
+            Self::Leaves { .. } | Self::Through { .. } | Self::Absolute { .. } => {
+                "point the link at a path inside the repository, relative to the link, or remove it"
+            }
+        }
+    }
 }
 
 /// The text at `path`, or what stands there instead. The open is
@@ -641,7 +862,7 @@ pub(super) fn read_regular(dir: &Dir, path: &Path) -> Result<Found, ReadFailure>
         Ok(file) => file,
         Err(err) if err.kind() == io::ErrorKind::NotFound => {
             return Ok(if dir.symlink_metadata(path).is_ok() {
-                Found::Dangling(link_chain(dir, path))
+                Found::Broken(dangling(dir, path))
             } else {
                 Found::Absent
             });
@@ -653,9 +874,17 @@ pub(super) fn read_regular(dir: &Dir, path: &Path) -> Result<Found, ReadFailure>
                     .symlink_metadata(path)
                     .is_ok_and(|meta| meta.is_symlink()) =>
         {
-            return Ok(Found::Dangling(link_chain(dir, path)));
+            return Ok(Found::Broken(dangling(dir, path)));
         }
-        Err(err) => return Err(ReadFailure::Open(err)),
+        Err(err) => {
+            return match stopped_at_a_link(&err)
+                .then(|| walked_fault(dir, path, Absolute::Unfollowed))
+                .flatten()
+            {
+                Some(fault) => Ok(Found::Broken(fault)),
+                None => Err(ReadFailure::Open(err)),
+            };
+        }
     };
     if !file.metadata().map_err(ReadFailure::Inspect)?.is_file() {
         return Err(ReadFailure::NotRegular);
@@ -674,8 +903,10 @@ pub(super) fn read_regular(dir: &Dir, path: &Path) -> Result<Found, ReadFailure>
 pub(super) fn read_text(dir: &Dir, path: &str) -> Result<Option<String>, CliError> {
     let failed = CliError::new;
     match read_regular(dir, Path::new(path)) {
-        Ok(Found::Dangling(hops)) => Err(failed(dangling_link(Path::new(path), &hops))),
-        Ok(found) => Ok(found.text()),
+        Ok(found) => match found.broken().map(LinkFault::with_fix) {
+            Some(broken) => Err(failed(broken)),
+            None => Ok(found.text()),
+        },
         Err(ReadFailure::Open(err)) => Err(failed(format!("failed to open `{path}`: {err}"))),
         Err(ReadFailure::Inspect(err)) => Err(failed(format!("failed to inspect `{path}`: {err}"))),
         Err(ReadFailure::NotRegular) => Err(failed(format!("`{path}` is not a regular file"))),
@@ -683,9 +914,31 @@ pub(super) fn read_text(dir: &Dir, path: &str) -> Result<Option<String>, CliErro
     }
 }
 
-/// [`read_resolved`] with a dangling symlink read as absent.
+/// [`read_resolved`] with a dangling symlink read as absent, and a link oakum
+/// does not follow refused.
 pub(super) fn read_resolved_text(dir: &Dir, path: &Path) -> Result<Option<String>, CliError> {
-    read_resolved(dir, path).map(Found::text)
+    match read_resolved(dir, path)? {
+        Found::Broken(fault @ LinkFault::Unfollowed(_)) => Err(CliError::new(fault.with_fix())),
+        found => Ok(found.text()),
+    }
+}
+
+/// [`read_resolved_text`] for a file another tool reads, which follows an
+/// absolute link into the repository as the resolver does.
+pub(super) fn read_followed_text(
+    dir: &Dir,
+    repo_path: &Path,
+    path: &Path,
+) -> Result<Option<String>, CliError> {
+    match walk(dir, path, Absolute::FollowedInside(repo_path)) {
+        Ok(resolved) => read_resolved_text(dir, &resolved),
+        Err(Stop::Fault(fault @ LinkFault::Unfollowed(_))) => Err(CliError::new(fault.with_fix())),
+        Err(Stop::Unverified(message)) => Err(CliError::unverified(message)),
+        // Absent or a link to nothing reads as the plain read reads it.
+        Err(Stop::Fault(LinkFault::Dangling { .. }) | Stop::Refused(_)) => {
+            read_resolved_text(dir, path)
+        }
+    }
 }
 
 /// What resolves at `path`; a FIFO is refused rather than read. Every
@@ -723,268 +976,10 @@ pub(super) fn resolve_capability_path(
     repo_path: &Path,
     path: &Path,
 ) -> Result<PathBuf, CliError> {
-    let mut pending = relative_components(path, false)?;
-    let mut resolved = PathBuf::new();
-    let mut followed = 0;
-    while let Some(component) = pending.pop_front() {
-        match component {
-            PendingComponent::Here => {
-                #[cfg(unix)]
-                require_directory(dir, &resolved, path)?;
-            }
-            PendingComponent::Parent => {
-                #[cfg(unix)]
-                require_directory(dir, &resolved, path)?;
-                if !resolved.pop() {
-                    return Err(outside_repository(path, !written_to_leave(path)));
-                }
-            }
-            PendingComponent::Normal(component) => {
-                let candidate = resolved.join(&component);
-                let metadata = dir
-                    .symlink_metadata(&candidate)
-                    .map_err(|err| unresolved(path, &err))?;
-                if !metadata.file_type().is_symlink() {
-                    resolved.push(component);
-                    continue;
-                }
-                followed += 1;
-                if followed > 40 {
-                    return Err(CliError::unverified(format!(
-                        "`{}` contains too many symbolic links",
-                        repo_path_display(path)
-                    )));
-                }
-                let target = match dir.read_link_contents(&candidate) {
-                    Ok(target) => target,
-                    Err(err) => {
-                        #[cfg(not(windows))]
-                        {
-                            return Err(CliError::unverified(format!(
-                                "failed to resolve `{}` within the repository: {err}",
-                                repo_path_display(path)
-                            )));
-                        }
-                        #[cfg(windows)]
-                        {
-                            let _ = err;
-                            match read_symlink_via_ambient(repo_path, &candidate) {
-                                Ok(target) => target,
-                                Err(_) => return Err(outside_repository(path, true)),
-                            }
-                        }
-                    }
-                };
-                #[cfg(windows)]
-                let target = win32_from_nt_symlink_target(&target);
-                let target = if target.is_absolute() {
-                    resolved.clear();
-                    // `canonicalize` folds a `..` the kernel's own walk refuses.
-                    #[cfg(unix)]
-                    fs::metadata(&target).map_err(|err| absolute_unreached(path, &target, &err))?;
-                    contained_absolute_target(repo_path, &target)
-                        .ok_or_else(|| absolute_uncontained(path, &target))?
-                } else {
-                    target
-                };
-                let mut target_components = relative_components(&target, true)?;
-                while let Some(target_component) = target_components.pop_back() {
-                    pending.push_front(target_component);
-                }
-            }
-        }
-    }
-    if resolved.as_os_str().is_empty() {
-        Ok(PathBuf::from("."))
-    } else {
-        Ok(resolved)
-    }
-}
-
-#[cfg(unix)]
-fn require_directory(dir: &Dir, resolved: &Path, path: &Path) -> Result<(), CliError> {
-    if resolved.as_os_str().is_empty() {
-        return Ok(());
-    }
-    dir.metadata(resolved.join("."))
-        .map(drop)
-        .map_err(|err| unresolved(path, &err))
-}
-
-/// A path that names nothing is the caller's to fix; a walk that stopped for
-/// any other reason is a look that did not finish (ADR-0043).
-fn unresolved(path: &Path, err: &io::Error) -> CliError {
-    let message = format!(
-        "failed to resolve `{}` within the repository: {err}",
-        repo_path_display(path)
-    );
-    if matches!(
-        err.kind(),
-        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-    ) {
-        CliError::new(message)
-    } else {
-        CliError::unverified(message)
-    }
-}
-
-enum PendingComponent {
-    /// A trailing `/` or `/.`, which names a directory.
-    Here,
-    Parent,
-    Normal(OsString),
-}
-
-/// Whether `path`'s own text, links unread, names a place above the root.
-fn written_to_leave(path: &Path) -> bool {
-    let mut depth = 0_usize;
-    path.components().any(|component| match component {
-        Component::Normal(_) => {
-            depth += 1;
-            false
-        }
-        Component::CurDir => false,
-        Component::ParentDir => match depth.checked_sub(1) {
-            Some(up) => {
-                depth = up;
-                false
-            }
-            None => true,
-        },
-        Component::RootDir | Component::Prefix(_) => true,
-    })
-}
-
-/// `through_link` says a symlink's target supplied `path`, so a root in it is a
-/// link carried out rather than a path written to leave.
-fn relative_components(
-    path: &Path,
-    through_link: bool,
-) -> Result<VecDeque<PendingComponent>, CliError> {
-    let mut components = VecDeque::new();
-    for component in path.components() {
-        match component {
-            Component::Normal(component) => {
-                components.push_back(PendingComponent::Normal(component.to_owned()));
-            }
-            Component::CurDir => {}
-            Component::ParentDir => components.push_back(PendingComponent::Parent),
-            Component::RootDir | Component::Prefix(_) => {
-                return Err(outside_repository(path, through_link));
-            }
-        }
-    }
-    // `Path::components` drops the trailing separator the kernel reads.
-    let text = path.as_os_str().as_encoded_bytes();
-    let trailing = match text {
-        [.., last] if std::path::is_separator(char::from(*last)) => true,
-        [.., sep, b'.'] => std::path::is_separator(char::from(*sep)),
-        _ => false,
-    };
-    if trailing && matches!(components.back(), Some(PendingComponent::Normal(_))) {
-        components.push_back(PendingComponent::Here);
-    }
-    Ok(components)
-}
-
-/// cap-std's Windows `read_link` strips `\??\` and leaves `UNC\host\share`.
-/// That spelling is not a Win32 UNC path, so `Path::is_absolute` is false
-/// and the walk looks for a `UNC` directory. Restore the `\\` form.
-#[cfg(any(windows, test))]
-fn win32_from_nt_symlink_target(target: &Path) -> PathBuf {
-    let text = target.to_string_lossy().replace('/', "\\");
-    let win32 = if let Some(rest) = text.strip_prefix(r"\??\UNC\") {
-        format!(r"\\{rest}")
-    } else if let Some(rest) = text.strip_prefix(r"\??\") {
-        rest.to_owned()
-    } else if let Some(rest) = text.strip_prefix(r"UNC\") {
-        format!(r"\\{rest}")
-    } else {
-        text
-    };
-    PathBuf::from(win32)
-}
-
-/// cap-std's Windows `open` of a reparse point whose target is UNC fails with
-/// `NotFound` (os error 2, GHA `windows-latest`). The link is still in the
-/// repository; read its text via the ambient path so we can classify it.
-#[cfg(windows)]
-fn read_symlink_via_ambient(repo_path: &Path, candidate: &Path) -> io::Result<PathBuf> {
-    std::fs::read_link(repo_path.join(candidate)).or_else(|_| {
-        std::fs::read_link(PathBuf::from(normalized_windows_path(repo_path)).join(candidate))
-    })
-}
-
-#[cfg(not(windows))]
-fn contained_absolute_target(repo_path: &Path, target: &Path) -> Option<PathBuf> {
-    fs::canonicalize(target)
-        .ok()?
-        .strip_prefix(repo_path)
-        .ok()
-        .map(Path::to_path_buf)
-}
-
-#[cfg(windows)]
-fn contained_absolute_target(repo_path: &Path, target: &Path) -> Option<PathBuf> {
-    let repo = normalized_windows_path(repo_path);
-    let target = normalized_windows_path(&fs::canonicalize(target).ok()?);
-    contained_windows_path(&repo, &target)
-}
-
-#[cfg(any(windows, test))]
-fn contained_windows_path(repo: &str, target: &str) -> Option<PathBuf> {
-    let prefix = target.get(..repo.len())?;
-    if !prefix.eq_ignore_ascii_case(repo) {
-        return None;
-    }
-    let remainder = target.get(repo.len()..)?;
-    let repo_ends_with_separator = repo.ends_with('\\') || repo.ends_with('/');
-    if !remainder.is_empty()
-        && !repo_ends_with_separator
-        && !remainder.starts_with('\\')
-        && !remainder.starts_with('/')
-    {
-        return None;
-    }
-    Some(PathBuf::from(remainder.trim_start_matches(|character| {
-        character == '\\' || character == '/'
-    })))
-}
-
-/// Unix tests compile this so CI type-checks the Windows prefix strip.
-#[cfg(any(windows, test))]
-pub(super) fn normalized_windows_path(path: &Path) -> String {
-    let path = path.to_string_lossy().replace('/', "\\");
-    let path = if let Some(rest) = path.strip_prefix(r"\\?\UNC\") {
-        format!(r"\\{rest}")
-    } else if let Some(rest) = path.strip_prefix(r"\\?\") {
-        rest.to_owned()
-    } else {
-        path
-    };
-    loopback_admin_share(&path).unwrap_or(path)
-}
-
-/// `\\localhost\C$\foo` is the same volume as `C:\foo`. A remote host's `C$`
-/// is not: that would treat another machine's drive as this one.
-#[cfg(any(windows, test))]
-fn loopback_admin_share(path: &str) -> Option<String> {
-    let rest = path.strip_prefix(r"\\")?;
-    let mut parts = rest.splitn(3, '\\');
-    let host = parts.next()?;
-    let share = parts.next()?;
-    let tail = parts.next();
-    if !(host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1") {
-        return None;
-    }
-    let bytes = share.as_bytes();
-    if share.len() != 2 || bytes.get(1) != Some(&b'$') || !bytes[0].is_ascii_alphabetic() {
-        return None;
-    }
-    let drive = bytes[0].to_ascii_uppercase() as char;
-    Some(match tail {
-        Some(tail) if !tail.is_empty() => format!(r"{drive}:\{tail}"),
-        _ => format!(r"{drive}:\"),
+    walk(dir, path, Absolute::FollowedInside(repo_path)).map_err(|stop| match stop {
+        Stop::Fault(fault) => CliError::new(fault.with_fix()),
+        Stop::Refused(message) => CliError::new(message),
+        Stop::Unverified(message) => CliError::unverified(message),
     })
 }
 
@@ -1015,66 +1010,48 @@ pub(super) fn outside_repository_message(
     })
 }
 
-/// A missing absolute target cannot be placed inside or outside the
-/// repository, so it is named as the absolute link it is.
-fn absolute_uncontained(path: &Path, target: &Path) -> CliError {
-    match std::fs::symlink_metadata(target) {
-        Err(err)
-            if matches!(
-                err.kind(),
-                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-            ) =>
-        {
-            CliError::unverified(format!(
-                "`{}` is reached through a symlink to `{}`, an absolute target that does not exist, which oakum does not follow",
-                repo_path_display(path),
-                target.display()
-            ))
-        }
-        _ => outside_repository(path, true),
-    }
-}
-
-#[cfg(unix)]
-fn absolute_unreached(path: &Path, target: &Path, err: &io::Error) -> CliError {
-    if matches!(
-        err.kind(),
-        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-    ) {
-        absolute_uncontained(path, target)
-    } else {
-        CliError::unverified(format!(
-            "failed to resolve `{}` within the repository: {err}",
-            repo_path_display(path)
-        ))
-    }
-}
-
-/// A path written to leave the repository is refused; one a symlink carries
-/// out is a link oakum does not follow, so the look did not finish.
-fn outside_repository(path: &Path, through_link: bool) -> CliError {
-    let message = format!(
-        "`{}` resolves outside the repository",
-        repo_path_display(path)
-    );
-    if through_link {
-        CliError::unverified(message)
-    } else {
-        CliError::new(message)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};
 
     use super::{
-        contained_windows_path, normalized_windows_path, repo_path_display,
-        win32_from_nt_symlink_target,
+        repo_path_display,
+        walk::{contained_windows_path, normalized_windows_path, win32_from_nt_symlink_target},
     };
 
     fn open(root: &Path) -> cap_std::fs::Dir {
         cap_std::fs::Dir::open_ambient_dir(root, cap_std::ambient_authority()).unwrap()
+    }
+
+    #[test]
+    fn a_written_climb_above_the_root_is_on_its_way_in() {
+        // (depth below the root, rest, index of a link in rest, climbs above)
+        let cases: [(usize, &str, Option<usize>, bool); 8] = [
+            (0, "x", None, false),
+            (0, "../repo/x", None, true),
+            (1, "../x", None, false),
+            (1, "../../repo/x", None, true),
+            (0, "sub/../../repo/x", None, true),
+            (0, "sub/../x", None, false),
+            // Past a link the walk decides.
+            (0, "link/../../repo/x", Some(0), false),
+            (0, "sub/link/../../../x", Some(1), false),
+        ];
+        for (depth, rest, link, expected) in cases {
+            let components: Vec<_> = Path::new(rest).components().collect();
+            let climbs = super::walk::climbs_above_root(depth, &components, |at| Some(at) == link);
+            assert_eq!(climbs, expected, "{depth} {rest}");
+        }
+    }
+
+    /// A root or a drive in a link's target is a path out of the repository,
+    /// which only a Windows target can spell without being absolute.
+    #[cfg(windows)]
+    #[test]
+    fn a_root_or_drive_in_a_target_is_no_relative_path() {
+        assert!(super::walk::relative_components(Path::new(r"\foo"), None).is_none());
+        assert!(super::walk::relative_components(Path::new(r"C:foo"), None).is_none());
+        assert!(super::walk::relative_components(Path::new(r"foo\bar"), None).is_some());
     }
 
     /// Only a dangling link is named as one; a link to a file that exists
@@ -1111,12 +1088,12 @@ mod tests {
         std::os::unix::fs::symlink("sub/mid.md", root.join("first.md")).unwrap();
         std::os::unix::fs::symlink("gone.md", root.join("sub/mid.md")).unwrap();
         let dir = open(&root);
-        let Ok(super::Found::Dangling(hops)) = super::read_regular(&dir, Path::new("first.md"))
+        let Ok(super::Found::Broken(fault)) = super::read_regular(&dir, Path::new("first.md"))
         else {
             panic!("a dangling chain");
         };
         assert_eq!(
-            super::dangling_link(Path::new("first.md"), &hops),
+            fault.to_string(),
             "`first.md` is a symlink to `sub/mid.md`, a symlink to `gone.md`, which does not exist"
         );
     }

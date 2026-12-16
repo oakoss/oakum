@@ -45,6 +45,8 @@ pub(super) struct TagEvaluation {
     drift: Vec<Drift>,
     /// Drift whose manifest version has no changelog section: set by hand.
     hand_set_drift: BTreeSet<PackageId>,
+    /// Drift whose changelog is a link oakum cannot read, with how it is named.
+    broken_drift: BTreeMap<PackageId, String>,
     /// Owed no tag, but its next version would repeat a released one.
     behind: Vec<Behind>,
     untagged: Vec<Untagged>,
@@ -1262,6 +1264,12 @@ fn pending_lines(
         if tags.hand_set_drift.contains(id) {
             return hand_set_above_tag_line(id, version, item.tagged(), tag_name(id, version));
         }
+        if let Some(broken) = tags.broken_drift.get(id) {
+            return format!(
+                "{id}: manifest {version} is above tagged {}, and its changelog cannot be read: {broken}",
+                item.tagged()
+            );
+        }
         format!(
             "{id}: manifest {version} is above tagged {} (local tags; run `git fetch --tags` if the remote is ahead)",
             item.tagged()
@@ -1435,14 +1443,17 @@ pub(super) fn hand_set_versions<T>(
     for &package in &planned {
         let owner = changelog::Owner::of(workspace, config, package);
         // A changelog read and refused (exit 1) names its fix below.
-        let read = match changelog::has_version_section(repo.dir(), package, owner) {
-            Ok(true) => {
+        let read = match changelog::section_state(repo.dir(), package, owner) {
+            Ok(changelog::VersionSection::Present) => {
                 if is_fresh_placeholder(repo, package, owner) {
                     fresh.insert(package.id());
                 }
                 continue;
             }
-            Ok(false) => None,
+            Ok(changelog::VersionSection::Absent) => None,
+            // The changelog write `version` plans refuses it; it is no
+            // version set by hand.
+            Ok(changelog::VersionSection::Broken(_)) => continue,
             Err(err) if err.exit_code() == 1 => Some(err),
             Err(err) => {
                 unread.push(err);
@@ -1596,21 +1607,24 @@ fn evaluate_tags(invocation: &Invocation) -> Result<(TagEvaluation, Vec<Refusal>
     let drift = oakum::tags::drift(workspace, &tagged, |package| config.tag_managed(package));
     // A section that could not be read leaves the plain drift line, which
     // still fails the look.
-    let hand_set_drift = drift
-        .iter()
-        .filter_map(|item| workspace.get(item.id()))
-        .filter(|package| {
-            let owner = changelog::Owner::of(workspace, config, package);
-            matches!(
-                changelog::has_version_section(repo.dir(), package, owner),
-                Ok(false)
-            )
-        })
-        .map(|package| package.id().clone())
-        .collect();
+    let mut hand_set_drift = BTreeSet::new();
+    let mut broken_drift = BTreeMap::new();
+    for package in drift.iter().filter_map(|item| workspace.get(item.id())) {
+        let owner = changelog::Owner::of(workspace, config, package);
+        match changelog::section_state(repo.dir(), package, owner) {
+            Ok(changelog::VersionSection::Absent) => {
+                hand_set_drift.insert(package.id().clone());
+            }
+            Ok(changelog::VersionSection::Broken(broken)) => {
+                broken_drift.insert(package.id().clone(), broken);
+            }
+            Ok(changelog::VersionSection::Present) | Err(_) => {}
+        }
+    }
     let evaluation = TagEvaluation {
         drift,
         hand_set_drift,
+        broken_drift,
         behind: oakum::tags::behind(workspace, &tagged, |package| config.tag_managed(package)),
         untagged,
         current: oakum::tags::tagged_current(workspace, &tagged, |package| {

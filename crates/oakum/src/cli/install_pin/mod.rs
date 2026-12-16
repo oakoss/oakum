@@ -630,7 +630,7 @@ fn cargo_member_pin(repo: &Repository) -> Result<Option<FoundPin>, CliError> {
     };
     let root = repo.ambient_path().map_err(|err| unread(err.to_string()))?;
     let members = cargo_members(root, root).map_err(|err| {
-        super::workspace::unreadable_member_manifest(repo, &err)
+        super::workspace::unreadable_member_manifest(repo, root, &err)
             .unwrap_or_else(|| unread(err.to_string()))
     })?;
     let Some(member) = members.into_iter().find(|member| member.name == "oakum") else {
@@ -714,6 +714,11 @@ fn scan_workflows(dir: &Dir, pins: &mut Vec<FoundPin>) -> Result<(), CliError> {
         })?;
         if !file_type.is_file() {
             refuse_dangling(dir, &path)?;
+            if let Some(fault) =
+                super::fs::walked_fault(dir, &path, super::fs::Absolute::Unfollowed)
+            {
+                return Err(fault.refuse("oakum looks for its install pin"));
+            }
             return Err(CliError::unverified(format!(
                 "unverified: `{}` is not a file",
                 repo_path_display(&path)
@@ -761,6 +766,7 @@ fn scan_composite_actions(dir: &Dir, pins: &mut Vec<FoundPin>) -> Result<(), Cli
                         dir,
                         &action_dir,
                         "looks for its install pin",
+                        &err,
                         format!(
                             "failed to inspect `{}`: {err}",
                             repo_path_display(&action_dir)
@@ -814,6 +820,7 @@ fn unread_dir(dir: &Dir, path: &str, err: &io::Error) -> CliError {
         dir,
         Path::new(path),
         "looks for its install pin",
+        err,
         format!("failed to read `{path}`: {err}"),
     )
 }

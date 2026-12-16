@@ -43,6 +43,104 @@ fn released_with_changelog(label: &str, write: impl FnOnce(&Path)) -> Fixture {
     root
 }
 
+/// A manifest above its tag whose changelog is a broken link names the link,
+/// not a version set by hand: oakum never read the changelog.
+#[cfg(unix)]
+#[test]
+fn a_version_above_its_tag_names_a_broken_changelog() {
+    for (label, target, named) in [
+        ("loop", "CHANGELOG.md", "`CHANGELOG.md` is a symlink loop"),
+        (
+            "dangling",
+            "gone.md",
+            "`CHANGELOG.md` is a symlink to `gone.md`, which does not exist",
+        ),
+    ] {
+        let root = released_with_changelog(&format!("above-tag-{label}"), |path| {
+            fs::write(path, "# Changelog\n\n## 0.1.0\n\n- first\n").expect("changelog");
+        });
+        fs::remove_file(root.join(".changeset/fix.md")).expect("drop the bump file");
+        fs::write(
+            root.join("Cargo.toml"),
+            fs::read_to_string(root.join("Cargo.toml"))
+                .expect("manifest")
+                .replace("0.1.0", "0.2.0"),
+        )
+        .expect("bump by hand");
+        fs::remove_file(root.join("CHANGELOG.md")).expect("drop the changelog");
+        std::os::unix::fs::symlink(target, root.join("CHANGELOG.md")).expect("link");
+        commit(&root, "bump");
+        let (code, stdout, stderr) = oakum_exit(&root, &["check"]);
+        let said = format!("{stdout}{stderr}");
+        assert_eq!(code, Some(1), "{label}: {said}");
+        assert!(
+            said.contains("its changelog cannot be read"),
+            "{label}: {said}"
+        );
+        assert!(said.contains(named), "{label}: {said}");
+        assert!(!said.contains("set by hand"), "{label}: {said}");
+    }
+}
+
+/// With a bump file pending, a broken changelog is the refusal of the write
+/// `version` plans, not a version set by hand.
+#[cfg(unix)]
+#[test]
+fn a_pending_release_with_a_broken_changelog_is_no_hand_set_version() {
+    let root = released_with_changelog("pending-broken", |path| {
+        fs::write(path, "# Changelog\n\n## 0.1.0\n\n- first\n").expect("changelog");
+    });
+    fs::write(
+        root.join("Cargo.toml"),
+        fs::read_to_string(root.join("Cargo.toml"))
+            .expect("manifest")
+            .replace("0.1.0", "0.2.0"),
+    )
+    .expect("bump by hand");
+    fs::remove_file(root.join("CHANGELOG.md")).expect("drop the changelog");
+    std::os::unix::fs::symlink("gone.md", root.join("CHANGELOG.md")).expect("link");
+    commit(&root, "bump");
+    let named = "`CHANGELOG.md` is a symlink to `gone.md`, which does not exist";
+    let (code, stdout, stderr) = oakum_exit(&root, &["version"]);
+    let said = format!("{stdout}{stderr}");
+    assert_eq!(code, Some(1), "{said}");
+    assert!(said.contains(named), "{said}");
+    assert!(!said.contains("set by hand"), "{said}");
+    let (_, stdout, _) = oakum_exit(&root, &["status", "--json"]);
+    assert!(!stdout.contains("\"reason\": \"hand_set\""), "{stdout}");
+    assert!(stdout.contains("\"reason\": \"changelog\""), "{stdout}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_planned_changelog_link_is_refused_with_its_fix() {
+    for (label, target, fix) in [
+        (
+            "loop",
+            "CHANGELOG.md",
+            "point the link at what it should name, or remove it",
+        ),
+        (
+            "escape",
+            "../outside.md",
+            "point the link at a path inside the repository",
+        ),
+    ] {
+        let root = released_with_changelog(&format!("planned-fix-{label}"), |path| {
+            fs::write(path, "# Changelog\n\n## 0.1.0\n\n- first\n").expect("changelog");
+        });
+        fs::remove_file(root.join("CHANGELOG.md")).expect("drop the changelog");
+        std::os::unix::fs::symlink(target, root.join("CHANGELOG.md")).expect("link");
+        commit(&root, "link");
+        for command in ["version", "check", "status"] {
+            let (_, stdout, stderr) = oakum_exit(&root, &[command]);
+            let said = format!("{stdout}{stderr}");
+            assert!(said.contains("`CHANGELOG.md`"), "{label} {command}: {said}");
+            assert!(said.contains(fix), "{label} {command}: {said}");
+        }
+    }
+}
+
 /// A released package's changelog `version` would refuse is the version look's
 /// refusal, named once with its fix: the changelogs look leaves it to that look.
 #[test]
@@ -187,11 +285,12 @@ fn an_unreadable_changelog_leaves_a_foreign_one_named() {
     );
 }
 
-/// The tag look reads an untagged package's changelog too, and refuses a link
-/// out of the repository in the same words: the two looks name it once.
+/// The tag look reads an untagged package's changelog too; a link there oakum
+/// does not follow holds no earlier release, as a dangling one holds none, so
+/// a package the plan does not release is no finding.
 #[cfg(unix)]
 #[test]
-fn an_unreadable_changelog_two_looks_read_is_named_once() {
+fn an_unfollowed_changelog_of_an_unreleased_package_is_no_finding() {
     let root = temp_git_repo("changelog-unread-twice");
     write_pinned_config(&root, BINARY_VERSION, "");
     cargo_package(&root, "demo", "0.1.0");
@@ -200,12 +299,12 @@ fn an_unreadable_changelog_two_looks_read_is_named_once() {
     commit(&root, "init");
     let (code, stdout, stderr) = oakum_exit(&root, &["check"]);
     let said = format!("{stdout}{stderr}");
-    assert_eq!(code, Some(2), "{said}");
-    assert_eq!(said.matches("CHANGELOG.md").count(), 1, "{said}");
+    assert_eq!(code, Some(0), "{said}");
+    assert!(!said.contains("CHANGELOG.md"), "{said}");
 }
 
-/// A changelog in a symlink loop stops `version`'s planning; the stop names it
-/// once, unverified.
+/// A changelog in a symlink loop is refused at the write `version` plans, and
+/// named once.
 #[cfg(unix)]
 #[test]
 fn a_released_changelog_in_a_symlink_loop_is_named_once() {
@@ -214,8 +313,9 @@ fn a_released_changelog_in_a_symlink_loop_is_named_once() {
     });
     let (code, stdout, stderr) = oakum_exit(&root, &["check"]);
     let said = format!("{stdout}{stderr}");
-    assert_eq!(code, Some(2), "{said}");
+    assert_eq!(code, Some(1), "{said}");
     assert_eq!(said.matches("CHANGELOG.md").count(), 1, "{said}");
+    assert!(said.contains("`CHANGELOG.md` is a symlink loop"), "{said}");
 }
 
 /// A changelog that is a link to nowhere is one `version` cannot write, not
@@ -1009,12 +1109,14 @@ fn a_stop_after_a_stand_in_still_names_the_stand_in() {
 #[cfg(unix)]
 #[test]
 fn a_changelog_stop_leaves_the_version_look_unverified() {
+    use std::os::unix::fs::PermissionsExt;
+
     let root = templated("entry-stop-named", Some(PR_NUMBER_TEMPLATE), None);
     git(
         &root,
         &["remote", "add", "origin", "git@github.com:acme/demo.git"],
     );
-    std::os::unix::fs::symlink("CHANGELOG.md", root.join("CHANGELOG.md")).expect("loop");
+    fs::write(root.join("CHANGELOG.md"), "# Changelog\n").expect("changelog");
     commit(&root, "config");
     fs::write(
         root.join(".changeset/fix.md"),
@@ -1022,12 +1124,15 @@ fn a_changelog_stop_leaves_the_version_look_unverified() {
     )
     .expect("bump file");
     commit(&root, "fix: demo");
+    let changelog = root.join("CHANGELOG.md");
+    fs::set_permissions(&changelog, fs::Permissions::from_mode(0o000)).expect("chmod");
 
     let out = oakum(&root)
         .args(["check", "--from", "HEAD~1", "--json"])
         .env_remove("GITHUB_REPOSITORY")
         .output()
         .expect("oakum");
+    fs::set_permissions(&changelog, fs::Permissions::from_mode(0o644)).expect("restore");
     let document = String::from_utf8_lossy(&out.stdout);
     assert_eq!(out.status.code(), Some(2), "{document}");
     let parsed = crate::support::output_schema::check_report(&document);
@@ -1041,9 +1146,7 @@ fn a_changelog_stop_leaves_the_version_look_unverified() {
     let version = row("version");
     assert_eq!(version["outcome"], "unverified", "{document}");
     assert!(
-        version
-            .to_string()
-            .contains("Too many levels of symbolic links"),
+        version.to_string().contains("Permission denied"),
         "{version}"
     );
     assert!(

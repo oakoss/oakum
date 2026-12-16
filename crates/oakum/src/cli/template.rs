@@ -98,41 +98,106 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn a_link_out_of_the_repo_is_unverified() {
+    fn a_link_out_of_the_repo_is_refused() {
         let root = Fixture::new("tpl", "link-out");
         std::os::unix::fs::symlink("../outside.md", root.join("notes.md")).expect("link");
         let dir = Dir::open_ambient_dir(&root, ambient_authority()).expect("dir");
         let err =
             load_contained_file(&dir, &root, "notes.md", "--notes-file").expect_err("outside");
-        assert!(err.to_string().contains("outside the repository"), "{err}");
-        assert!(err.is_unverified(), "{err}");
+        assert!(
+            err.to_string().contains(
+                "`notes.md` is a symlink to `../outside.md`, which leaves the repository"
+            ),
+            "{err}"
+        );
+        assert!(!err.is_unverified(), "{err}");
     }
 
     #[cfg(unix)]
     #[test]
-    fn a_link_loop_is_unverified() {
+    fn a_link_loop_is_refused() {
         let root = Fixture::new("tpl", "loop");
         std::os::unix::fs::symlink("b.md", root.join("a.md")).expect("a");
         std::os::unix::fs::symlink("a.md", root.join("b.md")).expect("b");
         let dir = Dir::open_ambient_dir(&root, ambient_authority()).expect("dir");
         let err = load_contained_file(&dir, &root, "a.md", "--notes-file").expect_err("loop");
-        assert!(err.to_string().contains("too many symbolic links"), "{err}");
-        assert!(err.is_unverified(), "{err}");
+        assert!(err.to_string().contains("is a symlink loop"), "{err}");
+        assert!(!err.is_unverified(), "{err}");
     }
 
     /// The written text stays inside; only the link to an ancestor carries the
     /// walk above the root.
     #[cfg(unix)]
     #[test]
-    fn a_dot_dot_after_a_link_to_an_ancestor_is_unverified() {
+    fn a_dot_dot_after_a_link_to_an_ancestor_is_refused() {
         let root = Fixture::new("tpl", "ancestor-link");
         fs::create_dir_all(root.join("a/b")).expect("a/b");
         std::os::unix::fs::symlink("../..", root.join("a/b/up")).expect("link");
         let dir = Dir::open_ambient_dir(&root, ambient_authority()).expect("dir");
         let err = load_contained_file(&dir, &root, "a/b/up/../x.md", "--notes-file")
             .expect_err("outside");
-        assert!(err.to_string().contains("outside the repository"), "{err}");
-        assert!(err.is_unverified(), "{err}");
+        assert!(
+            err.to_string().contains(
+                "`a/b/up/../x.md` leaves the repository through `a/b/up`, a symlink to `../..`"
+            ),
+            "{err}"
+        );
+        assert!(!err.is_unverified(), "{err}");
+    }
+
+    /// The `..` that climbs out came from `bad`'s target, so `bad` is named,
+    /// not the working `deep` the walk expanded after it.
+    #[cfg(unix)]
+    #[test]
+    fn the_link_whose_target_climbs_out_is_named() {
+        let root = Fixture::new("tpl", "nested-escape");
+        fs::create_dir_all(root.join("a/b")).expect("a/b");
+        std::os::unix::fs::symlink("a/b", root.join("deep")).expect("deep");
+        std::os::unix::fs::symlink("deep/../../../outside.md", root.join("bad")).expect("bad");
+        std::os::unix::fs::symlink("bad", root.join("notes.md")).expect("notes");
+        let dir = Dir::open_ambient_dir(&root, ambient_authority()).expect("dir");
+        let err = load_contained_file(&dir, &root, "notes.md", "--notes-file").expect_err("out");
+        assert!(
+            err.to_string().contains(
+                "`bad` is a symlink to `deep/../../../outside.md`, which leaves the repository"
+            ),
+            "{err}"
+        );
+        assert!(!err.is_unverified(), "{err}");
+    }
+
+    /// A written `..` that climbs out names the link that lowered the walk,
+    /// not a working link expanded after it.
+    #[cfg(unix)]
+    #[test]
+    fn the_link_that_lowered_the_walk_is_named() {
+        let root = Fixture::new("tpl", "lowered-by");
+        fs::create_dir_all(root.join("a/b")).expect("a/b");
+        fs::create_dir(root.join("real")).expect("real");
+        std::os::unix::fs::symlink("../..", root.join("a/b/up")).expect("up");
+        std::os::unix::fs::symlink("real", root.join("alias")).expect("alias");
+        let dir = Dir::open_ambient_dir(&root, ambient_authority()).expect("dir");
+        let err = load_contained_file(&dir, &root, "a/b/up/alias/../../x.md", "--notes-file")
+            .expect_err("out");
+        assert!(err.to_string().contains("through `a/b/up`"), "{err}");
+    }
+
+    /// A loop is named by a link inside it, not by the link that led there.
+    #[cfg(unix)]
+    #[test]
+    fn a_loop_is_named_by_a_link_inside_it() {
+        let root = Fixture::new("tpl", "loop-entry");
+        std::os::unix::fs::symlink("b", root.join("a")).expect("a");
+        std::os::unix::fs::symlink("a", root.join("b")).expect("b");
+        std::os::unix::fs::symlink("a", root.join("notes.md")).expect("entry");
+        let dir = Dir::open_ambient_dir(&root, ambient_authority()).expect("dir");
+        let err = load_contained_file(&dir, &root, "notes.md", "--notes-file").expect_err("loop");
+        let said = err.to_string();
+        assert!(
+            said.contains("`a` is a symlink loop") || said.contains("`b` is a symlink loop"),
+            "{said}"
+        );
+        assert!(!said.contains("`notes.md` is a symlink loop"), "{said}");
     }
 
     #[test]
@@ -243,6 +308,57 @@ mod tests {
             let err = err.expect_err("unreadable");
             assert!(err.is_unverified(), "{err}");
         }
+    }
+
+    /// Text that leaves is refused even when a directory on the way out
+    /// cannot be searched; the same lock on a path that stays inside is not.
+    #[cfg(unix)]
+    #[test]
+    fn a_written_escape_past_a_locked_directory_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = Fixture::new("tpl", "locked-escape");
+        fs::create_dir(root.join("locked")).expect("locked");
+        fs::write(root.join("x.md"), "x\n").expect("x");
+        let dir = Dir::open_ambient_dir(&root, ambient_authority()).expect("dir");
+        let locked = root.join("locked");
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).expect("chmod");
+        let errs = [
+            "locked/../../x.md",
+            "locked/sub/../../../x.md",
+            "locked/../x.md",
+        ]
+        .map(|relative| load_contained_file(&dir, &root, relative, "--notes-file"));
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).expect("restore");
+        let [leaves, leaves_past_a_name, inside] = errs;
+        for leaves in [leaves, leaves_past_a_name] {
+            let leaves = leaves.expect_err("leaves");
+            assert!(
+                leaves
+                    .to_string()
+                    .contains("resolves outside the repository"),
+                "{leaves}"
+            );
+            assert!(!leaves.is_unverified(), "{leaves}");
+        }
+        assert!(inside.expect_err("locked").is_unverified());
+    }
+
+    /// A trailing `/.` names a directory, as a trailing `/` does.
+    #[cfg(unix)]
+    #[test]
+    fn a_trailing_dot_requires_a_directory() {
+        use super::resolve_capability_path;
+        use std::path::Path;
+
+        let root = Fixture::new("tpl", "trailing-dot");
+        fs::write(root.join("README.md"), "readme\n").expect("readme");
+        fs::create_dir(root.join("docs")).expect("docs");
+        let dir = Dir::open_ambient_dir(&root, ambient_authority()).expect("dir");
+        let resolved = |path: &str| resolve_capability_path(&dir, &root, Path::new(path));
+        let err = resolved("README.md/.").expect_err("a file is no directory");
+        assert!(!err.is_unverified(), "{err}");
+        assert_eq!(resolved("docs/.").expect("a directory"), Path::new("docs"));
     }
 
     #[cfg(unix)]

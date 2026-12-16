@@ -102,12 +102,24 @@ fn looked(failure: PlanningFailure) -> PlanningLook {
             .collect(),
         lifted,
         stopped: stop.map(|stop| {
+            // A file looked for and not found, as `Refusals::keep` reads one,
+            // is refused; any other stop is a look that did not finish.
+            let refused = stop
+                .err
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound);
             let detail = CliError::from_boxed(stop.err).detail();
             (
                 stop.reason,
-                CliError::unverified(format!(
-                    "unverified: {detail}; reading what `oakum version` would refuse"
-                )),
+                if refused {
+                    CliError::new(format!(
+                        "{detail}; reading what `oakum version` would refuse"
+                    ))
+                } else {
+                    CliError::unverified(format!(
+                        "unverified: {detail}; reading what `oakum version` would refuse"
+                    ))
+                },
             )
         }),
     }

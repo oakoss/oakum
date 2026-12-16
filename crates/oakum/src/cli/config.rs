@@ -348,13 +348,14 @@ pub(super) fn read_config_source(repo: &Repository) -> Result<Option<ConfigSourc
         unread(
             dir,
             config,
+            &err,
             format!("failed to read `{CONFIG_PATH}`: {err}"),
         )
     })?;
     let changeset_path = resolve_capability_path(dir, repo_path, Path::new(".changeset"))
-        .map_err(|err| unread(dir, Path::new(".changeset"), err))?;
+        .map_err(|err| unresolved(dir, Path::new(".changeset"), err))?;
     let config_path = resolve_capability_path(dir, repo_path, &changeset_path.join("_config.toml"))
-        .map_err(|err| unread(dir, config, err))?;
+        .map_err(|err| unresolved(dir, config, err))?;
     Ok(Some(ConfigSource {
         text,
         changeset_path,
@@ -382,6 +383,7 @@ pub(super) fn resolve_sibling_write_target(
         Err(err) => Err(unread(
             repo.dir(),
             &literal,
+            &err,
             format!("failed to inspect `.changeset/{file_name}` within the repository: {err}"),
         )),
     }
@@ -401,16 +403,18 @@ fn open_config_before_open(
             return Err(unread(
                 dir,
                 changeset_link,
+                &err,
                 format!("failed to inspect `.changeset` within the repository: {err}"),
             ));
         }
     }
     let changeset_path = resolve_capability_path(dir, repo_path, changeset_link)
-        .map_err(|err| unread(dir, changeset_link, err))?;
+        .map_err(|err| unresolved(dir, changeset_link, err))?;
     let changeset = dir.open_dir(&changeset_path).map_err(|err| {
         unread(
             dir,
             changeset_link,
+            &err,
             format!("failed to open `.changeset` within the repository: {err}"),
         )
     })?;
@@ -421,17 +425,19 @@ fn open_config_before_open(
             return Err(unread(
                 dir,
                 config,
+                &err,
                 format!("failed to inspect `{CONFIG_PATH}` within the repository: {err}"),
             ));
         }
     }
     let config_link = changeset_path.join("_config.toml");
     let config_path = resolve_capability_path(dir, repo_path, &config_link)
-        .map_err(|err| unread(dir, config, err))?;
+        .map_err(|err| unresolved(dir, config, err))?;
     let metadata = dir.metadata(&config_path).map_err(|err| {
         unread(
             dir,
             config,
+            &err,
             format!("failed to inspect `{CONFIG_PATH}` within the repository: {err}"),
         )
     })?;
@@ -445,6 +451,7 @@ fn open_config_before_open(
         unread(
             dir,
             config,
+            &err,
             format!("failed to open `{CONFIG_PATH}` within the repository: {err}"),
         )
     })?;
@@ -452,6 +459,7 @@ fn open_config_before_open(
         unread(
             dir,
             config,
+            &err,
             format!("failed to inspect `{CONFIG_PATH}`: {err}"),
         )
     })?;
@@ -463,8 +471,16 @@ fn open_config_before_open(
     Ok(Some(file))
 }
 
-fn unread(dir: &Dir, path: &Path, detail: impl std::fmt::Display) -> CliError {
-    unreadable(dir, path, "reads its config", detail)
+fn unread(dir: &Dir, path: &Path, err: &io::Error, detail: impl std::fmt::Display) -> CliError {
+    unreadable(dir, path, "reads its config", err, detail)
+}
+
+/// The resolver classifies its own failures; a link to nothing on the way is
+/// named as the config reader names one.
+fn unresolved(dir: &Dir, path: &Path, err: CliError) -> CliError {
+    refuse_dangling(dir, path, "reads its config")
+        .err()
+        .unwrap_or(err)
 }
 
 fn config_error(message: impl Into<String>) -> CliError {
@@ -507,9 +523,12 @@ mod tests {
         }
         #[cfg(windows)]
         {
-            // `_config.toml` is the only file symlink this suite creates;
-            // every other link is a directory (including dangling `.changeset`).
-            if link.file_name().is_some_and(|name| name == "_config.toml") {
+            // A dangling link takes its kind from its name: `_config.toml` is
+            // a file, anything else (`.changeset` included) a directory.
+            let target = link
+                .parent()
+                .map_or_else(|| original.to_path_buf(), |parent| parent.join(original));
+            if target.is_file() || link.file_name().is_some_and(|name| name == "_config.toml") {
                 std::os::windows::fs::symlink_file(original, link)
             } else {
                 std::os::windows::fs::symlink_dir(original, link)
@@ -593,11 +612,11 @@ mod tests {
         // Not the bare word "repository": every wrapper message in this module
         // carries it, so a generic open failure would satisfy that assertion.
         assert!(
-            error
-                .to_string()
-                .contains("resolves outside the repository"),
+            error.to_string().contains("`.changeset` is a symlink to")
+                && error.to_string().contains("which leaves the repository"),
             "{error}"
         );
+        assert!(!error.is_unverified(), "{error}");
     }
 
     /// The `..`-above-root branch is otherwise reached only from
@@ -609,12 +628,12 @@ mod tests {
 
         let error = open_config(&open_root(&root), &canonical_root(&root))
             .expect_err("climbing ancestor must fail");
-        assert!(
-            error
-                .to_string()
-                .contains("resolves outside the repository"),
-            "{error}"
+        let named = format!(
+            "`.changeset` is a symlink to `{}`, which leaves the repository",
+            Path::new("..").join("..").display()
         );
+        assert!(error.to_string().contains(&named), "{error}");
+        assert!(!error.is_unverified(), "{error}");
     }
 
     #[test]
@@ -872,14 +891,15 @@ mod tests {
         });
 
         let error = result.expect_err("external symlink must fail");
-        // cap-std's sandbox refuses this one before oakum's own check sees it,
-        // so its wording is what proves the refusal was for containment.
+        // cap-std's sandbox refuses this one before oakum's own check sees it;
+        // naming the link as absolute proves the refusal was for containment.
         assert!(
             error
                 .to_string()
-                .contains("a path led outside of the filesystem"),
+                .contains("an absolute path, which oakum does not follow"),
             "{error}"
         );
+        assert!(!error.is_unverified(), "{error}");
     }
 
     #[cfg(unix)]
@@ -910,9 +930,10 @@ mod tests {
         assert!(
             error
                 .to_string()
-                .contains("a path led outside of the filesystem"),
+                .contains("an absolute path, which oakum does not follow"),
             "{error}"
         );
+        assert!(!error.is_unverified(), "{error}");
     }
 
     #[test]
@@ -925,9 +946,185 @@ mod tests {
             open_config(&open_root(&root), &canonical_root(&root)).expect_err("cycle must fail");
 
         assert!(
-            error.to_string().contains("too many symbolic links"),
+            error.to_string().contains("`.changeset` is a symlink loop"),
             "{error}"
         );
+        assert!(!error.is_unverified(), "{error}");
+    }
+
+    /// The kernel reports the loop before the resolver's own count can.
+    #[cfg(unix)]
+    #[test]
+    fn an_absolute_link_to_itself_is_refused_as_a_loop() {
+        let root = fixture("absolute-self-loop");
+        fs::create_dir(root.join(".changeset")).expect("changeset");
+        let config = root.join(".changeset/_config.toml");
+        symlink(&config, &config).expect("absolute self link");
+
+        let error =
+            open_config(&open_root(&root), &canonical_root(&root)).expect_err("a loop must fail");
+
+        assert!(
+            error
+                .to_string()
+                .contains("`.changeset/_config.toml` is a symlink loop"),
+            "{error}"
+        );
+        assert!(!error.is_unverified(), "{error}");
+    }
+
+    /// An absolute link into the repository is followed, so a fault past it
+    /// names the link that has it, not the absolute one.
+    #[cfg(unix)]
+    #[test]
+    fn a_fault_past_a_followed_absolute_link_names_its_own_link() {
+        for (label, link_target, named) in [
+            ("loop", "x", "`x` is a symlink loop"),
+            (
+                "leaves",
+                "../../outside.toml",
+                "`sub/x` is a symlink to `../../outside.toml`, which leaves the repository",
+            ),
+        ] {
+            let root = fixture(&format!("past-absolute-{label}"));
+            fs::create_dir(root.join(".changeset")).expect("changeset");
+            let at = if label == "loop" {
+                root.join("x")
+            } else {
+                fs::create_dir(root.join("sub")).expect("sub");
+                root.join("sub/x")
+            };
+            symlink(link_target, &at).expect("faulty link");
+            symlink(&at, root.join(".changeset/_config.toml")).expect("absolute link");
+
+            let error = open_config(&open_root(&root), &canonical_root(&root))
+                .expect_err("the fault must refuse");
+
+            assert!(error.to_string().contains(named), "{label}: {error}");
+            assert!(
+                !error.to_string().contains("absolute path"),
+                "{label}: {error}"
+            );
+            assert!(!error.is_unverified(), "{label}: {error}");
+        }
+    }
+
+    #[test]
+    fn an_absolute_link_is_followed_however_it_reaches_the_repository() {
+        let fixture = fixture("absolute-reach");
+        let repo = fixture.join("repo");
+        let out = fixture.join("out");
+        fs::create_dir_all(repo.join(".changeset")).expect("changeset");
+        fs::create_dir(repo.join("sub")).expect("sub");
+        fs::create_dir(&out).expect("outside");
+        fs::write(repo.join("sub/_config.toml"), "tool-version = \"0.0.0\"\n").expect("config");
+        symlink(repo.join("sub"), out.join("alias")).expect("outside link");
+        let repo_name = repo
+            .file_name()
+            .expect("name")
+            .to_string_lossy()
+            .into_owned();
+        let link = repo.join(".changeset/_config.toml");
+        symlink(repo.join("sub/_config.toml"), out.join("file-alias")).expect("file alias");
+        for target in [
+            out.join("alias/_config.toml"),
+            out.join("file-alias"),
+            repo.join(format!("../{repo_name}/sub/_config.toml")),
+            repo.join(format!("sub/../../{repo_name}/sub/_config.toml")),
+        ] {
+            let _ = fs::remove_file(&link);
+            symlink(&target, &link).expect("absolute link");
+
+            let config = open_config(&open_root(&repo), &canonical_root(&repo));
+
+            assert!(
+                matches!(config, Ok(Some(_))),
+                "{}: {:?}",
+                target.display(),
+                config.err()
+            );
+        }
+    }
+
+    // Windows folds `..` in an absolute link target as text, so `away` is
+    // never walked there.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_inside_that_leaves_is_named_past_an_absolute_link() {
+        let fixture = fixture("absolute-past-leaving");
+        let repo = fixture.join("repo");
+        let out = fixture.join("out");
+        fs::create_dir_all(repo.join(".changeset")).expect("changeset");
+        fs::create_dir(repo.join("sub")).expect("sub");
+        fs::create_dir_all(out.join("deep")).expect("outside");
+        fs::write(repo.join("sub/_config.toml"), "tool-version = \"0.0.0\"\n").expect("config");
+        symlink(out.join("deep"), repo.join("away")).expect("leaving link");
+        let repo_name = repo
+            .file_name()
+            .expect("name")
+            .to_string_lossy()
+            .into_owned();
+        symlink(
+            repo.join(format!("away/../../{repo_name}/sub/_config.toml")),
+            repo.join(".changeset/_config.toml"),
+        )
+        .expect("absolute link");
+
+        let error = open_config(&open_root(&repo), &canonical_root(&repo))
+            .expect_err("a link inside that leaves is refused");
+
+        assert!(
+            error.to_string().contains("`away` is a symlink to")
+                && error.to_string().contains("which leaves the repository"),
+            "{error}"
+        );
+    }
+
+    // Only the Unix walk requires a directory before a trailing separator.
+    #[cfg(unix)]
+    #[test]
+    fn an_absolute_link_the_kernel_cannot_follow_is_named_for_why() {
+        let fixture = fixture("absolute-why");
+        let repo = fixture.join("repo");
+        let out = fixture.join("out");
+        fs::create_dir_all(repo.join(".changeset")).expect("changeset");
+        fs::create_dir(repo.join("sub")).expect("sub");
+        fs::create_dir(&out).expect("outside");
+        fs::write(repo.join("sub/file"), "tool-version = \"0.0.0\"\n").expect("file");
+        symlink("loopy", out.join("loopy")).expect("outside loop");
+        fs::write(out.join("plain"), "").expect("outside file");
+        let repo_name = repo
+            .file_name()
+            .expect("name")
+            .to_string_lossy()
+            .into_owned();
+        let link = repo.join(".changeset/_config.toml");
+        for (target, named) in [
+            (repo.join("sub/file/"), "which does not exist"),
+            (repo.join("sub/file/."), "which does not exist"),
+            (
+                out.join(format!("loopy/../../{repo_name}/sub/file")),
+                "is a symlink loop",
+            ),
+            (
+                out.join(format!("plain/../../{repo_name}/sub/file")),
+                "which does not exist",
+            ),
+        ] {
+            let _ = fs::remove_file(&link);
+            symlink(&target, &link).expect("absolute link");
+
+            let error = open_config(&open_root(&repo), &canonical_root(&repo))
+                .expect_err("the kernel cannot follow it");
+
+            let shown = target.display();
+            assert!(error.to_string().contains(named), "{shown}: {error}");
+            assert!(
+                !error.to_string().contains("leaves the repository"),
+                "{shown}: {error}"
+            );
+            assert!(!error.is_unverified(), "{shown}: {error}");
+        }
     }
 
     #[test]
@@ -950,9 +1147,12 @@ mod tests {
             .expect_err("deep chain must fail");
 
         assert!(
-            error.to_string().contains("too many symbolic links"),
+            error
+                .to_string()
+                .contains("is a symlink loop, or a chain of more than 40 links"),
             "{error}"
         );
+        assert!(!error.is_unverified(), "{error}");
     }
 
     #[cfg(unix)]
@@ -1253,10 +1453,10 @@ mod tests {
         )
         .expect_err("external UNC ancestor must fail");
         assert!(
-            error
-                .to_string()
-                .contains("resolves outside the repository"),
+            error.to_string().contains("`.changeset` is a symlink to `")
+                && error.to_string().contains("which leaves the repository"),
             "{error}"
         );
+        assert!(!error.is_unverified(), "{error}");
     }
 }

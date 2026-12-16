@@ -10,7 +10,7 @@ use oakum::manifest::{
 use oakum::plan::{PackageManager, Workspace};
 use oakum::state::LockfileFindings;
 
-use super::fs::{read_resolved_text, repo_path_display};
+use super::fs::{read_followed_text, repo_path_display};
 use super::repository::Repository;
 use super::verdict::{LookReport, Refusal};
 use super::CliError;
@@ -40,11 +40,13 @@ fn read_pnpm_lock<'a>(
         return Ok(None);
     };
     let path = Path::new(&lock.path()).to_path_buf();
-    Ok(read_resolved_text(repo.dir(), &path)?.map(|text| PnpmLock {
-        dir: lock.dir(),
-        shown: repo_path_display(&path),
-        text,
-    }))
+    Ok(
+        read_followed_text(repo.dir(), repo.path(), &path)?.map(|text| PnpmLock {
+            dir: lock.dir(),
+            shown: repo_path_display(&path),
+            text,
+        }),
+    )
 }
 
 /// The lockfile against the projects pnpm lists today, not every importer it
@@ -64,12 +66,19 @@ fn drift(
         .into_iter()
         .map(|dir| PnpmManifest {
             importer: PackageManager::Pnpm.importer_key(lock.dir, dir),
-            text: read_resolved_text(repo.dir(), &Path::new(dir).join("package.json"))
-                .map_err(|err| err.detail()),
+            text: read_followed_text(
+                repo.dir(),
+                repo.path(),
+                &Path::new(dir).join("package.json"),
+            )
+            .map_err(|err| err.detail()),
         })
         .collect();
-    let workspace_file =
-        read_resolved_text(repo.dir(), &Path::new(lock.dir).join("pnpm-workspace.yaml"))?;
+    let workspace_file = read_followed_text(
+        repo.dir(),
+        repo.path(),
+        &Path::new(lock.dir).join("pnpm-workspace.yaml"),
+    )?;
     pnpm_lock_drift(&lock.text, lock.dir, &manifests, workspace_file.as_deref())
         .map_err(|why| CliError::unverified(format!("unverified: `{}`: {why}", lock.shown)))
 }
