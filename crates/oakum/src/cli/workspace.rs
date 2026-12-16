@@ -252,9 +252,10 @@ pub(super) fn refuse_unreadable_markers(repo: &Repository, cwd: &Path) -> Result
 }
 
 /// pnpm's complaint about a `package.json` it could not read names none when
-/// it lists projects, so after that failure the workspace's own
-/// `package.json` links are judged: the first loop, link to nothing or link
-/// out of the repository is refused; anything else leaves pnpm's text.
+/// it lists projects, so after that failure the workspace's own manifests are
+/// judged: the first loop, link to nothing or link out of the repository is
+/// refused; else the first manifest or directory that cannot be read is a look
+/// that did not finish; with neither, pnpm's text stands.
 fn unreadable_pnpm_manifest(
     repo: &Repository,
     start: &Path,
@@ -274,23 +275,54 @@ fn unreadable_pnpm_manifest(
         .unwrap_or_else(|| start.to_path_buf());
     let root = std::fs::canonicalize(ambient).ok()?;
     let workspace = std::fs::canonicalize(workspace).ok()?;
-    manifest_links(&workspace).into_iter().find_map(|link| {
-        let relative = link.strip_prefix(&root).ok()?;
-        let fault = dangling_at(repo.dir(), relative).or_else(|| {
-            walked_fault(repo.dir(), relative, Absolute::FollowedInside(repo.path()))
+    let shown = |path: &Path| path.strip_prefix(&root).ok().map(Path::to_path_buf);
+    let scan = workspace_manifests(&workspace);
+    let refused = scan.links.iter().find_map(|link| {
+        let relative = shown(link)?;
+        let fault = dangling_at(repo.dir(), &relative).or_else(|| {
+            walked_fault(repo.dir(), &relative, Absolute::FollowedInside(repo.path()))
         })?;
         Some(fault.refuse("pnpm reads the workspace's projects"))
+    });
+    // pnpm names none and oakum does not match its globs, so every candidate
+    // is named, manifests first: the one pnpm stopped on is among them.
+    refused.or_else(|| {
+        let unread: Vec<String> = scan
+            .unread_manifests
+            .into_iter()
+            .chain(scan.unread_dirs)
+            .filter_map(|(path, err)| Some(format!("`{}`: {err}", shown(&path)?.display())))
+            .collect();
+        (!unread.is_empty()).then(|| {
+            CliError::unverified(format!("unverified: failed to read {}", unread.join("; ")))
+        })
     })
 }
 
-/// Every `package.json` below `dir` that is a link, in name order; folder
-/// links are not followed, and `node_modules` and `.git` are not entered.
-fn manifest_links(dir: &Path) -> Vec<PathBuf> {
-    let mut found = Vec::new();
+/// Below a workspace directory, in name order: each `package.json` that is a
+/// link, and each manifest and directory that could not be read.
+struct WorkspaceManifests {
+    links: Vec<PathBuf>,
+    unread_manifests: Vec<(PathBuf, std::io::Error)>,
+    unread_dirs: Vec<(PathBuf, std::io::Error)>,
+}
+
+/// Folder links are not followed, and `node_modules` and `.git` are not
+/// entered.
+fn workspace_manifests(dir: &Path) -> WorkspaceManifests {
+    let mut scan = WorkspaceManifests {
+        links: Vec::new(),
+        unread_manifests: Vec::new(),
+        unread_dirs: Vec::new(),
+    };
     let mut pending = vec![dir.to_path_buf()];
     while let Some(dir) = pending.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(err) => {
+                scan.unread_dirs.push((dir, err));
+                continue;
+            }
         };
         let mut entries: Vec<_> = entries.filter_map(Result::ok).collect();
         entries.sort_by_key(std::fs::DirEntry::file_name);
@@ -299,15 +331,30 @@ fn manifest_links(dir: &Path) -> Vec<PathBuf> {
                 continue;
             };
             let name = entry.file_name();
-            if kind.is_symlink() && name == "package.json" {
-                found.push(entry.path());
+            if name == "package.json" && (kind.is_symlink() || kind.is_file()) {
+                if kind.is_symlink() {
+                    scan.links.push(entry.path());
+                }
+                // Only a regular file is opened: a FIFO would block. A link
+                // to nothing is the links' to refuse.
+                let unread = match std::fs::metadata(entry.path()) {
+                    Ok(meta) if meta.is_file() => std::fs::File::open(entry.path()).err(),
+                    Ok(_) => None,
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+                    Err(err) => Some(err),
+                };
+                if let Some(err) = unread {
+                    scan.unread_manifests.push((entry.path(), err));
+                }
             } else if kind.is_dir() && name != "node_modules" && name != ".git" {
                 pending.push(entry.path());
             }
         }
     }
-    found.sort();
-    found
+    scan.links.sort();
+    scan.unread_manifests.sort_by(|(a, _), (b, _)| a.cmp(b));
+    scan.unread_dirs.sort_by(|(a, _), (b, _)| a.cmp(b));
+    scan
 }
 
 /// Whether a `Cargo.toml` cargo would read stands above `dir`, up to `root`.
