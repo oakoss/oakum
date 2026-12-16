@@ -206,10 +206,7 @@ pub(super) fn run(args: &MigrateArgs) -> Result<(), CliError> {
         .filter_map(BumpRewrite::leftover)
         .collect();
     let gates = find_bump_file_gates(&repo, &report.detections);
-    let mut owed_steps = owed_by_the_source_configs(&sources);
-    if knope {
-        owed_steps.extend(knope_scope_steps(repo.dir()));
-    }
+    let owed_steps = owed_steps(repo.dir(), &sources, knope, &prepared.written_bump_files());
     print_steps_and_workflow(
         &Remaining {
             detections: &report.detections,
@@ -228,6 +225,22 @@ pub(super) fn run(args: &MigrateArgs) -> Result<(), CliError> {
         comparison,
     )?;
     Ok(())
+}
+
+/// What the migration leaves the reader beyond its own steps.
+fn owed_steps(dir: &Dir, sources: &[SourceConfig], knope: bool, files: &[BumpFile]) -> Vec<String> {
+    let mut owed = owed_by_the_source_configs(sources);
+    if knope {
+        owed.extend(knope_scope_steps(dir));
+    }
+    // A note is converted verbatim, so its headings are the reader's to fix.
+    owed.extend(
+        files
+            .iter()
+            .flat_map(super::preconditions::note_findings)
+            .map(|finding| format!("- {finding}")),
+    );
+    owed
 }
 
 /// Every step the source configs leave the reader, in the order the report
@@ -630,6 +643,20 @@ impl PreparedMigration {
         self.snapshots
             .iter()
             .map(MigrationBumpFile::bump_file)
+            .collect()
+    }
+
+    /// [`Self::bump_files`] named by where each was written, the file `check`
+    /// reads after the migration rather than the one it came from.
+    fn written_bump_files(&self) -> Vec<BumpFile> {
+        self.bump_files()
+            .into_iter()
+            .map(|mut file| {
+                if let Some(rewrite) = self.rewrites.iter().find(|r| r.source == file.id) {
+                    file.id.clone_from(&rewrite.dest);
+                }
+                file
+            })
             .collect()
     }
 
