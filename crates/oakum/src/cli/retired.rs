@@ -10,7 +10,7 @@ use oakum::state::RetiredPackage;
 use oakum::tags::{absent_package_tag, prefixed_package};
 use semver::Version;
 
-use super::fs::{read_regular, Found, LinkFault};
+use super::fs::{read_regular, walked_fault, Absolute, Found, LinkFault};
 use super::git::{Commit, Git, Op};
 use super::tags::CommitTags;
 use super::CliError;
@@ -272,7 +272,7 @@ fn unversioned(workspace: &Workspace, name: &str) -> Option<String> {
 /// directory's name ties it to `name`, so the hint reads as a guess.
 fn guessed_member(git: &Git, workspace: &Workspace, name: &str) -> Option<String> {
     let root = workspace.lock(PackageManager::Pnpm)?.dir();
-    let dir = git.tree_dir()?;
+    git.tree_dir()?;
     let leaf = name.rsplit('/').next()?;
     let parents: BTreeSet<&str> = workspace
         .pnpm_projects()
@@ -287,8 +287,7 @@ fn guessed_member(git: &Git, workspace: &Workspace, name: &str) -> Option<String
             format!("{parent}/{leaf}")
         };
         let manifest = Path::new(&member).join(PackageManager::Pnpm.manifest_name());
-        if let Ok(Found::Broken(fault @ LinkFault::Dangling { .. })) = read_regular(dir, &manifest)
-        {
+        if let Some(fault) = dangling_manifest(git, &manifest) {
             return Some(format!(
                 "{fault}; if `{name}` lives there, point the link at its manifest"
             ));
@@ -303,16 +302,23 @@ fn guessed_member(git: &Git, workspace: &Workspace, name: &str) -> Option<String
     })
 }
 
+/// `manifest` in the working tree as a link to nothing, as pnpm reads it: the
+/// chain named hop by hop, and an absolute link into the repository followed.
+fn dangling_manifest(git: &Git, manifest: &Path) -> Option<LinkFault> {
+    let (dir, repo) = git.tree()?;
+    if let Ok(Found::Broken(fault @ LinkFault::Dangling { .. })) = read_regular(dir, manifest) {
+        return Some(fault);
+    }
+    let repo = std::fs::canonicalize(repo).ok()?;
+    walked_fault(dir, manifest, Absolute::FollowedInside(&repo))
+        .filter(|fault| matches!(fault, LinkFault::Dangling { .. }))
+}
+
 /// The first of `manifests` the working tree has as a link to nowhere.
 fn lost(git: &Git, name: &str, manifests: &[String], tag: &str) -> Option<String> {
-    let dir = git.tree_dir()?;
-    let fault =
-        manifests
-            .iter()
-            .find_map(|manifest| match read_regular(dir, Path::new(manifest)) {
-                Ok(Found::Broken(fault @ LinkFault::Dangling { .. })) => Some(fault),
-                _ => None,
-            })?;
+    let fault = manifests
+        .iter()
+        .find_map(|manifest| dangling_manifest(git, Path::new(manifest)))?;
     Some(format!(
         "{fault}, so `{name}`, last released as `{tag}`, would read as removed from the workspace; point the link at its manifest, or remove the link if `{name}` is gone"
     ))
