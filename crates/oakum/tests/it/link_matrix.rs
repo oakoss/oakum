@@ -13,14 +13,18 @@
 //! Without `OAKUM_MATRIX_BIN` it runs the binary under test.
 //! `OAKUM_MATRIX_FAULTS=none,loop` keeps only those faults.
 
-#![cfg(unix)]
-
+#[cfg(unix)]
 use std::fs;
+#[cfg(unix)]
 use std::os::unix::fs::{symlink, PermissionsExt};
+#[cfg(unix)]
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
 use std::process::Command;
 
+#[cfg(unix)]
 use crate::support::fixture::{commit, git, git_env, git_repo, Fixture};
+#[cfg(unix)]
 use crate::support::repo_files::{pin_oakum, write_config};
 
 #[derive(Clone, Copy)]
@@ -88,8 +92,23 @@ const COMMANDS: &[&[&str]] = &[
     &["version", "--notes-file", "release-notes.md"],
 ];
 
+#[cfg(unix)]
 const WORKERS: usize = 8;
 
+/// A name listed twice would print its rows twice, and a diff of two runs
+/// would read the repeat as a change.
+#[test]
+fn every_site_fault_and_command_is_listed_once() {
+    let sites: Vec<&str> = SITES.iter().map(|&(_, site)| site).collect();
+    for (name, listed) in [("site", sites.as_slice()), ("fault", FAULTS)] {
+        let unique: std::collections::BTreeSet<_> = listed.iter().collect();
+        assert_eq!(unique.len(), listed.len(), "a {name} is listed twice");
+    }
+    let commands: std::collections::BTreeSet<_> = COMMANDS.iter().collect();
+    assert_eq!(commands.len(), COMMANDS.len(), "a command is listed twice");
+}
+
+#[cfg(unix)]
 #[test]
 #[ignore = "a measurement: run with --ignored and diff two binaries' output"]
 fn link_matrix() {
@@ -134,6 +153,7 @@ fn link_matrix() {
     }
 }
 
+#[cfg(unix)]
 fn run(at: usize, kind: Kind, site: &str, fault: &str, command: &[&str]) -> String {
     let root = git_repo("link-matrix", &format!("m{at}"));
     match kind {
@@ -196,6 +216,7 @@ fn run(at: usize, kind: Kind, site: &str, fault: &str, command: &[&str]) -> Stri
 
 /// Two released members `a` and `b`, a bump file for `a`, a template file,
 /// an extra file and an install pin.
+#[cfg(unix)]
 fn cargo_fixture(root: &Fixture) {
     write(
         root,
@@ -244,6 +265,7 @@ fn cargo_fixture(root: &Fixture) {
 }
 
 /// The same shape as a pnpm workspace.
+#[cfg(unix)]
 fn pnpm_fixture(root: &Fixture) {
     write(
         root,
@@ -270,6 +292,7 @@ fn pnpm_fixture(root: &Fixture) {
     pin_oakum(root);
 }
 
+#[cfg(unix)]
 fn write(root: &Path, path: &str, body: &str) {
     let path = root.join(path);
     fs::create_dir_all(path.parent().expect("parent")).expect("dir");
@@ -277,6 +300,7 @@ fn write(root: &Path, path: &str, body: &str) {
 }
 
 /// Moves what stands at `site` aside and puts a link of kind `fault` there.
+#[cfg(unix)]
 fn plant(root: &Fixture, site: &str, fault: &str) {
     let at = root.join(site);
     let flat = site.replace('/', "_");
@@ -302,6 +326,7 @@ fn plant(root: &Fixture, site: &str, fault: &str) {
 }
 
 /// Moves the site's directory aside and links it back, relative or absolute.
+#[cfg(unix)]
 fn reroute_parent(root: &Fixture, site: &str, via: &str) {
     let parent = Path::new(site).parent().expect("a site with a directory");
     let flat = parent.to_string_lossy().replace('/', "_");
@@ -321,6 +346,7 @@ fn reroute_parent(root: &Fixture, site: &str, via: &str) {
 
 /// Links the site through `ud-deep`, a link to `ud/a/b`, then three `..`
 /// back to the root: out of the repository as text, inside once followed.
+#[cfg(unix)]
 fn updown(root: &Fixture, site: &str) {
     fs::create_dir_all(root.join("ud/a/b")).expect("ud");
     symlink("ud/a/b", root.join("ud-deep")).expect("ud-deep");
@@ -332,6 +358,7 @@ fn updown(root: &Fixture, site: &str) {
     symlink(format!("{up}ud-deep/../../../real/{flat}"), at).expect("link");
 }
 
+#[cfg(unix)]
 fn copy(from: &Path, to: &Path) {
     if from.is_dir() {
         fs::create_dir_all(to).expect("copy dir");
@@ -345,6 +372,7 @@ fn copy(from: &Path, to: &Path) {
 }
 
 /// Removes every permission from `path`, returning its mode to restore.
+#[cfg(unix)]
 fn unreadable(path: &Path) -> (PathBuf, u32) {
     let mode = fs::metadata(path).expect("mode").permissions().mode();
     fs::set_permissions(path, fs::Permissions::from_mode(0o000)).expect("chmod");
