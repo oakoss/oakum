@@ -977,6 +977,11 @@ impl Git {
         self.held.as_ref()
     }
 
+    /// [`Self::tree_dir`] with the path it was opened from.
+    pub(super) fn tree(&self) -> Option<(&Dir, &Path)> {
+        Some((self.held.as_ref()?, &self.repo))
+    }
+
     /// Every entry in `commit`'s tree, read without fetching.
     ///
     /// # Errors
