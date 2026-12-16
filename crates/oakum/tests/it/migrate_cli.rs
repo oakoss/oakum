@@ -1071,6 +1071,48 @@ fn a_pinned_repository_is_not_told_to_pin_again() {
     );
 }
 
+/// A converted note keeps its headings verbatim, so one `check --strict` will
+/// refuse is a step `migrate` leaves, named as `check` names it.
+#[test]
+fn a_converted_note_with_a_section_heading_is_a_remaining_step() {
+    // A bumpy note is named where it was written, not where it came from.
+    for (label, source, note, listed) in [
+        ("stray", ".changeset", "## Migration\n\nrun it\n", true),
+        ("clean", ".changeset", "#### Migration\n\nrun it\n", false),
+        ("bumpy", ".bumpy", "## Migration\n\nrun it\n", true),
+    ] {
+        let root = temp_repo(&format!("migrate-heading-{label}"));
+        cargo_package(&root, "core", "0.1.0");
+        fs::create_dir(root.join(source)).expect("dir");
+        if source == ".bumpy" {
+            fs::write(root.join(".bumpy/_config.json"), "{}").expect("config");
+        } else {
+            fs::write(
+                root.join(".changeset/config.json"),
+                r#"{"access": "public"}"#,
+            )
+            .expect("config");
+        }
+        fs::write(
+            root.join(source).join("feat.md"),
+            format!("---\ncore: minor\n---\n\n{note}"),
+        )
+        .expect("bump");
+        let output = migrate(&root);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let Some((_, remaining)) = stdout.split_once("remaining (oakum does not perform these):")
+        else {
+            panic!("{label}: no remaining section: {stdout}");
+        };
+        assert_eq!(
+            remaining.contains("\n- `.changeset/feat.md` has a heading at a changelog section's level (`## Migration`)")
+                && remaining.contains("make it `####` or bold text"),
+            listed,
+            "{label}: {stdout}"
+        );
+    }
+}
+
 /// A pin source oakum cannot read does not stop `migrate` from writing, and the
 /// step names what could not be read rather than dropping it.
 #[test]

@@ -1130,15 +1130,25 @@ fn note_reports(context: &LookContext<'_>) -> Result<Vec<NoteReport>, CliError> 
     )?;
     Ok(files
         .iter()
-        .map(|file| NoteReport {
-            id: file.id.clone(),
-            dropped: dropped_headings_of(file),
-            stray: note_level(file).map_or_else(Vec::new, |level| {
-                changelog::stray_headings(&file.note, level)
-            }),
-        })
+        .map(note_report)
         .filter(|report| !report.dropped.is_empty() || !report.stray.is_empty())
         .collect())
+}
+
+fn note_report(file: &BumpFile) -> NoteReport {
+    NoteReport {
+        id: file.id.clone(),
+        dropped: dropped_headings_of(file),
+        stray: note_level(file).map_or_else(Vec::new, |level| {
+            changelog::stray_headings(&file.note, level)
+        }),
+    }
+}
+
+/// What the notes look says of `file`, one finding a line, for a command that
+/// leaves the note as it is.
+pub(super) fn note_findings(file: &BumpFile) -> Vec<String> {
+    note_report(file).lines().collect()
 }
 
 pub(super) fn run_tags_only() -> Result<(), CliError> {
