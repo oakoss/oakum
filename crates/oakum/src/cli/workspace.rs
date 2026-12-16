@@ -285,11 +285,14 @@ fn unreadable_pnpm_manifest(
         Some(fault.refuse("pnpm reads the workspace's projects"))
     });
     // pnpm names none and oakum does not match its globs, so every candidate
-    // is named, manifests first: the one pnpm stopped on is among them.
+    // is named, manifests first: the one pnpm stopped on is among them. A
+    // link is opened only once it is known to stay inside the repository.
     refused.or_else(|| {
         let unread: Vec<String> = scan
-            .unread_manifests
+            .manifests
             .into_iter()
+            .filter(|path| shown(path).is_some())
+            .filter_map(|path| unopened(&path).map(|err| (path, err)))
             .chain(scan.unread_dirs)
             .filter_map(|(path, err)| Some(format!("`{}`: {err}", shown(&path)?.display())))
             .collect();
@@ -299,12 +302,24 @@ fn unreadable_pnpm_manifest(
     })
 }
 
-/// Below a workspace directory, in name order: each `package.json` that is a
-/// link, and each manifest and directory that could not be read.
+/// Below a workspace directory, in name order: each `package.json`, those
+/// that are links, and each directory that could not be listed.
 struct WorkspaceManifests {
+    manifests: Vec<PathBuf>,
     links: Vec<PathBuf>,
-    unread_manifests: Vec<(PathBuf, std::io::Error)>,
     unread_dirs: Vec<(PathBuf, std::io::Error)>,
+}
+
+/// Why `manifest` does not open; `None` when it does, or names nothing,
+/// which the link refusal covers. Only a regular file is opened: a FIFO
+/// would block.
+fn unopened(manifest: &Path) -> Option<std::io::Error> {
+    match std::fs::metadata(manifest) {
+        Ok(meta) if meta.is_file() => std::fs::File::open(manifest).err(),
+        Ok(_) => None,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+        Err(err) => Some(err),
+    }
 }
 
 /// Folder links are not followed, and `node_modules` and `.git` are not
@@ -312,7 +327,7 @@ struct WorkspaceManifests {
 fn workspace_manifests(dir: &Path) -> WorkspaceManifests {
     let mut scan = WorkspaceManifests {
         links: Vec::new(),
-        unread_manifests: Vec::new(),
+        manifests: Vec::new(),
         unread_dirs: Vec::new(),
     };
     let mut pending = vec![dir.to_path_buf()];
@@ -327,32 +342,25 @@ fn workspace_manifests(dir: &Path) -> WorkspaceManifests {
         let mut entries: Vec<_> = entries.filter_map(Result::ok).collect();
         entries.sort_by_key(std::fs::DirEntry::file_name);
         for entry in entries.into_iter().rev() {
-            let Ok(kind) = entry.file_type() else {
-                continue;
-            };
             let name = entry.file_name();
-            if name == "package.json" && (kind.is_symlink() || kind.is_file()) {
-                if kind.is_symlink() {
+            // A type that cannot be told, where a directory may be listed but
+            // not entered, leaves the manifest for `unopened` to judge.
+            let kind = entry.file_type().ok();
+            if name == "package.json" && !kind.is_some_and(|kind| kind.is_dir()) {
+                if kind.is_some_and(|kind| kind.is_symlink()) {
                     scan.links.push(entry.path());
                 }
-                // Only a regular file is opened: a FIFO would block. A link
-                // to nothing is the links' to refuse.
-                let unread = match std::fs::metadata(entry.path()) {
-                    Ok(meta) if meta.is_file() => std::fs::File::open(entry.path()).err(),
-                    Ok(_) => None,
-                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
-                    Err(err) => Some(err),
-                };
-                if let Some(err) = unread {
-                    scan.unread_manifests.push((entry.path(), err));
-                }
-            } else if kind.is_dir() && name != "node_modules" && name != ".git" {
+                scan.manifests.push(entry.path());
+            } else if kind.is_some_and(|kind| kind.is_dir())
+                && name != "node_modules"
+                && name != ".git"
+            {
                 pending.push(entry.path());
             }
         }
     }
     scan.links.sort();
-    scan.unread_manifests.sort_by(|(a, _), (b, _)| a.cmp(b));
+    scan.manifests.sort();
     scan.unread_dirs.sort_by(|(a, _), (b, _)| a.cmp(b));
     scan
 }
