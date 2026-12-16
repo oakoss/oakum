@@ -130,6 +130,11 @@ pub(super) fn release_state(
             .resolve()
             .and_then(|base| CoverageReading::read(git, repo, workspace, config, &base))
             .and_then(|reading| {
+                if let Some(why) = reading.branch.as_ref().and_then(|b| b.unread_worktree()) {
+                    say_err(&format!(
+                        "unverified: the working tree could not be checked, so coverage counts only bump files `HEAD` holds: {why}"
+                    ));
+                }
                 generate_from = reading.generate_from(config);
                 coverage::changed_by_standing(git, workspace, &reading.covering, from, |package| {
                     config.standing(package)
