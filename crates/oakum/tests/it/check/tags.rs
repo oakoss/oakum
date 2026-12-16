@@ -901,6 +901,91 @@ fn a_tag_that_would_not_read_back_is_not_offered() {
     assert!(!stderr.contains("git tag"), "{stderr}");
 }
 
+/// pnpm follows an absolute link into the repository, so one to nothing is
+/// named as the relative one is, by both readers that look for it.
+#[cfg(unix)]
+#[test]
+fn an_absolute_pnpm_manifest_link_to_nothing_is_named() {
+    let absolute_dangling = |root: &Path| {
+        fs::create_dir_all(root.join("packages/b")).expect("dir");
+        std::os::unix::fs::symlink(
+            root.join("packages/b/nowhere.json"),
+            root.join("packages/b/package.json"),
+        )
+        .expect("absolute link");
+    };
+    let named = "packages/b/nowhere.json`, which does not exist";
+
+    let root = member_beside(
+        "abs-guess",
+        "",
+        absolute_dangling,
+        "fix: x",
+        (".changeset/b.md", &bump("b")),
+    );
+    let (code, _, stderr) = oakum_exit(&root, &["status"]);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(
+        stderr.contains(&format!("{named}; if `b` lives there")),
+        "{stderr}"
+    );
+
+    let root = member_beside(
+        "abs-lost",
+        "",
+        written(
+            "packages/b/package.json",
+            "{\"name\":\"b\",\"version\":\"1.0.0\"}\n",
+        ),
+        "feat: b",
+        ("notes.txt", "x\n"),
+    );
+    git(&root, &["tag", "-a", "b@1.0.0", "-m", "b@1.0.0"]);
+    fs::remove_file(root.join("packages/b/package.json")).expect("unlink");
+    absolute_dangling(&root);
+    commit(&root, "lose b's manifest");
+    let (code, _, stderr) = oakum_exit(&root, &["check"]);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(
+        stderr.contains(&format!("{named}, so `b`, last released as `b@1.0.0`")),
+        "{stderr}"
+    );
+}
+
+/// pnpm stops on a manifest it cannot read and names none, so oakum names the
+/// link: a loop or a link through a file, at a member or the root.
+#[cfg(unix)]
+#[test]
+fn a_pnpm_manifest_link_pnpm_cannot_read_is_named() {
+    for (label, at, target) in [
+        ("member-loop", "packages/b/package.json", "package.json"),
+        (
+            "member-through-file",
+            "packages/b/package.json",
+            "../../notes.txt/x",
+        ),
+        ("root-loop", "package.json", "package.json"),
+    ] {
+        let root = member_beside(
+            &format!("unreadable-{label}"),
+            "",
+            |root: &Path| fs::create_dir_all(root.join("packages/b")).expect("dir"),
+            "fix: x",
+            ("notes.txt", "x\n"),
+        );
+        let _ = fs::remove_file(root.join(at));
+        std::os::unix::fs::symlink(target, root.join(at)).expect("link");
+        commit(&root, "break a manifest");
+        let (code, _, stderr) = oakum_exit(&root, &["status"]);
+        assert_eq!(code, Some(1), "{label}: {stderr}");
+        assert!(
+            stderr.contains(&format!("`{at}` is a symlink"))
+                && stderr.contains("where pnpm reads the workspace's projects"),
+            "{label}: {stderr}"
+        );
+    }
+}
+
 /// pnpm skips a member whose manifest is a link to nowhere, so a released
 /// package that only lost its manifest would read as removed: refused, naming
 /// the link, where a removed one stays history.
