@@ -1113,6 +1113,98 @@ fn a_converted_note_with_a_section_heading_is_a_remaining_step() {
     }
 }
 
+/// `check --strict` refuses a bump file naming a package the workspace lacks
+/// before anything else, so that entry is a remaining step too, named where
+/// the file was written.
+#[test]
+fn an_unknown_package_is_a_remaining_step() {
+    for (source, written) in [
+        (".changeset", ".changeset/feat.md"),
+        (".bumpy", ".changeset/feat.md"),
+    ] {
+        let root = temp_repo(&format!("migrate-unknown{}", source.replace('.', "-")));
+        cargo_package(&root, "core", "0.1.0");
+        fs::create_dir(root.join(source)).expect("dir");
+        if source == ".bumpy" {
+            fs::write(root.join(".bumpy/_config.json"), "{}").expect("config");
+        } else {
+            fs::write(
+                root.join(".changeset/config.json"),
+                r#"{"access": "public"}"#,
+            )
+            .expect("config");
+        }
+        fs::write(
+            root.join(source).join("feat.md"),
+            "---\ncore: minor\nghost: patch\n---\n\nfix\n",
+        )
+        .expect("bump");
+        let output = migrate(&root);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let Some((_, remaining)) = stdout.split_once("remaining (oakum does not perform these):")
+        else {
+            panic!("{source}: no remaining section: {stdout}");
+        };
+        assert!(
+            remaining.contains(&format!(
+                "\n- bump file `{written}` names package `ghost`, which is not in the workspace"
+            )),
+            "{source}: {stdout}"
+        );
+    }
+}
+
+/// A project pnpm lists with no `version` is in the workspace, so the step
+/// asks for a version rather than telling the reader to drop the entry.
+#[test]
+fn an_unversioned_pnpm_project_is_asked_for_a_version() {
+    let root = temp_repo("migrate-unknown-unversioned");
+    fs::write(
+        root.join("package.json"),
+        "{\"name\":\"root\",\"private\":true}\n",
+    )
+    .expect("root");
+    fs::write(
+        root.join("pnpm-workspace.yaml"),
+        "packages:\n  - 'packages/*'\n",
+    )
+    .expect("workspace");
+    for (name, manifest) in [
+        ("a", "{\"name\":\"a\",\"version\":\"1.0.0\"}\n"),
+        ("b", "{\"name\":\"b\"}\n"),
+    ] {
+        fs::create_dir_all(root.join("packages").join(name)).expect("dir");
+        fs::write(
+            root.join("packages").join(name).join("package.json"),
+            manifest,
+        )
+        .expect("manifest");
+    }
+    fs::create_dir(root.join(".changeset")).expect("dir");
+    fs::write(
+        root.join(".changeset/config.json"),
+        r#"{"access": "public"}"#,
+    )
+    .expect("config");
+    fs::write(
+        root.join(".changeset/feat.md"),
+        "---\na: minor\nb: patch\n---\n\nfix\n",
+    )
+    .expect("bump");
+    let output = migrate(&root);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let Some((_, remaining)) = stdout.split_once("remaining (oakum does not perform these):")
+    else {
+        panic!("no remaining section: {stdout}");
+    };
+    assert!(
+        remaining.contains(
+            "names package `b`, which is not in the workspace; pnpm lists `b` with no `version`"
+        ) && !remaining.contains("delete its line"),
+        "{stdout}"
+    );
+}
+
 /// A pin source oakum cannot read does not stop `migrate` from writing, and the
 /// step names what could not be read rather than dropping it.
 #[test]
