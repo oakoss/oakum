@@ -1,8 +1,8 @@
 //! Stable repository identity shared by CLI commands.
 //!
-//! The held [`Dir`] is the repository. [`Self::path`] is the ambient name it
+//! The held [`Dir`] is the repository. [`Repository::path`] is the ambient name it
 //! was opened from, used as the containment prefix for absolute symlink
-//! targets. Subprocess callers go through [`Self::ambient_path`], which
+//! targets. Subprocess callers go through [`Repository::ambient_path`], which
 //! refuses if that name no longer refers to the same directory.
 
 use std::fs;

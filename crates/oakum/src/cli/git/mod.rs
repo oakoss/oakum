@@ -1355,7 +1355,7 @@ impl Git {
     }
 
     /// The answer, with a failed child already turned into the operation's own
-    /// error. Callers that read an exit code as data go through [`Self::ask`].
+    /// error. Callers that read an exit code as data go through [`Self::answered`].
     fn checked(&self, shape: &OpShape<'_>, reads: Reads) -> Result<Reply, CliError> {
         let reply = self.answered(shape, reads)?;
         if reply.succeeded() {

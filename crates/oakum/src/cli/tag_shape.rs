@@ -96,7 +96,7 @@ const READABLE: [&str; 4] = [
     "v{{ version }}",
 ];
 
-/// Bare drops out above one tag-managed package: [`derive`] refuses it there
+/// Bare drops out above one tag-managed package: [`fn@derive`] refuses it there
 /// and `release` reads such a tag as leftover ambiguity, so offering it would
 /// name a shape the next command rejects.
 fn offerable(tag_managed: usize) -> Vec<ReadableTemplate> {

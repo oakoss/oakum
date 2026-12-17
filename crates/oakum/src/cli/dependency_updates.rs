@@ -290,7 +290,7 @@ fn walked(
 }
 
 /// `origins` and every unmanaged package above them along runtime edges, up
-/// to the managed packages [`oakum::plan::reach`] stops at, along every path.
+/// to the managed packages [`fn@oakum::plan::reach`] stops at, along every path.
 fn unmanaged_on_the_way(
     workspace: &Workspace,
     origins: &BTreeSet<PackageId>,

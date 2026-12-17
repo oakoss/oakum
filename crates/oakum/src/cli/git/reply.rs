@@ -17,7 +17,7 @@ pub(super) fn split_nul_paths(stdout: &[u8]) -> Option<Vec<String>> {
 /// `std::process::Output` would do, except that `ExitStatus` has no portable
 /// constructor: `ExitStatusExt::from_raw` is a per-target extension trait, so a
 /// fake built on it needs a `cfg` branch per platform — the portability problem
-/// [`super::fake`] exists to escape. Every rule reads the exit code, so carrying
+/// `super::fake` exists to escape. Every rule reads the exit code, so carrying
 /// our own leaves them exercisable without a process.
 #[derive(Debug)]
 pub(in crate::cli) struct Reply {

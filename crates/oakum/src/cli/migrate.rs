@@ -484,7 +484,7 @@ fn foreign_changelog_reports(
 }
 
 /// `body` with single-quoted frontmatter keys written double-quoted, which
-/// is what [`write`] emits. A file that differs from the canonical form only
+/// is what [`fn@write`] emits. A file that differs from the canonical form only
 /// in quote style keeps its quotes ([specs/bump-files.md]: a scoped name
 /// keeps its quotes), so a Prettier `singleQuote` repository is not churned.
 fn double_quoted_scoped_keys(body: &str) -> String {
