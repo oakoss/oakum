@@ -382,6 +382,11 @@ struct Trigger {
 }
 
 fn classify_on(text: &str) -> Result<Trigger, String> {
+    // A document that parses but is no mapping, such as a symlinked
+    // workflow's target path, has no `on:`: GitHub runs nothing from it.
+    if serde_saphyr::from_str::<Value>(text).is_ok_and(|value| !value.is_object()) {
+        return Ok(Trigger::default());
+    }
     let parsed: WorkflowFile = serde_saphyr::from_str(text).map_err(|err| err.to_string())?;
     Ok(trigger_of(parsed.on.as_ref()))
 }
@@ -859,6 +864,20 @@ mod tests {
     #[test]
     fn unreadable_on_is_an_error() {
         assert!(classify_on("on: [\n").is_err());
+    }
+
+    /// A symlinked workflow's blob is its target path, which GitHub parses
+    /// and runs nothing from (OKM-714).
+    #[test]
+    fn a_workflow_link_listens_for_nothing() {
+        let files = vec![(
+            String::from(".github/workflows/ci.yml"),
+            String::from("../../ci/linked.yml"),
+        )];
+        assert_eq!(
+            super::classify_workflows(files, "o/r").expect("classified"),
+            super::Downstream::None
+        );
     }
 
     #[test]

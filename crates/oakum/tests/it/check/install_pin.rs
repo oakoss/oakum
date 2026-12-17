@@ -1106,35 +1106,55 @@ fn a_dangling_symlink_at_an_install_pin_path_is_refused() {
     );
 }
 
-/// A workflow the scan cannot follow could hide a pin that disagrees, so a
-/// loop or a link out of the repository there is refused, naming the link.
+/// GitHub Actions parses a symlinked workflow's own text, the target path,
+/// and never runs its target (measured, OKM-714), so a pin behind the link
+/// never runs and the scan skips the link whatever it points to.
 #[cfg(unix)]
 #[test]
-fn a_workflow_link_oakum_does_not_follow_is_refused() {
-    for (label, target, named) in [
-        ("loop", "ci.yml", "`.github/workflows/ci.yml` is a symlink loop"),
-        (
-            "outside",
-            "../../../outside.yml",
-            "`.github/workflows/ci.yml` is a symlink to `../../../outside.yml`, which leaves the repository",
-        ),
+fn a_workflow_link_is_skipped_as_github_skips_it() {
+    for (label, target) in [
+        ("pin-that-disagrees", "../../ci/linked.yml"),
+        ("loop", "ci.yml"),
+        ("outside", "../../../outside.yml"),
+        ("dangling", "nowhere.yml"),
     ] {
         let root = temp_git_repo(&format!("workflow-link-{label}"));
         cargo_package(&root, "demo", "0.1.0");
         write_pinned_config(&root, BINARY_VERSION, "");
-        std::os::unix::fs::symlink(target, root.join(".github/workflows/ci.yml"))
-            .expect("symlink");
+        fs::create_dir_all(root.join("ci")).expect("ci");
+        fs::write(
+            root.join("ci/linked.yml"),
+            format!("run: cargo binstall --no-confirm oakum@{MISMATCHED_PIN}\n"),
+        )
+        .expect("linked");
+        std::os::unix::fs::symlink(target, root.join(".github/workflows/ci.yml")).expect("symlink");
         commit(&root, "init");
         git(&root, &["tag", "v0.1.0"]);
 
         let (code, stdout, stderr) = oakum_exit(&root, &["check"]);
-        assert_eq!(code, Some(1), "{label}: {stdout}{stderr}");
-        assert!(stderr.contains(named), "{label}: {stderr}");
+        assert_eq!(code, Some(0), "{label}: {stdout}{stderr}");
         assert!(
-            stderr.contains("where oakum looks for its install pin"),
+            stderr.contains(
+                "`.github/workflows/ci.yml` is a symlink, which GitHub Actions does not follow; oakum skips it"
+            ),
             "{label}: {stderr}"
         );
     }
+}
+
+/// A checkout without symlinks writes the link as a file holding the target
+/// path, the text GitHub parses: no pin, and nothing to refuse.
+#[test]
+fn a_workflow_holding_only_a_path_has_no_pin() {
+    let root = temp_git_repo("workflow-path-text");
+    cargo_package(&root, "demo", "0.1.0");
+    write_pinned_config(&root, BINARY_VERSION, "");
+    fs::write(root.join(".github/workflows/ci.yml"), "../../ci/linked.yml").expect("ci");
+    commit(&root, "init");
+    git(&root, &["tag", "v0.1.0"]);
+
+    let (code, stdout, stderr) = oakum_exit(&root, &["check"]);
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
 }
 
 /// A root `package.json` that links to nothing in a pnpm workspace: pnpm

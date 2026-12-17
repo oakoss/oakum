@@ -712,6 +712,15 @@ fn scan_workflows(dir: &Dir, pins: &mut Vec<FoundPin>) -> Result<(), CliError> {
                 repo_path_display(&path)
             ))
         })?;
+        // GitHub Actions parses a symlinked workflow's own text, the target
+        // path, and never runs the target, so no pin behind it runs.
+        if file_type.is_symlink() {
+            super::say_err(&format!(
+                "`{}` is a symlink, which GitHub Actions does not follow; oakum skips it",
+                repo_path_display(&path)
+            ));
+            continue;
+        }
         if !file_type.is_file() {
             refuse_dangling(dir, &path)?;
             if let Some(fault) =
@@ -1181,11 +1190,6 @@ mod tests {
                 "dangling-action-yml",
                 ".github/actions/setup",
                 ".github/actions/setup/action.yml",
-            ),
-            (
-                "dangling-workflow-file",
-                ".github/workflows",
-                ".github/workflows/ci.yml",
             ),
             ("dangling-mise", "", ".mise.toml"),
             ("dangling-bare-mise", "", "mise.toml"),
