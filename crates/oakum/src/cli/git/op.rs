@@ -463,6 +463,12 @@ pub(in crate::cli) enum Op<'a> {
         commit: &'a Commit,
         path: &'a str,
     },
+    /// The index entry for `path` as `<mode> <object> <stage>\t<path>`,
+    /// NUL-terminated; empty output when the path is not tracked. The
+    /// pathspec is literal.
+    IndexEntry {
+        path: &'a str,
+    },
     /// The commit that added `path`, as `hash NUL author NUL email NUL
     /// subject`; empty when the file was never committed. `--ignore-missing`
     /// makes an unborn HEAD empty output too rather than exit 128 (measured,
@@ -1171,6 +1177,20 @@ impl<'a> Op<'a> {
                 operand: Some(format!("{} -- {path}", commit.as_str())),
                 input: None,
             },
+            Self::IndexEntry { path } => OpShape {
+                argv: vec![
+                    String::from("ls-files"),
+                    String::from("-s"),
+                    String::from("-z"),
+                    String::from("--"),
+                    format!(":(literal){path}"),
+                ],
+                spec: Spec::LOOK,
+                name: "ls-files -s",
+                contact: None,
+                operand: Some((*path).to_owned()),
+                input: None,
+            },
             Self::FirstParentWriters { paths } => OpShape {
                 argv: [
                     "log",
@@ -1575,7 +1595,7 @@ mod tests {
     /// How many operations `Op` declares. The table below states one row for
     /// each, so a new variant cannot compile into the table without its axes,
     /// and `every_variant_is_listed_in_every` ties the count back to the enum.
-    const OPERATIONS: usize = 55;
+    const OPERATIONS: usize = 56;
 
     type Row = (
         Op<'static>,
@@ -1931,6 +1951,16 @@ mod tests {
                 Op::TreeEntry {
                     commit: fixture_commit(),
                     path: "CHANGELOG.md",
+                },
+                Verification,
+                None,
+                Sometimes,
+                None,
+                false,
+            ),
+            (
+                Op::IndexEntry {
+                    path: ".github/workflows/ci.yml",
                 },
                 Verification,
                 None,

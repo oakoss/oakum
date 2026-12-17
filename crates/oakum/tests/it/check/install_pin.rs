@@ -1157,6 +1157,47 @@ fn a_workflow_holding_only_a_path_has_no_pin() {
     assert_eq!(code, Some(0), "{stdout}{stderr}");
 }
 
+/// The same checkout when the target path is no valid YAML: the index still
+/// records a symlink, which GitHub does not follow, so the file is skipped
+/// rather than refused as YAML. The link is staged by mode, as such a checkout
+/// leaves it, so no symlink is created.
+#[test]
+fn a_link_checked_out_as_a_file_is_skipped_by_its_index_mode() {
+    let root = temp_git_repo("workflow-link-as-file");
+    cargo_package(&root, "demo", "0.1.0");
+    write_pinned_config(&root, BINARY_VERSION, "");
+    commit(&root, "init");
+    let path = ".github/workflows/ci.yml";
+    fs::write(root.join(path), "[ci]/release.yml").expect("ci");
+    let object = crate::support::fixture::git_stdout(&root, &["hash-object", "-w", path]);
+    let cacheinfo = format!("120000,{},{path}", object.trim());
+    git(&root, &["update-index", "--add", "--cacheinfo", &cacheinfo]);
+    git(&root, &["commit", "--no-verify", "-m", "link"]);
+    let staged = crate::support::fixture::git_stdout(&root, &["ls-files", "-s", path]);
+    assert!(staged.starts_with("120000 "), "{staged}");
+    git(&root, &["tag", "v0.1.0"]);
+
+    let (code, stdout, stderr) = oakum_exit(&root, &["check"]);
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    assert!(
+        stderr.contains(
+            "`.github/workflows/ci.yml` is a symlink, which GitHub Actions does not follow; oakum skips it"
+        ),
+        "{stderr}"
+    );
+
+    // A real workflow written over the link, not yet staged, is no link: the
+    // index still says one, but the text is not the link's.
+    fs::write(root.join(path), "on: [\n").expect("edited");
+    let (code, stdout, stderr) = oakum_exit(&root, &["check"]);
+    assert_eq!(code, Some(2), "{stdout}{stderr}");
+    assert!(
+        stderr.contains("`.github/workflows/ci.yml` is not valid YAML")
+            && !stderr.contains("skips it"),
+        "{stderr}"
+    );
+}
+
 /// A root `package.json` that links to nothing in a pnpm workspace: pnpm
 /// lists the members without it, the pin look refuses it, and `status`,
 /// which reads no pin, plans as before.

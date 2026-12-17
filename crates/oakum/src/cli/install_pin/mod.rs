@@ -15,6 +15,7 @@ use oakum::discover::cargo_members;
 use semver::Version;
 
 use super::fs::{read_resolved_text, repo_path_display};
+use super::git::Git;
 use super::repository::Repository;
 use super::workflow::npm_workspace;
 use super::CliError;
@@ -279,8 +280,13 @@ pub(super) struct AgreedPin {
 /// already `Err`; a workflow or action file that pins two versions reaches
 /// [`Pins::Disagree`] with that file listed for each.
 pub(super) fn read_pin(repo: &Repository) -> Result<Option<Pins>, CliError> {
+    let git = Git::at_repository(repo).ok();
     settle(
-        collect_pins(repo.dir(), enclosing_workspace(repo).as_deref()),
+        collect_pins_with(
+            repo.dir(),
+            enclosing_workspace(repo).as_deref(),
+            git.as_ref(),
+        ),
         cargo_member_pin(repo),
     )
 }
@@ -603,10 +609,21 @@ mod pin_reading {
     }
 }
 
-/// Every pin source but the Cargo workspace, which [`cargo_member_pin`] reads.
+#[cfg(test)]
 fn collect_pins(dir: &Dir, enclosing: Option<&Path>) -> Result<Vec<FoundPin>, CliError> {
+    collect_pins_with(dir, enclosing, None)
+}
+
+/// Every pin source but the Cargo workspace, which [`cargo_member_pin`] reads.
+/// `git` tells a symlink checked out as a file; without it such a file is
+/// read as written.
+fn collect_pins_with(
+    dir: &Dir,
+    enclosing: Option<&Path>,
+    git: Option<&Git>,
+) -> Result<Vec<FoundPin>, CliError> {
     let mut pins = Vec::new();
-    scan_workflows(dir, &mut pins)?;
+    scan_workflows(dir, git, &mut pins)?;
     scan_composite_actions(dir, &mut pins)?;
     if let Some(pin) = package_json_pin::read(dir, enclosing)? {
         pins.push(pin);
@@ -677,7 +694,7 @@ fn cargo_manifest_present(dir: &Dir) -> Result<bool, CliError> {
     Ok(read_pin_source(dir, Path::new("Cargo.toml"))?.is_some())
 }
 
-fn scan_workflows(dir: &Dir, pins: &mut Vec<FoundPin>) -> Result<(), CliError> {
+fn scan_workflows(dir: &Dir, git: Option<&Git>, pins: &mut Vec<FoundPin>) -> Result<(), CliError> {
     let entries = match dir.read_dir(".github/workflows") {
         Ok(entries) => entries,
         Err(err) if err.kind() == io::ErrorKind::NotFound => {
@@ -734,7 +751,19 @@ fn scan_workflows(dir: &Dir, pins: &mut Vec<FoundPin>) -> Result<(), CliError> {
             )));
         }
         let text = read_text(dir, &path)?;
-        push_yaml_pins(&path, &text, pins)?;
+        let Err(err) = push_yaml_pins(&path, &text, pins) else {
+            continue;
+        };
+        // A checkout without symlinks writes a link as a file holding the
+        // target path, which need not parse; the index still says link.
+        let repo_path = format!(".github/workflows/{name}");
+        if git.is_some_and(|git| git.holds_indexed_link(&repo_path, &text).unwrap_or(false)) {
+            super::say_err(&format!(
+                "`{repo_path}` is a symlink, which GitHub Actions does not follow; oakum skips it"
+            ));
+            continue;
+        }
+        return Err(err);
     }
     Ok(())
 }
