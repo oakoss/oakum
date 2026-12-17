@@ -90,6 +90,8 @@ run = [
   "cargo clippy --workspace --all-targets --locked -- -D warnings",
   # Private items too: rustdoc 1.99.1 still flags a public doc linking one.
   "RUSTDOCFLAGS='-D warnings' cargo doc --workspace --no-deps --locked --document-private-items",
+  # The bin shares the package's name, so the workspace run skips it.
+  "RUSTDOCFLAGS='-D warnings' cargo doc -p oakum --bin oakum --no-deps --locked --document-private-items",
   "dprint check",
   "rumdl check .",
   "shellcheck $(git ls-files '*.sh')",
