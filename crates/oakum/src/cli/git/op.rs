@@ -414,6 +414,12 @@ pub(in crate::cli) enum Op<'a> {
         commit: &'a Commit,
         dir: &'a str,
     },
+    /// [`Self::TreePaths`] with each entry as `<mode> <type> <object>\t<path>`,
+    /// so a symlink (mode `120000`) can be told from a file.
+    TreeEntries {
+        commit: &'a Commit,
+        dir: &'a str,
+    },
     BlobText {
         commit: &'a Commit,
         path: &'a str,
@@ -455,6 +461,12 @@ pub(in crate::cli) enum Op<'a> {
     /// glob.
     TreeEntry {
         commit: &'a Commit,
+        path: &'a str,
+    },
+    /// The index entry for `path` as `<mode> <object> <stage>\t<path>`,
+    /// NUL-terminated; empty output when the path is not tracked. The
+    /// pathspec is literal.
+    IndexEntry {
         path: &'a str,
     },
     /// The commit that added `path`, as `hash NUL author NUL email NUL
@@ -1056,6 +1068,21 @@ impl<'a> Op<'a> {
                 operand: Some(format!("{}:{dir}", commit.as_str())),
                 input: None,
             },
+            Self::TreeEntries { commit, dir } => OpShape {
+                argv: vec![
+                    String::from("ls-tree"),
+                    String::from("-r"),
+                    String::from("-z"),
+                    commit.as_str().to_owned(),
+                    String::from("--"),
+                    format!("{dir}/"),
+                ],
+                spec: Spec::LOOK,
+                name: "ls-tree (modes)",
+                contact: None,
+                operand: Some(format!("{}:{dir}", commit.as_str())),
+                input: None,
+            },
             Self::ManifestsNaming { commit, name } => OpShape {
                 argv: vec![
                     String::from("grep"),
@@ -1148,6 +1175,20 @@ impl<'a> Op<'a> {
                 name: "ls-tree --",
                 contact: None,
                 operand: Some(format!("{} -- {path}", commit.as_str())),
+                input: None,
+            },
+            Self::IndexEntry { path } => OpShape {
+                argv: vec![
+                    String::from("ls-files"),
+                    String::from("-s"),
+                    String::from("-z"),
+                    String::from("--"),
+                    format!(":(literal){path}"),
+                ],
+                spec: Spec::LOOK,
+                name: "ls-files -s",
+                contact: None,
+                operand: Some((*path).to_owned()),
                 input: None,
             },
             Self::FirstParentWriters { paths } => OpShape {
@@ -1554,7 +1595,7 @@ mod tests {
     /// How many operations `Op` declares. The table below states one row for
     /// each, so a new variant cannot compile into the table without its axes,
     /// and `every_variant_is_listed_in_every` ties the count back to the enum.
-    const OPERATIONS: usize = 54;
+    const OPERATIONS: usize = 56;
 
     type Row = (
         Op<'static>,
@@ -1833,6 +1874,17 @@ mod tests {
                 false,
             ),
             (
+                Op::TreeEntries {
+                    commit: fixture_commit(),
+                    dir: ".github/workflows",
+                },
+                Verification,
+                None,
+                Sometimes,
+                None,
+                false,
+            ),
+            (
                 Op::ManifestsNaming {
                     commit: fixture_commit(),
                     name: "prose",
@@ -1899,6 +1951,16 @@ mod tests {
                 Op::TreeEntry {
                     commit: fixture_commit(),
                     path: "CHANGELOG.md",
+                },
+                Verification,
+                None,
+                Sometimes,
+                None,
+                false,
+            ),
+            (
+                Op::IndexEntry {
+                    path: ".github/workflows/ci.yml",
                 },
                 Verification,
                 None,

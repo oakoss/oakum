@@ -15,6 +15,7 @@ use oakum::discover::cargo_members;
 use semver::Version;
 
 use super::fs::{read_resolved_text, repo_path_display};
+use super::git::Git;
 use super::repository::Repository;
 use super::workflow::npm_workspace;
 use super::CliError;
@@ -279,8 +280,13 @@ pub(super) struct AgreedPin {
 /// already `Err`; a workflow or action file that pins two versions reaches
 /// [`Pins::Disagree`] with that file listed for each.
 pub(super) fn read_pin(repo: &Repository) -> Result<Option<Pins>, CliError> {
+    let git = Git::at_repository(repo).ok();
     settle(
-        collect_pins(repo.dir(), enclosing_workspace(repo).as_deref()),
+        collect_pins_with(
+            repo.dir(),
+            enclosing_workspace(repo).as_deref(),
+            git.as_ref(),
+        ),
         cargo_member_pin(repo),
     )
 }
@@ -603,10 +609,21 @@ mod pin_reading {
     }
 }
 
-/// Every pin source but the Cargo workspace, which [`cargo_member_pin`] reads.
+#[cfg(test)]
 fn collect_pins(dir: &Dir, enclosing: Option<&Path>) -> Result<Vec<FoundPin>, CliError> {
+    collect_pins_with(dir, enclosing, None)
+}
+
+/// Every pin source but the Cargo workspace, which [`cargo_member_pin`] reads.
+/// `git` tells a symlink checked out as a file; without it such a file is
+/// read as written.
+fn collect_pins_with(
+    dir: &Dir,
+    enclosing: Option<&Path>,
+    git: Option<&Git>,
+) -> Result<Vec<FoundPin>, CliError> {
     let mut pins = Vec::new();
-    scan_workflows(dir, &mut pins)?;
+    scan_workflows(dir, git, &mut pins)?;
     scan_composite_actions(dir, &mut pins)?;
     if let Some(pin) = package_json_pin::read(dir, enclosing)? {
         pins.push(pin);
@@ -677,7 +694,7 @@ fn cargo_manifest_present(dir: &Dir) -> Result<bool, CliError> {
     Ok(read_pin_source(dir, Path::new("Cargo.toml"))?.is_some())
 }
 
-fn scan_workflows(dir: &Dir, pins: &mut Vec<FoundPin>) -> Result<(), CliError> {
+fn scan_workflows(dir: &Dir, git: Option<&Git>, pins: &mut Vec<FoundPin>) -> Result<(), CliError> {
     let entries = match dir.read_dir(".github/workflows") {
         Ok(entries) => entries,
         Err(err) if err.kind() == io::ErrorKind::NotFound => {
@@ -694,13 +711,7 @@ fn scan_workflows(dir: &Dir, pins: &mut Vec<FoundPin>) -> Result<(), CliError> {
     for entry in entries {
         let name = entry.file_name();
         let path = Path::new(".github/workflows").join(&name);
-        let Some(name) = name.to_str() else {
-            return Err(CliError::unverified(format!(
-                "unverified: workflow path `{}` is not valid UTF-8",
-                repo_path_display(&path)
-            )));
-        };
-        let is_yaml = Path::new(name)
+        let is_yaml = Path::new(&name)
             .extension()
             .is_some_and(|ext| ext.eq_ignore_ascii_case("yml") || ext.eq_ignore_ascii_case("yaml"));
         if !is_yaml {
@@ -712,6 +723,18 @@ fn scan_workflows(dir: &Dir, pins: &mut Vec<FoundPin>) -> Result<(), CliError> {
                 repo_path_display(&path)
             ))
         })?;
+        // GitHub Actions parses a symlinked workflow's own text, the target
+        // path, and never runs the target, so no pin behind it runs.
+        if file_type.is_symlink() {
+            say_skipped(&path);
+            continue;
+        }
+        let Some(name) = name.to_str() else {
+            return Err(CliError::unverified(format!(
+                "unverified: workflow path `{}` is not valid UTF-8",
+                repo_path_display(&path)
+            )));
+        };
         if !file_type.is_file() {
             refuse_dangling(dir, &path)?;
             if let Some(fault) =
@@ -724,10 +747,38 @@ fn scan_workflows(dir: &Dir, pins: &mut Vec<FoundPin>) -> Result<(), CliError> {
                 repo_path_display(&path)
             )));
         }
-        let text = read_text(dir, &path)?;
-        push_yaml_pins(&path, &text, pins)?;
+        let read = read_text(dir, &path).and_then(|text| {
+            let mut found = Vec::new();
+            push_yaml_pins(&path, &text, &mut found).map(|()| found)
+        });
+        match read {
+            Ok(found) if found.is_empty() => {}
+            // A checkout without symlinks writes a link as a file holding the
+            // target path, which may read as anything; the index still says
+            // link. Only a file that yields a pin or an error is worth asking.
+            read => {
+                let repo_path = format!(".github/workflows/{name}");
+                let checked_out_link = git.is_some_and(|git| {
+                    dir.read(&path).is_ok_and(|bytes| {
+                        git.holds_indexed_link(&repo_path, &bytes).unwrap_or(false)
+                    })
+                });
+                if checked_out_link {
+                    say_skipped(&path);
+                    continue;
+                }
+                pins.extend(read?);
+            }
+        }
     }
     Ok(())
+}
+
+fn say_skipped(path: &Path) {
+    super::say_err(&format!(
+        "`{}` is a symlink, which GitHub Actions does not follow; oakum skips it",
+        repo_path_display(path)
+    ));
 }
 
 fn scan_composite_actions(dir: &Dir, pins: &mut Vec<FoundPin>) -> Result<(), CliError> {
@@ -1182,11 +1233,6 @@ mod tests {
                 ".github/actions/setup",
                 ".github/actions/setup/action.yml",
             ),
-            (
-                "dangling-workflow-file",
-                ".github/workflows",
-                ".github/workflows/ci.yml",
-            ),
             ("dangling-mise", "", ".mise.toml"),
             ("dangling-bare-mise", "", "mise.toml"),
             ("dangling-package-json", "", "package.json"),
@@ -1203,6 +1249,20 @@ mod tests {
                 "{link}"
             );
         }
+    }
+
+    /// A workflow link is skipped before its name is judged; APFS refuses a
+    /// name that is no UTF-8, so this runs on Linux.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_workflow_link_with_a_non_utf8_name_is_skipped() {
+        use std::os::unix::ffi::OsStrExt;
+        let root = scratch("workflow-link-non-utf8");
+        std::fs::create_dir_all(root.join(".github/workflows")).unwrap();
+        let name = std::ffi::OsStr::from_bytes(b"bad\xff.yml");
+        std::os::unix::fs::symlink("ci.yml", root.join(".github/workflows").join(name)).unwrap();
+        let dir = Dir::open_ambient_dir(&root, cap_std::ambient_authority()).unwrap();
+        assert!(collect_pins(&dir, None).unwrap().is_empty());
     }
 
     /// A parent of a pin source that links to nothing hides every pin under

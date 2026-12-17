@@ -51,13 +51,17 @@ fn discover_at(git: &Git, commit: &Commit, repository: &str) -> Result<Downstrea
 /// The workflow files GitHub would evaluate at `commit`: yml/yaml files
 /// directly under `.github/workflows`, with their contents. GitHub reads no
 /// subdirectories, so the recursive listing is filtered back to direct
-/// children.
+/// children, and runs nothing from a symlink (measured, OKM-714), whose blob
+/// is its target path.
 fn workflows_at(git: &Git, commit: &Commit) -> Result<Vec<(String, String)>, CliError> {
     let mut files = Vec::new();
-    for path in git.paths(Op::TreePaths {
-        commit,
-        dir: ".github/workflows",
-    })? {
+    for entry in git.tree_entries(commit, ".github/workflows")? {
+        if entry.mode == "120000" {
+            continue;
+        }
+        let path = entry.path;
+        // Lossy decoding keeps an ASCII extension, so the name is judged only
+        // for a file GitHub would read.
         let name = path
             .strip_prefix(".github/workflows/")
             .unwrap_or(path.as_str());
@@ -67,6 +71,12 @@ fn workflows_at(git: &Git, commit: &Commit) -> Result<Vec<(String, String)>, Cli
             });
         if !is_yaml {
             continue;
+        }
+        if !entry.exact {
+            return Err(CliError::unverified(format!(
+                "unverified: a workflow path at {} is not valid UTF-8",
+                commit.as_str()
+            )));
         }
         let text = git.text(Op::BlobText {
             commit,
@@ -528,16 +538,27 @@ mod tests {
         })
     }
 
-    const TREE_OP: &str = "ls-tree";
+    const TREE_OP: &str = "ls-tree (modes)";
     const TEXT_OP: &str = "cat-file blob";
     const LISTENER: &str = "on:\n  push:\n    tags: ['v*']\n";
+
+    /// `ls-tree -r -z` records for `paths`, each a regular file.
+    fn listed(paths: &[&str]) -> Reply {
+        Reply::said(
+            paths
+                .iter()
+                .map(|path| format!("100644 blob cafebabe\t{path}\0"))
+                .collect::<Vec<_>>()
+                .concat(),
+        )
+    }
 
     /// A `Git` whose tree at every asked commit holds one tag-listening
     /// workflow. One (listing, read) pair per expected ask.
     fn listening_tree(reads: usize) -> Git {
         Git::answering((0..reads).flat_map(|_| {
             [
-                (TREE_OP, Reply::said(".github/workflows/release.yml\0")),
+                (TREE_OP, listed(&[".github/workflows/release.yml"])),
                 (TEXT_OP, Reply::said(LISTENER)),
             ]
         }))
@@ -594,7 +615,7 @@ mod tests {
         let [aaa, _] = minted(["aaa", "bbb"]);
         let client = github::Client::at(server.base_url(), "token").expect("client");
         let git = Git::answering([
-            (TREE_OP, Reply::said(".github/workflows/publish.yml\0")),
+            (TREE_OP, listed(&[".github/workflows/publish.yml"])),
             (
                 TEXT_OP,
                 Reply::said("on:\n  workflow_dispatch:\n    inputs: {}\n"),
@@ -616,10 +637,11 @@ mod tests {
         let git = Git::answering([
             (
                 TREE_OP,
-                Reply::said(
-                    ".github/workflows/README.md\0.github/workflows/sub/nested.yml\0\
-                     .github/workflows/release.YAML\0",
-                ),
+                listed(&[
+                    ".github/workflows/README.md",
+                    ".github/workflows/sub/nested.yml",
+                    ".github/workflows/release.YAML",
+                ]),
             ),
             (TEXT_OP, Reply::said(LISTENER)),
         ]);
@@ -628,6 +650,63 @@ mod tests {
         assert_eq!(files.len(), 1, "{files:?}");
         assert_eq!(files[0].0, ".github/workflows/release.YAML");
         assert_eq!(git.asked(), [TREE_OP, TEXT_OP], "one read per yaml child");
+    }
+
+    /// A symlinked workflow's blob is its target path, which need not parse
+    /// as YAML; GitHub runs nothing from it (OKM-714), so it is never read.
+    #[test]
+    fn a_workflow_link_is_not_read() {
+        let [aaa, _] = minted(["aaa", "bbb"]);
+        let git = Git::answering([(
+            TREE_OP,
+            Reply::said("120000 blob cafebabe\t.github/workflows/ci.yml\0"),
+        )]);
+
+        let files = super::workflows_at(&git, &aaa).expect("read");
+        assert!(files.is_empty(), "{files:?}");
+        assert_eq!(git.asked(), [TREE_OP], "the link's blob is not read");
+    }
+
+    /// A link is skipped before its name is judged, so one whose name is no
+    /// UTF-8 does not stop the look.
+    #[test]
+    fn a_workflow_link_with_a_non_utf8_name_is_not_read() {
+        let [aaa, _] = minted(["aaa", "bbb"]);
+        let git = Git::answering([(
+            TREE_OP,
+            Reply::said(b"120000 blob cafebabe\t.github/workflows/bad\xff.yml\0".to_vec()),
+        )]);
+
+        let files = super::workflows_at(&git, &aaa).expect("read");
+        assert!(files.is_empty(), "{files:?}");
+    }
+
+    /// A workflow GitHub would read whose name is no UTF-8 stays unverified:
+    /// oakum cannot name it to read it.
+    #[test]
+    fn a_workflow_with_a_non_utf8_name_is_unverified() {
+        let [aaa, _] = minted(["aaa", "bbb"]);
+        let git = Git::answering([(
+            TREE_OP,
+            Reply::said(b"100644 blob cafebabe\t.github/workflows/bad\xff.yml\0".to_vec()),
+        )]);
+
+        let err = super::workflows_at(&git, &aaa).expect_err("unverified");
+        assert!(err.is_unverified(), "{err}");
+    }
+
+    /// A file GitHub would not read for its extension is passed over before
+    /// its name is judged, as the install-pin scan passes it over.
+    #[test]
+    fn a_non_yaml_file_with_a_non_utf8_name_is_passed_over() {
+        let [aaa, _] = minted(["aaa", "bbb"]);
+        let git = Git::answering([(
+            TREE_OP,
+            Reply::said(b"100644 blob cafebabe\t.github/workflows/bad\xff.txt\0".to_vec()),
+        )]);
+
+        let files = super::workflows_at(&git, &aaa).expect("read");
+        assert!(files.is_empty(), "{files:?}");
     }
 
     /// The event decides what `head_branch` must prove: push and create both
