@@ -56,13 +56,12 @@ fn discover_at(git: &Git, commit: &Commit, repository: &str) -> Result<Downstrea
 fn workflows_at(git: &Git, commit: &Commit) -> Result<Vec<(String, String)>, CliError> {
     let mut files = Vec::new();
     for entry in git.tree_entries(commit, ".github/workflows")? {
-        let path = entry.path;
-        if !entry.exact {
-            return Err(CliError::unverified(format!(
-                "unverified: a workflow path at {} is not valid UTF-8",
-                commit.as_str()
-            )));
+        if entry.mode == "120000" {
+            continue;
         }
+        let path = entry.path;
+        // Lossy decoding keeps an ASCII extension, so the name is judged only
+        // for a file GitHub would read.
         let name = path
             .strip_prefix(".github/workflows/")
             .unwrap_or(path.as_str());
@@ -70,8 +69,14 @@ fn workflows_at(git: &Git, commit: &Commit) -> Result<Vec<(String, String)>, Cli
             && Path::new(name).extension().is_some_and(|ext| {
                 ext.eq_ignore_ascii_case("yml") || ext.eq_ignore_ascii_case("yaml")
             });
-        if !is_yaml || entry.mode == "120000" {
+        if !is_yaml {
             continue;
+        }
+        if !entry.exact {
+            return Err(CliError::unverified(format!(
+                "unverified: a workflow path at {} is not valid UTF-8",
+                commit.as_str()
+            )));
         }
         let text = git.text(Op::BlobText {
             commit,
@@ -660,6 +665,48 @@ mod tests {
         let files = super::workflows_at(&git, &aaa).expect("read");
         assert!(files.is_empty(), "{files:?}");
         assert_eq!(git.asked(), [TREE_OP], "the link's blob is not read");
+    }
+
+    /// A link is skipped before its name is judged, so one whose name is no
+    /// UTF-8 does not stop the look.
+    #[test]
+    fn a_workflow_link_with_a_non_utf8_name_is_not_read() {
+        let [aaa, _] = minted(["aaa", "bbb"]);
+        let git = Git::answering([(
+            TREE_OP,
+            Reply::said(b"120000 blob cafebabe\t.github/workflows/bad\xff.yml\0".to_vec()),
+        )]);
+
+        let files = super::workflows_at(&git, &aaa).expect("read");
+        assert!(files.is_empty(), "{files:?}");
+    }
+
+    /// A workflow GitHub would read whose name is no UTF-8 stays unverified:
+    /// oakum cannot name it to read it.
+    #[test]
+    fn a_workflow_with_a_non_utf8_name_is_unverified() {
+        let [aaa, _] = minted(["aaa", "bbb"]);
+        let git = Git::answering([(
+            TREE_OP,
+            Reply::said(b"100644 blob cafebabe\t.github/workflows/bad\xff.yml\0".to_vec()),
+        )]);
+
+        let err = super::workflows_at(&git, &aaa).expect_err("unverified");
+        assert!(err.is_unverified(), "{err}");
+    }
+
+    /// A file GitHub would not read for its extension is passed over before
+    /// its name is judged, as the install-pin scan passes it over.
+    #[test]
+    fn a_non_yaml_file_with_a_non_utf8_name_is_passed_over() {
+        let [aaa, _] = minted(["aaa", "bbb"]);
+        let git = Git::answering([(
+            TREE_OP,
+            Reply::said(b"100644 blob cafebabe\t.github/workflows/bad\xff.txt\0".to_vec()),
+        )]);
+
+        let files = super::workflows_at(&git, &aaa).expect("read");
+        assert!(files.is_empty(), "{files:?}");
     }
 
     /// The event decides what `head_branch` must prove: push and create both

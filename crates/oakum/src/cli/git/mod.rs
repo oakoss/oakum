@@ -1005,14 +1005,14 @@ impl Git {
         self.tree_records(Op::TreeEntries { commit, dir })
     }
 
-    /// Whether `text` is the symlink the index records at `path`, as a
+    /// Whether `bytes` are the symlink the index records at `path`, as a
     /// checkout without symlinks writes one: a regular file holding the
     /// target path. A file edited over the link is not it.
     ///
     /// # Errors
     ///
     /// The operation's own outcome class, or a reply oakum cannot frame.
-    pub(super) fn holds_indexed_link(&self, path: &str, text: &str) -> Result<bool, CliError> {
+    pub(super) fn holds_indexed_link(&self, path: &str, bytes: &[u8]) -> Result<bool, CliError> {
         let shape = Op::IndexEntry { path }.shape();
         let stdout = self.checked(&shape, Reads::Text)?.stdout;
         let record = stdout.split(|byte| *byte == 0).next().unwrap_or_default();
@@ -1030,7 +1030,7 @@ impl Git {
             return Ok(false);
         }
         let target = self.objects(&[object])?.into_iter().next().flatten();
-        Ok(target.as_deref() == Some(text.as_bytes()))
+        Ok(target.as_deref() == Some(bytes))
     }
 
     fn tree_records(&self, op: Op<'_>) -> Result<Vec<TreeFile>, CliError> {

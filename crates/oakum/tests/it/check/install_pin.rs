@@ -1157,18 +1157,17 @@ fn a_workflow_holding_only_a_path_has_no_pin() {
     assert_eq!(code, Some(0), "{stdout}{stderr}");
 }
 
-/// The same checkout when the target path is no valid YAML: the index still
-/// records a symlink, which GitHub does not follow, so the file is skipped
-/// rather than refused as YAML. The link is staged by mode, as such a checkout
-/// leaves it, so no symlink is created.
-#[test]
-fn a_link_checked_out_as_a_file_is_skipped_by_its_index_mode() {
-    let root = temp_git_repo("workflow-link-as-file");
+/// A repository whose `.github/workflows/ci.yml` the index records as a
+/// symlink to `target` while the working tree holds a file of those bytes, as
+/// a checkout without symlinks leaves it. Staged by mode, so no symlink is
+/// created.
+fn link_checked_out_as_a_file(label: &str, target: &[u8]) -> Fixture {
+    let root = temp_git_repo(label);
     cargo_package(&root, "demo", "0.1.0");
     write_pinned_config(&root, BINARY_VERSION, "");
     commit(&root, "init");
     let path = ".github/workflows/ci.yml";
-    fs::write(root.join(path), "[ci]/release.yml").expect("ci");
+    fs::write(root.join(path), target).expect("ci");
     let object = crate::support::fixture::git_stdout(&root, &["hash-object", "-w", path]);
     let cacheinfo = format!("120000,{},{path}", object.trim());
     git(&root, &["update-index", "--add", "--cacheinfo", &cacheinfo]);
@@ -1176,18 +1175,37 @@ fn a_link_checked_out_as_a_file_is_skipped_by_its_index_mode() {
     let staged = crate::support::fixture::git_stdout(&root, &["ls-files", "-s", path]);
     assert!(staged.starts_with("120000 "), "{staged}");
     git(&root, &["tag", "v0.1.0"]);
+    root
+}
 
-    let (code, stdout, stderr) = oakum_exit(&root, &["check"]);
-    assert_eq!(code, Some(0), "{stdout}{stderr}");
-    assert!(
-        stderr.contains(
-            "`.github/workflows/ci.yml` is a symlink, which GitHub Actions does not follow; oakum skips it"
-        ),
-        "{stderr}"
-    );
+/// Whatever the link's target text reads as (no YAML, a pin, no UTF-8), the
+/// file is the link GitHub does not follow, so the scan skips it.
+#[test]
+fn a_link_checked_out_as_a_file_is_skipped_whatever_its_target_reads_as() {
+    let pin = format!("run: cargo binstall --no-confirm oakum@{MISMATCHED_PIN}");
+    for (label, target) in [
+        ("no-yaml", b"[ci]/release.yml".as_slice()),
+        ("a-pin", pin.as_bytes()),
+        ("no-utf8", b"bad\xff.yml".as_slice()),
+    ] {
+        let root = link_checked_out_as_a_file(&format!("workflow-link-as-file-{label}"), target);
+        let (code, stdout, stderr) = oakum_exit(&root, &["check"]);
+        assert_eq!(code, Some(0), "{label}: {stdout}{stderr}");
+        assert!(
+            stderr.contains(
+                "`.github/workflows/ci.yml` is a symlink, which GitHub Actions does not follow; oakum skips it"
+            ),
+            "{label}: {stderr}"
+        );
+    }
+}
 
-    // A real workflow written over the link, not yet staged, is no link: the
-    // index still says one, but the text is not the link's.
+/// A real workflow written over the link, not yet staged, is no link: the
+/// index still says one, but the text is not the link's.
+#[test]
+fn a_workflow_written_over_a_link_keeps_its_own_answer() {
+    let root = link_checked_out_as_a_file("workflow-over-link", b"[ci]/release.yml");
+    let path = ".github/workflows/ci.yml";
     fs::write(root.join(path), "on: [\n").expect("edited");
     let (code, stdout, stderr) = oakum_exit(&root, &["check"]);
     assert_eq!(code, Some(2), "{stdout}{stderr}");
