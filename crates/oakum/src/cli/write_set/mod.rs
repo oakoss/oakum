@@ -277,7 +277,7 @@ enum Verb {
 /// Refusals a test scripts, keyed by verb and path the way the git fake keys
 /// answers by operation: each is claimed once, everything unscripted reaches
 /// the real filesystem, and an unclaimed refusal is one the code was right
-/// not to reach — [`Self::unclaimed`] says which. The shipping path carries
+/// not to reach — `unclaimed` says which. The shipping path carries
 /// none. A refused verb leaves the disk as the fault it stands in for would:
 /// `Stage` has a real driver (a read-only directory, tested below) and the
 /// disk states match; `Discard`, `Remove` and both `Restore`s need one

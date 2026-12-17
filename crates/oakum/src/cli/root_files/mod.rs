@@ -88,7 +88,7 @@ pub(super) enum Reason<'a> {
 }
 
 impl RootReach {
-    /// The packages to walk [`oakum::plan::reach`] from, split by what their
+    /// The packages to walk [`fn@oakum::plan::reach`] from, split by what their
     /// reasons ask: the members a root change named, the build-resolving
     /// packages a lock change reached, and for a workspace-wide one every
     /// Cargo package `managed` accepts, which always asks for intent.
@@ -293,7 +293,7 @@ fn built_into(
 }
 
 /// The builds [`built_into`] finds above a member a `Cargo.lock` row reached
-/// that [`oakum::plan::reach`] from it does not, as past a managed library.
+/// that [`fn@oakum::plan::reach`] from it does not, as past a managed library.
 fn builds_above(
     workspace: &Workspace,
     member: &PackageId,
@@ -308,7 +308,7 @@ fn builds_above(
 
 /// The managed packages a lock hit on `origin` reaches, each with the
 /// managed library it was reached past, if any: for Cargo, those
-/// [`oakum::plan::reach`] reaches and the builds above them; for pnpm, the
+/// [`fn@oakum::plan::reach`] reaches and the builds above them; for pnpm, the
 /// builds that take it in, as [`RootReach::changed`] counts them.
 pub(super) fn lock_targets(
     workspace: &Workspace,

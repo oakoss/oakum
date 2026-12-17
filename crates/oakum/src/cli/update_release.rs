@@ -1,6 +1,6 @@
 //! The releases dependency updates derive under `dependency-updates =
 //! "release"` (ADR-0040): for each managed package, the updates in its range
-//! read as one diff, at the level [`oakum::plan::update_level`] gives, with a
+//! read as one diff, at the level [`fn@oakum::plan::update_level`] gives, with a
 //! note naming what moved. Each update path counts whatever else reached the
 //! package, so this reads the paths themselves, not coverage's strongest ask.
 
