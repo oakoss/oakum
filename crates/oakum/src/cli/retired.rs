@@ -251,7 +251,7 @@ pub(super) fn unlisted_member(git: &Git, workspace: &Workspace, name: &str) -> O
 
 /// pnpm before 12 names a `package.yaml` project, which oakum then sees
 /// as one with no `version`; its fix is the conversion, not a version.
-fn unversioned(workspace: &Workspace, name: &str) -> Option<String> {
+pub(super) fn unversioned(workspace: &Workspace, name: &str) -> Option<String> {
     let dir = workspace.pass_through_dir(&PackageId::new(Ecosystem::Npm, name))?;
     let unread = workspace
         .unread_manifests()

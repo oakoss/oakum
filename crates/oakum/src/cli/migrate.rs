@@ -206,7 +206,7 @@ pub(super) fn run(args: &MigrateArgs) -> Result<(), CliError> {
         .filter_map(BumpRewrite::leftover)
         .collect();
     let gates = find_bump_file_gates(&repo, &report.detections);
-    let owed_steps = owed_steps(repo.dir(), &sources, knope, &prepared.written_bump_files());
+    let owed_steps = owed_steps(repo.dir(), &sources, knope, &prepared, workspace.as_ref());
     print_steps_and_workflow(
         &Remaining {
             detections: &report.detections,
@@ -228,14 +228,37 @@ pub(super) fn run(args: &MigrateArgs) -> Result<(), CliError> {
 }
 
 /// What the migration leaves the reader beyond its own steps.
-fn owed_steps(dir: &Dir, sources: &[SourceConfig], knope: bool, files: &[BumpFile]) -> Vec<String> {
+fn owed_steps(
+    dir: &Dir,
+    sources: &[SourceConfig],
+    knope: bool,
+    prepared: &PreparedMigration,
+    workspace: Option<&Workspace>,
+) -> Vec<String> {
     let mut owed = owed_by_the_source_configs(sources);
     if knope {
         owed.extend(knope_scope_steps(dir));
     }
+    // `check --strict` refuses an unknown package before it reads a note. A
+    // project pnpm lists with no `version` is there, so its fix is the
+    // version; the rest would need tag history to tell a typo from a removal.
+    owed.extend(prepared.unknown_pairs().into_iter().map(|(source, name)| {
+        let fix = workspace
+            .and_then(|workspace| super::retired::unversioned(workspace, &name))
+            .unwrap_or_else(|| {
+                String::from(
+                    "check the name, or delete its line from the file, or the file when it names nothing else",
+                )
+            });
+        format!(
+            "- bump file `{}` names package `{name}`, which is not in the workspace; {fix}",
+            prepared.written_path(&source)
+        )
+    }));
     // A note is converted verbatim, so its headings are the reader's to fix.
     owed.extend(
-        files
+        prepared
+            .written_bump_files()
             .iter()
             .flat_map(super::preconditions::note_findings)
             .map(|finding| format!("- {finding}")),
@@ -652,12 +675,18 @@ impl PreparedMigration {
         self.bump_files()
             .into_iter()
             .map(|mut file| {
-                if let Some(rewrite) = self.rewrites.iter().find(|r| r.source == file.id) {
-                    file.id.clone_from(&rewrite.dest);
-                }
+                file.id = self.written_path(&file.id);
                 file
             })
             .collect()
+    }
+
+    /// Where the bump file read from `source` was written.
+    fn written_path(&self, source: &str) -> String {
+        self.rewrites
+            .iter()
+            .find(|rewrite| rewrite.source == source)
+            .map_or_else(|| source.to_owned(), |rewrite| rewrite.dest.clone())
     }
 
     fn unknown_pairs(&self) -> Vec<(String, String)> {
