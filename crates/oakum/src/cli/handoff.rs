@@ -51,13 +51,18 @@ fn discover_at(git: &Git, commit: &Commit, repository: &str) -> Result<Downstrea
 /// The workflow files GitHub would evaluate at `commit`: yml/yaml files
 /// directly under `.github/workflows`, with their contents. GitHub reads no
 /// subdirectories, so the recursive listing is filtered back to direct
-/// children.
+/// children, and runs nothing from a symlink (measured, OKM-714), whose blob
+/// is its target path.
 fn workflows_at(git: &Git, commit: &Commit) -> Result<Vec<(String, String)>, CliError> {
     let mut files = Vec::new();
-    for path in git.paths(Op::TreePaths {
-        commit,
-        dir: ".github/workflows",
-    })? {
+    for entry in git.tree_entries(commit, ".github/workflows")? {
+        let path = entry.path;
+        if !entry.exact {
+            return Err(CliError::unverified(format!(
+                "unverified: a workflow path at {} is not valid UTF-8",
+                commit.as_str()
+            )));
+        }
         let name = path
             .strip_prefix(".github/workflows/")
             .unwrap_or(path.as_str());
@@ -65,7 +70,7 @@ fn workflows_at(git: &Git, commit: &Commit) -> Result<Vec<(String, String)>, Cli
             && Path::new(name).extension().is_some_and(|ext| {
                 ext.eq_ignore_ascii_case("yml") || ext.eq_ignore_ascii_case("yaml")
             });
-        if !is_yaml {
+        if !is_yaml || entry.mode == "120000" {
             continue;
         }
         let text = git.text(Op::BlobText {
@@ -382,11 +387,6 @@ struct Trigger {
 }
 
 fn classify_on(text: &str) -> Result<Trigger, String> {
-    // A document that parses but is no mapping, such as a symlinked
-    // workflow's target path, has no `on:`: GitHub runs nothing from it.
-    if serde_saphyr::from_str::<Value>(text).is_ok_and(|value| !value.is_object()) {
-        return Ok(Trigger::default());
-    }
     let parsed: WorkflowFile = serde_saphyr::from_str(text).map_err(|err| err.to_string())?;
     Ok(trigger_of(parsed.on.as_ref()))
 }
@@ -533,16 +533,27 @@ mod tests {
         })
     }
 
-    const TREE_OP: &str = "ls-tree";
+    const TREE_OP: &str = "ls-tree (modes)";
     const TEXT_OP: &str = "cat-file blob";
     const LISTENER: &str = "on:\n  push:\n    tags: ['v*']\n";
+
+    /// `ls-tree -r -z` records for `paths`, each a regular file.
+    fn listed(paths: &[&str]) -> Reply {
+        Reply::said(
+            paths
+                .iter()
+                .map(|path| format!("100644 blob cafebabe\t{path}\0"))
+                .collect::<Vec<_>>()
+                .concat(),
+        )
+    }
 
     /// A `Git` whose tree at every asked commit holds one tag-listening
     /// workflow. One (listing, read) pair per expected ask.
     fn listening_tree(reads: usize) -> Git {
         Git::answering((0..reads).flat_map(|_| {
             [
-                (TREE_OP, Reply::said(".github/workflows/release.yml\0")),
+                (TREE_OP, listed(&[".github/workflows/release.yml"])),
                 (TEXT_OP, Reply::said(LISTENER)),
             ]
         }))
@@ -599,7 +610,7 @@ mod tests {
         let [aaa, _] = minted(["aaa", "bbb"]);
         let client = github::Client::at(server.base_url(), "token").expect("client");
         let git = Git::answering([
-            (TREE_OP, Reply::said(".github/workflows/publish.yml\0")),
+            (TREE_OP, listed(&[".github/workflows/publish.yml"])),
             (
                 TEXT_OP,
                 Reply::said("on:\n  workflow_dispatch:\n    inputs: {}\n"),
@@ -621,10 +632,11 @@ mod tests {
         let git = Git::answering([
             (
                 TREE_OP,
-                Reply::said(
-                    ".github/workflows/README.md\0.github/workflows/sub/nested.yml\0\
-                     .github/workflows/release.YAML\0",
-                ),
+                listed(&[
+                    ".github/workflows/README.md",
+                    ".github/workflows/sub/nested.yml",
+                    ".github/workflows/release.YAML",
+                ]),
             ),
             (TEXT_OP, Reply::said(LISTENER)),
         ]);
@@ -633,6 +645,21 @@ mod tests {
         assert_eq!(files.len(), 1, "{files:?}");
         assert_eq!(files[0].0, ".github/workflows/release.YAML");
         assert_eq!(git.asked(), [TREE_OP, TEXT_OP], "one read per yaml child");
+    }
+
+    /// A symlinked workflow's blob is its target path, which need not parse
+    /// as YAML; GitHub runs nothing from it (OKM-714), so it is never read.
+    #[test]
+    fn a_workflow_link_is_not_read() {
+        let [aaa, _] = minted(["aaa", "bbb"]);
+        let git = Git::answering([(
+            TREE_OP,
+            Reply::said("120000 blob cafebabe\t.github/workflows/ci.yml\0"),
+        )]);
+
+        let files = super::workflows_at(&git, &aaa).expect("read");
+        assert!(files.is_empty(), "{files:?}");
+        assert_eq!(git.asked(), [TREE_OP], "the link's blob is not read");
     }
 
     /// The event decides what `head_branch` must prove: push and create both
@@ -864,20 +891,6 @@ mod tests {
     #[test]
     fn unreadable_on_is_an_error() {
         assert!(classify_on("on: [\n").is_err());
-    }
-
-    /// A symlinked workflow's blob is its target path, which GitHub parses
-    /// and runs nothing from (OKM-714).
-    #[test]
-    fn a_workflow_link_listens_for_nothing() {
-        let files = vec![(
-            String::from(".github/workflows/ci.yml"),
-            String::from("../../ci/linked.yml"),
-        )];
-        assert_eq!(
-            super::classify_workflows(files, "o/r").expect("classified"),
-            super::Downstream::None
-        );
     }
 
     #[test]

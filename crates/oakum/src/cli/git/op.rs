@@ -414,6 +414,12 @@ pub(in crate::cli) enum Op<'a> {
         commit: &'a Commit,
         dir: &'a str,
     },
+    /// [`Self::TreePaths`] with each entry as `<mode> <type> <object>\t<path>`,
+    /// so a symlink (mode `120000`) can be told from a file.
+    TreeEntries {
+        commit: &'a Commit,
+        dir: &'a str,
+    },
     BlobText {
         commit: &'a Commit,
         path: &'a str,
@@ -1056,6 +1062,21 @@ impl<'a> Op<'a> {
                 operand: Some(format!("{}:{dir}", commit.as_str())),
                 input: None,
             },
+            Self::TreeEntries { commit, dir } => OpShape {
+                argv: vec![
+                    String::from("ls-tree"),
+                    String::from("-r"),
+                    String::from("-z"),
+                    commit.as_str().to_owned(),
+                    String::from("--"),
+                    format!("{dir}/"),
+                ],
+                spec: Spec::LOOK,
+                name: "ls-tree (modes)",
+                contact: None,
+                operand: Some(format!("{}:{dir}", commit.as_str())),
+                input: None,
+            },
             Self::ManifestsNaming { commit, name } => OpShape {
                 argv: vec![
                     String::from("grep"),
@@ -1554,7 +1575,7 @@ mod tests {
     /// How many operations `Op` declares. The table below states one row for
     /// each, so a new variant cannot compile into the table without its axes,
     /// and `every_variant_is_listed_in_every` ties the count back to the enum.
-    const OPERATIONS: usize = 54;
+    const OPERATIONS: usize = 55;
 
     type Row = (
         Op<'static>,
@@ -1823,6 +1844,17 @@ mod tests {
             ),
             (
                 Op::TreePaths {
+                    commit: fixture_commit(),
+                    dir: ".github/workflows",
+                },
+                Verification,
+                None,
+                Sometimes,
+                None,
+                false,
+            ),
+            (
+                Op::TreeEntries {
                     commit: fixture_commit(),
                     dir: ".github/workflows",
                 },

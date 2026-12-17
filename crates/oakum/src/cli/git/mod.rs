@@ -989,7 +989,24 @@ impl Git {
     /// The operation's own outcome class, a tree a partial clone lacks among
     /// them, or a reply oakum cannot frame.
     pub(super) fn tree_files(&self, commit: &Commit) -> Result<Vec<TreeFile>, CliError> {
-        let shape = Op::TreeFiles { commit }.shape();
+        self.tree_records(Op::TreeFiles { commit })
+    }
+
+    /// Every entry under `dir` in `commit`'s tree, with its mode.
+    ///
+    /// # Errors
+    ///
+    /// The operation's own outcome class, or a reply oakum cannot frame.
+    pub(super) fn tree_entries(
+        &self,
+        commit: &Commit,
+        dir: &str,
+    ) -> Result<Vec<TreeFile>, CliError> {
+        self.tree_records(Op::TreeEntries { commit, dir })
+    }
+
+    fn tree_records(&self, op: Op<'_>) -> Result<Vec<TreeFile>, CliError> {
+        let shape = op.shape();
         let stdout = self.checked(&shape, Reads::Text)?.stdout;
         stdout
             .split(|byte| *byte == 0)
