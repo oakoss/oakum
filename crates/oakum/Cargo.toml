@@ -95,6 +95,9 @@ oakum = { path = ".", features = ["schema"] }
 # `tests/it/no_std_probe.rs` imports a `plan` submodule through the probe, so
 # the compiler checks the probe's `#[path]` mounts the real module tree.
 plan-no-std = { path = "../plan-no-std" }
+# `tests/it/renovate_managers.rs` runs Renovate's regex managers against the files they
+# read, rather than a hand copy of their patterns.
+regex = "1"
 # `tests/it/cargo_lockfile.rs` builds `CargoLockBump` against the same type
 # `version` will pass in.
 semver = "1"

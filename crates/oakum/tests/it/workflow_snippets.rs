@@ -1,5 +1,5 @@
-//! The workflow YAML a reader pastes, through the jactionlint `mise run check`
-//! runs on `.github/workflows`, under the same `.github/jactionlint.yaml`: every
+//! The workflow YAML a reader pastes, through the arbitre `mise run check`
+//! runs on `.github/workflows`, under the same `.github/arbitre.yaml`: every
 //! ```` ```yaml ```` block in `docs/guide/`, and the workflow `oakum init`
 //! prints. A documented pattern that stops linting fails here, not in the
 //! repository that copied it.
@@ -27,7 +27,7 @@ use support::fixture::{fake_git_dir_repo, mock_release_pin, oakum, plain_repo};
 /// call. Each would otherwise flag every snippet.
 const NOT_HELD_TO: [&str; 2] = ["concurrency-limits", "missing-timeout"];
 
-/// Files whose YAML the guides show and jactionlint does not read. A workflow
+/// Files whose YAML the guides show and arbitre does not read. A workflow
 /// headed `# release.yml` is still linted: only these names are skipped.
 const NOT_WORKFLOWS: [&str; 1] = ["pnpm-workspace.yaml"];
 
@@ -135,10 +135,10 @@ fn as_workflow(name: &str, block: &str) -> Option<String> {
     Some(workflow)
 }
 
-/// jactionlint over `files`, named relative to `dir`, minus [`NOT_HELD_TO`].
+/// arbitre over `files`, named relative to `dir`, minus [`NOT_HELD_TO`].
 fn lint(dir: &Path, files: &[String]) -> Vec<Finding> {
-    let config = support::workspace_root().join(".github/jactionlint.yaml");
-    let mut command = support::command_on_path("jactionlint");
+    let config = support::workspace_root().join(".github/arbitre.yaml");
+    let mut command = support::command_on_path("arbitre");
     command
         .current_dir(dir)
         .args([
@@ -157,25 +157,26 @@ fn lint(dir: &Path, files: &[String]) -> Vec<Finding> {
         .args(files)
         .output()
         .unwrap_or_else(|err| {
-            panic!("jactionlint did not run ({err}); run the suite through `mise run test`")
+            panic!("arbitre did not run ({err}); run the suite through `mise run test`")
         });
     // 0 is clean and 1 is findings; anything else is a run that did not lint.
     assert!(
         matches!(output.status.code(), Some(0 | 1)),
-        "jactionlint {}: {}",
+        "arbitre {}: {}",
         output.status,
         String::from_utf8_lossy(&output.stderr)
     );
     let report: Vec<Value> = serde_json::from_slice(&output.stdout).unwrap_or_else(|err| {
         panic!(
-            "jactionlint printed no JSON report ({err}): {}",
-            String::from_utf8_lossy(&output.stdout)
+            "arbitre printed no JSON report ({err}): {}\nstderr: {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
         )
     });
     assert_eq!(
         output.status.code() == Some(1),
         !report.is_empty(),
-        "jactionlint's exit code disagrees with its report: {report:?}"
+        "arbitre's exit code disagrees with its report: {report:?}"
     );
     report
         .iter()
@@ -197,7 +198,7 @@ fn listing(findings: &[Finding]) -> String {
 }
 
 #[test]
-fn every_workflow_snippet_in_the_guides_passes_jactionlint() {
+fn every_workflow_snippet_in_the_guides_passes_arbitre() {
     let dir = plain_repo("workflow-snippets", "guides");
     let mut files = Vec::new();
     for (name, block) in guide_blocks() {
@@ -215,13 +216,13 @@ fn every_workflow_snippet_in_the_guides_passes_jactionlint() {
     let findings = lint(&dir, &files);
     assert!(
         findings.is_empty(),
-        "guide snippets fail jactionlint (files are `<guide>-L<first line of the block>.yml`):\n{}",
+        "guide snippets fail arbitre (files are `<guide>-L<first line of the block>.yml`):\n{}",
         listing(&findings)
     );
 }
 
 /// Every guide snippet passes, so a wrapper that dropped its block would pass
-/// too: one broken block of each shape must reach jactionlint and fail it.
+/// too: one broken block of each shape must reach arbitre and fail it.
 #[test]
 fn a_broken_snippet_of_each_shape_fails() {
     let unpinned = "- uses: actions/checkout@v4\n";
@@ -262,7 +263,7 @@ fn a_broken_snippet_of_each_shape_fails() {
             findings
                 .iter()
                 .any(|finding| finding.file.ends_with(file.as_str())),
-            "{file} reached jactionlint broken and passed:\n{}",
+            "{file} reached arbitre broken and passed:\n{}",
             listing(&findings)
         );
     }
@@ -320,7 +321,7 @@ fn production_shaped_pins() -> MockServer {
 }
 
 #[test]
-fn the_workflow_init_prints_passes_jactionlint() {
+fn the_workflow_init_prints_passes_arbitre() {
     let server = production_shaped_pins();
     let dir = plain_repo("workflow-snippets", "init");
     let shapes: [(&str, &[&str]); 3] = [
@@ -364,7 +365,7 @@ fn the_workflow_init_prints_passes_jactionlint() {
         let findings = lint(&dir, &[file]);
         assert!(
             findings.is_empty(),
-            "the {label} workflow `init` prints fails jactionlint:\n{}",
+            "the {label} workflow `init` prints fails arbitre:\n{}",
             listing(&findings)
         );
     }

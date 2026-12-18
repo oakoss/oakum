@@ -310,7 +310,7 @@ fn the_declared_floor_equals_the_pinned_toolchain() {
 
 /// `ci-summary` gates on the jobs in its `needs`, so a job missing from that list
 /// runs and is ignored. The loud direction is covered — naming a deleted job in
-/// `needs` is a GitHub config error jactionlint catches — but adding a job and
+/// `needs` is a GitHub config error arbitre catches — but adding a job and
 /// forgetting to gate it fails nowhere.
 #[test]
 fn the_ci_summary_gates_on_every_other_job() {
@@ -856,7 +856,7 @@ fn folded_expression(text: &str, marker: &str, key: &str, path: &Path) -> String
 
 /// Every site that exempts the version pull request carries the whole identity
 /// test, and the gate's allowlist is its exact negation over exactly those jobs.
-/// `jactionlint` and `dprint` accept a condition with a clause deleted, an
+/// `arbitre` and `dprint` accept a condition with a clause deleted, an
 /// operator inverted, or a branch literal renamed, so this is the only thing
 /// standing between a reworded guard and a green `CI Summary` over jobs that
 /// never ran.
@@ -1534,70 +1534,5 @@ fn the_print_guard_names_each_shape_it_was_measured_to_miss() {
         named("fn a() {\n    // println!(\"gone\")\n    let printed = true;\n}\n"),
         Vec::<usize>::new(),
         "a comment and a word are not invocations"
-    );
-}
-
-/// Renovate bumps the install-action pin oakum prints only while its regex
-/// manager still finds the constant, and a move or rename stops the bumps
-/// without a word.
-#[test]
-fn renovate_still_finds_the_baked_install_action_pin() {
-    let root = support::workspace_root();
-    let config: serde_json::Value = serde_json::from_str(
-        &std::fs::read_to_string(root.join(".github/renovate.json")).expect("renovate.json"),
-    )
-    .expect("renovate.json is JSON");
-    let manager = config["customManagers"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|manager| manager["depNameTemplate"] == "taiki-e/install-action")
-        .expect("a custom manager for taiki-e/install-action");
-    let path = manager["managerFilePatterns"][0]
-        .as_str()
-        .and_then(|pattern| pattern.strip_prefix("/(^|/)"))
-        .and_then(|pattern| pattern.strip_suffix("$/"))
-        .expect("an anchored file pattern")
-        .replace("\\.", ".");
-    let pattern = manager["matchStrings"][0].as_str().expect("a match string");
-    let (anchor, rest) = pattern
-        .split_once("(?<currentDigest>[0-9a-f]{40})")
-        .expect("a match string capturing a 40-hex commit");
-    let (between, tail) = rest
-        .split_once(r#"(?<currentValue>v[^"]+)"#)
-        .expect("a match string whose tag runs to a quote");
-    let source =
-        std::fs::read_to_string(root.join(&path)).unwrap_or_else(|err| panic!("{path}: {err}"));
-    let start = source
-        .find(anchor)
-        .unwrap_or_else(|| panic!("{path} no longer holds `{anchor}`"))
-        + anchor.len();
-    let digest = source.get(start..start + 40).unwrap_or_default();
-    assert!(
-        digest
-            .bytes()
-            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-            && digest.len() == 40,
-        "{path}: `{digest}` is not a full commit SHA"
-    );
-    let value_start = start + 40 + between.len();
-    assert_eq!(
-        &source[start + 40..value_start],
-        between,
-        "{path}: the text between the commit and the tag no longer matches"
-    );
-    let end = value_start
-        + source[value_start..]
-            .find('"')
-            .expect("the pin's closing quote");
-    let tag = &source[value_start..end];
-    if let Err(err) = tag.strip_prefix('v').map_or(Err(None), |version| {
-        semver::Version::parse(version).map_err(Some)
-    }) {
-        panic!("{path}: `{tag}` is not a release tag: {err:?}");
-    }
-    assert!(
-        source[end..].starts_with(tail),
-        "{path}: the text after the pin no longer matches `{tail}`"
     );
 }
