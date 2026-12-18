@@ -1293,6 +1293,7 @@ dependencies = [
  "oakum",
  "plan-no-std",
  "pulldown-cmark",
+ "regex",
  "reqwest",
  "rustix",
  "saphyr-parser",

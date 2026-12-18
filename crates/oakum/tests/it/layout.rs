@@ -1601,3 +1601,87 @@ fn renovate_still_finds_the_baked_install_action_pin() {
         "{path}: the text after the pin no longer matches `{tail}`"
     );
 }
+
+/// Renovate's mise manager has no packslip backend, so the arbitre pin is
+/// bumped only while its regex manager still finds that one pin: a requoted
+/// key, a pattern that misses the file, or a commented copy of the pin stops
+/// or splits the bumps without a word. The manager's own patterns run here.
+#[test]
+fn renovate_still_finds_the_arbitre_pin() {
+    let root = support::workspace_root();
+    let config: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(root.join(".github/renovate.json")).expect("renovate.json"),
+    )
+    .expect("renovate.json is JSON");
+    let dep = "jdx/arbitre";
+    let manager = config["customManagers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|manager| manager["depNameTemplate"] == dep)
+        .expect("a custom manager for jdx/arbitre");
+    // Renovate writes file patterns as `/…/` regex literals.
+    let files = manager["managerFilePatterns"][0]
+        .as_str()
+        .and_then(|pattern| pattern.strip_prefix('/')?.strip_suffix('/'))
+        .expect("a /…/ file pattern");
+    assert!(
+        regex::Regex::new(files)
+            .expect("file pattern")
+            .is_match(".mise.toml"),
+        "`{files}` no longer matches .mise.toml"
+    );
+    let source = std::fs::read_to_string(root.join(".mise.toml")).expect(".mise.toml");
+    let matches = manager["matchStrings"][0].as_str().expect("a match string");
+    let found = regex::Regex::new(matches)
+        .expect("match string")
+        .captures_iter(&source)
+        .map(|capture| {
+            capture
+                .name("currentValue")
+                .expect("a currentValue")
+                .as_str()
+        })
+        .collect::<Vec<_>>();
+    let [version] = found.as_slice() else {
+        panic!(
+            ".mise.toml holds {} arbitre pins Renovate reads, not 1: {found:?}",
+            found.len()
+        );
+    };
+    let tools: toml::Table = toml::from_str(&source).expect(".mise.toml is TOML");
+    let pinned = tools
+        .get("tools")
+        .and_then(toml::Value::as_table)
+        .into_iter()
+        .flatten()
+        .filter(|(key, _)| key.ends_with(&format!("/{dep}")))
+        .map(|(_, value)| value.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        pinned,
+        [Some(*version)],
+        "the pin Renovate reads is not [tools]'s one {dep} pin"
+    );
+    semver::Version::parse(version)
+        .unwrap_or_else(|err| panic!("`{version}` is not a release version: {err}"));
+    let tags = regex::Regex::new(
+        manager["extractVersionTemplate"]
+            .as_str()
+            .expect("an extractVersionTemplate"),
+    )
+    .expect("extractVersionTemplate");
+    for tag in [format!("v{version}"), (*version).to_owned()] {
+        assert_eq!(
+            tags.captures(&tag)
+                .and_then(|capture| capture.name("version"))
+                .map(|v| v.as_str()),
+            Some(*version),
+            "extractVersionTemplate does not read `{tag}`"
+        );
+    }
+    assert!(
+        !tags.is_match("arbitre-core-v0.0.1"),
+        "extractVersionTemplate accepts a crate tag as a release"
+    );
+}
