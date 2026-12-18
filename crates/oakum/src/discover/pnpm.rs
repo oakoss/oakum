@@ -317,7 +317,7 @@ mod tests {
     fn escaped_windows_member_path_is_not_an_invalid_escape() {
         let repo = scratch("win-json-escaped");
         let json = r#"[{"name":"pkg","version":"1.0.0","path":"D:\\a\\oakum"}]"#;
-        let err = workspace_from_pnpm_list(json, &repo).expect_err("missing member");
+        let err = discover_listed(json, &repo).expect_err("missing member");
         assert!(!err.to_string().contains("invalid escape"), "{err}");
     }
 
@@ -325,7 +325,7 @@ mod tests {
     fn unescaped_windows_member_path_is_invalid_json() {
         let repo = scratch("win-json-display");
         let json = r#"[{"name":"pkg","version":"1.0.0","path":"D:\a\oakum"}]"#;
-        let err = workspace_from_pnpm_list(json, &repo).expect_err("json");
+        let err = discover_listed(json, &repo).expect_err("json");
         assert!(matches!(err, DiscoverError::Json(_)), "{err}");
     }
 
@@ -791,7 +791,7 @@ mod tests {
             json_path(&outside),
             json_path(&inside)
         );
-        let err = workspace_from_pnpm_list(&json, &repo).expect_err("versionless outside");
+        let err = discover_listed(&json, &repo).expect_err("versionless outside");
         assert!(
             matches!(err, DiscoverError::WorkspaceRootOutsideRepository { .. }),
             "{err}"
@@ -1119,7 +1119,7 @@ mod tests {
             json_path(&pkg),
             json_path(&app)
         );
-        let err = workspace_from_pnpm_list(&json, &repo).expect_err("malformed npm");
+        let err = discover_listed(&json, &repo).expect_err("malformed npm");
         assert!(matches!(err, DiscoverError::Range { .. }), "{err}");
     }
 
@@ -1135,7 +1135,7 @@ mod tests {
                 r#"[{{{name}"version":"1.0.0","path":{}}}]"#,
                 json_path(&member)
             );
-            let err = workspace_from_pnpm_list(&json, &repo).expect_err("nameless member");
+            let err = discover_listed(&json, &repo).expect_err("nameless member");
             let message = err.to_string();
             assert!(
                 matches!(err, DiscoverError::InvalidMetadata { .. })
@@ -1168,7 +1168,7 @@ mod tests {
             json_path(&repo.join("one")),
             json_path(&repo.join("two"))
         );
-        let err = workspace_from_pnpm_list(&json, &repo).expect_err("duplicate name");
+        let err = discover_listed(&json, &repo).expect_err("duplicate name");
         assert!(
             err.to_string()
                 .contains("duplicate package name @oakum/dup"),
@@ -1188,7 +1188,7 @@ mod tests {
             r#"[{{"name":"@oakum/private","path":{}}}]"#,
             json_path(&member)
         );
-        let err = workspace_from_pnpm_list(&json, &repo).expect_err("no versioned packages");
+        let err = discover_listed(&json, &repo).expect_err("no versioned packages");
         assert!(err.to_string().contains("no versioned packages"), "{err}");
     }
 
@@ -1197,7 +1197,7 @@ mod tests {
     #[test]
     fn a_versioned_entry_without_a_path_is_refused() {
         let repo = scratch("versioned-no-path");
-        let err = workspace_from_pnpm_list(r#"[{"name":"@oakum/ghost","version":"1.0.0"}]"#, &repo)
+        let err = discover_listed(r#"[{"name":"@oakum/ghost","version":"1.0.0"}]"#, &repo)
             .expect_err("missing path");
         assert!(
             err.to_string()
@@ -1365,7 +1365,7 @@ mod tests {
             json_path(&pkg),
             json_path(&app)
         );
-        let err = workspace_from_pnpm_list(&json, &repo).expect_err("no yaml");
+        let err = discover_listed(&json, &repo).expect_err("no yaml");
         assert!(
             matches!(
                 err,
@@ -1405,7 +1405,7 @@ mod tests {
             json_path(&pkg),
             json_path(&app)
         );
-        let err = workspace_from_pnpm_list(&json, &repo).expect_err("bad yaml");
+        let err = discover_listed(&json, &repo).expect_err("bad yaml");
         assert!(
             matches!(err, DiscoverError::InvalidMetadata { .. }),
             "{err}"
@@ -1440,7 +1440,7 @@ mod tests {
             json_path(&pkg),
             json_path(&dep)
         );
-        let workspace = workspace_from_pnpm_list(&json, &repo).expect("discover");
+        let workspace = discover_listed(&json, &repo).expect("discover");
         let edge = workspace
             .get(&PackageId::new(Ecosystem::Npm, "@oakum/pkg"))
             .expect("pkg")
@@ -1473,7 +1473,7 @@ mod tests {
             r#"[{{"name":"@oakum/pkg","version":"1.0.0","path":{}}}]"#,
             json_path(&pkg)
         );
-        let err = workspace_from_pnpm_list(&json, &repo).expect_err("dual default");
+        let err = discover_listed(&json, &repo).expect_err("dual default");
         assert!(
             matches!(err, DiscoverError::InvalidMetadata { .. }),
             "{err}"
@@ -1500,7 +1500,7 @@ mod tests {
             r#"[{{"name":"@oakum/pkg","version":"1.0.0","path":{}}}]"#,
             json_path(&pkg)
         );
-        let err = workspace_from_pnpm_list(&json, &repo).expect_err("null named");
+        let err = discover_listed(&json, &repo).expect_err("null named");
         assert!(
             matches!(err, DiscoverError::InvalidMetadata { .. }),
             "{err}"
@@ -1527,7 +1527,7 @@ mod tests {
             r#"[{{"name":"@oakum/pkg","version":"1.0.0","path":{}}}]"#,
             json_path(&pkg)
         );
-        let err = workspace_from_pnpm_list(&json, &repo).expect_err("null pinned");
+        let err = discover_listed(&json, &repo).expect_err("null pinned");
         assert!(
             matches!(err, DiscoverError::InvalidMetadata { .. }),
             "{err}"
@@ -1577,7 +1577,7 @@ mod tests {
             json_path(&b),
             json_path(&member)
         );
-        workspace_from_pnpm_list(&json, &repo)
+        discover_listed(&json, &repo)
             .expect("discover")
             .get(&PackageId::new(Ecosystem::Npm, "b"))
             .expect("b")
@@ -1789,7 +1789,7 @@ mod tests {
             json_path(&pkg),
             json_path(&core)
         );
-        let workspace = workspace_from_pnpm_list(&json, &repo).expect("discover");
+        let workspace = discover_listed(&json, &repo).expect("discover");
         let edge = workspace
             .get(&PackageId::new(Ecosystem::Npm, "@oakum/pkg"))
             .expect("pkg")
@@ -1823,7 +1823,7 @@ mod tests {
             r#"[{{"name":"@oakum/pkg","version":"1.0.0","path":{}}}]"#,
             json_path(&pkg)
         );
-        let workspace = workspace_from_pnpm_list(&json, &repo).expect("discover");
+        let workspace = discover_listed(&json, &repo).expect("discover");
         let pkg = workspace
             .get(&PackageId::new(Ecosystem::Npm, "@oakum/pkg"))
             .expect("pkg");
@@ -1849,7 +1849,7 @@ mod tests {
             r#"[{{"name":"@oakum/pkg","version":"1.0.0","path":{}}}]"#,
             json_path(&pkg)
         );
-        let err = workspace_from_pnpm_list(&json, &repo).expect_err("missing external");
+        let err = discover_listed(&json, &repo).expect_err("missing external");
         assert!(
             matches!(err, DiscoverError::UnresolvedCatalog { .. }),
             "{err}"
@@ -1880,7 +1880,7 @@ mod tests {
             r#"[{{"name":"@oakum/escaped","version":"1.0.0","path":{}}}]"#,
             json_path(&outside)
         );
-        let err = workspace_from_pnpm_list(&json, &repo).expect_err("outside member");
+        let err = discover_listed(&json, &repo).expect_err("outside member");
         assert!(
             matches!(err, DiscoverError::WorkspaceRootOutsideRepository { .. }),
             "{err}"
@@ -1899,7 +1899,7 @@ mod tests {
             r#"[{{"name":"@oakum/escaped","version":"1.0.0","path":{}}}]"#,
             json_path(&escaped)
         );
-        let err = workspace_from_pnpm_list(&json, &repo).expect_err("dotdot escape");
+        let err = discover_listed(&json, &repo).expect_err("dotdot escape");
         assert!(
             matches!(err, DiscoverError::WorkspaceRootOutsideRepository { .. }),
             "{err}"
@@ -2114,10 +2114,7 @@ mod tests {
 
     /// What `discover_pnpm` builds once pnpm has listed `json`, for a
     /// workspace rooted at `repo`.
-    fn workspace_from_pnpm_list(
-        json: &str,
-        repo: impl AsRef<Path>,
-    ) -> Result<Workspace, DiscoverError> {
+    fn discover_listed(json: &str, repo: impl AsRef<Path>) -> Result<Workspace, DiscoverError> {
         let repo = normalize_for_containment(repo.as_ref())?;
         let catalogs = load_catalogs_at(&repo)?;
         let entries: Vec<ListEntry> = serde_json::from_str(json)?;

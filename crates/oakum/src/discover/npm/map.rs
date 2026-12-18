@@ -119,7 +119,7 @@ fn set_aside(manifest: &PackageManifest, kind: NpmKind, key: &str) -> bool {
 
 /// The workspace projects `manifest` takes at runtime, by name. An entry
 /// [`classify`] cannot read is no edge, as a non-member is.
-pub(in crate::discover) fn runtime_links(
+pub(super) fn runtime_links(
     owner: &str,
     manifest: &PackageManifest,
     members: &BTreeMap<String, Version>,
@@ -442,7 +442,7 @@ fn parse_workspace_protocol(
 
 #[derive(Debug, Default)]
 pub(in crate::discover) struct CatalogTable {
-    pub(in crate::discover) path: Option<PathBuf>,
+    pub(super) path: Option<PathBuf>,
     default: BTreeMap<String, String>,
     named: BTreeMap<String, BTreeMap<String, String>>,
 }

@@ -48,6 +48,10 @@ pub(in crate::discover) fn workspace_from_projects(
 /// not `package.json`: pnpm tries `package.json`, `package.json5`, then
 /// `package.yaml`, passing over one that is not a file, and lists a project read
 /// from either of the last two with no name or version.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "stats each listed project's manifest files"
+)]
 pub(in crate::discover) fn unread_manifests(
     entries: &[ListEntry],
     repository_root: &Path,
@@ -232,6 +236,10 @@ pub(in crate::discover) fn workspace_from_packages(
     Ok(workspace)
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "reads a listed project's package.json for its edges"
+)]
 fn read_package_json(package_dir: &Path) -> Result<PackageManifest, DiscoverError> {
     let path = package_dir.join("package.json");
     let text = fs::read_to_string(&path).map_err(|source| DiscoverError::Io {

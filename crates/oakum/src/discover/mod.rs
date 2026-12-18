@@ -49,8 +49,4 @@ pub use cargo::{
 pub use error::DiscoverError;
 pub use pnpm::{discover_pnpm, pnpm_version};
 
-#[expect(
-    clippy::disallowed_methods,
-    reason = "reads each listed project's package.json for its edges"
-)]
 mod npm;
