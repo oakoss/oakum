@@ -33,6 +33,7 @@ mod prettier_oracle;
 mod reachable_tags;
 mod release_assets;
 mod release_cli;
+mod renovate_managers;
 mod require_signed_commits;
 mod status_cli;
 mod tag_drift;
