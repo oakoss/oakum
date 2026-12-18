@@ -53,18 +53,37 @@ pub fn discover_pnpm(
         None => repo_relative(&normalize_for_containment(package_dir)?, &repository_root)?,
     };
     let entries: Vec<ListEntry> = serde_json::from_str(&json)?;
-    let packages = packages_from_list_entries(&entries, &repository_root)?;
-    let (pass_through, unread) = match &workspace_dir {
+    workspace_from_projects(
+        &entries,
+        workspace_dir.as_deref(),
+        lock_dir,
+        &catalogs,
+        &repository_root,
+    )
+}
+
+/// The workspace a project list describes, whoever listed it: `workspace_dir`
+/// is the workspace's root, `None` for a lone package, and `lock_dir` where
+/// its lockfile sits, repository-relative.
+fn workspace_from_projects(
+    entries: &[ListEntry],
+    workspace_dir: Option<&Path>,
+    lock_dir: String,
+    catalogs: &CatalogTable,
+    repository_root: &Path,
+) -> Result<Workspace, DiscoverError> {
+    let packages = packages_from_list_entries(entries, repository_root)?;
+    let (pass_through, unread) = match workspace_dir {
         Some(dir) => (
-            pass_through(&entries, &repository_root, dir, &catalogs, &packages)?,
-            unread_manifests(&entries, &repository_root, dir)?,
+            pass_through(entries, repository_root, dir, catalogs, &packages)?,
+            unread_manifests(entries, repository_root, dir)?,
         ),
         None => (Vec::new(), Vec::new()),
     };
     Ok(
-        workspace_from_packages(packages, &catalogs, &repository_root)?
+        workspace_from_packages(packages, catalogs, repository_root)?
             .with_pnpm_lock_dir(lock_dir)
-            .with_pnpm_projects(list_projects(&json, &repository_root)?)
+            .with_pnpm_projects(list_projects(entries, repository_root)?)
             .with_pass_through(pass_through)?
             .with_unread_manifests(unread),
     )
@@ -168,10 +187,12 @@ fn pass_through(
     Ok(projects)
 }
 
-/// Every project `pnpm list` reports, versioned or not: pnpm has already
-/// applied the workspace globs and their `!` exclusions.
-fn list_projects(json: &str, repository_root: &Path) -> Result<Vec<String>, DiscoverError> {
-    let entries: Vec<ListEntry> = serde_json::from_str(json)?;
+/// Every listed project, versioned or not: the list has already applied the
+/// workspace globs and their `!` exclusions.
+fn list_projects(
+    entries: &[ListEntry],
+    repository_root: &Path,
+) -> Result<Vec<String>, DiscoverError> {
     let mut projects = Vec::new();
     for path in entries.iter().filter_map(|entry| entry.path.as_deref()) {
         let path = normalize_for_containment(Path::new(path))?;
