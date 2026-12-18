@@ -222,8 +222,8 @@ impl fmt::Display for DiscoverError {
 
 impl DiscoverError {
     /// A child whose answer never arrived, or that never ran because the
-    /// deadline itself was malformed, or a walk that could not read where it
-    /// had to look: the look did not happen, which is not
+    /// deadline itself was malformed, or `workspaces` discovery that could not
+    /// read where it had to look: the look did not happen, which is not
     /// the same as a look that found a problem. Git's children class the same
     /// failures the same way.
     #[must_use]
