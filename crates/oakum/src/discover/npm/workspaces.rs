@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use super::globs::{Dialect, Glob, Segment, Workspaces};
+use super::globs::{Dialect, Glob, Segment, Spelling, Workspaces};
 use crate::discover::DiscoverError;
 
 /// A `workspaces` field: a list, or `{ packages }` with `nohoist` ignored;
@@ -64,15 +64,15 @@ pub fn workspace_members<E: From<DiscoverError>>(
     let mut pending = vec![(root.clone(), entries.to_vec(), vec![root])];
     while let Some((root, entries, roots)) = pending.pop() {
         let workspaces = Workspaces::parse(&entries, dialect)?;
-        for member in walk(&root, &workspaces, follow)? {
-            if dialect == Dialect::YarnBerry {
-                let manifest = member.join("package.json");
-                let bytes = fs::read(&manifest).map_err(|source| DiscoverError::Unread {
-                    path: manifest.clone(),
-                    source,
-                })?;
-                let value = parse_manifest(&bytes, &manifest)?;
-                if let Some(nested) = workspaces_field(&value, &manifest)? {
+        // Every pattern is walked, its links judged, before any member's own
+        // manifest is read.
+        let mut found = Vec::new();
+        for glob in workspaces.includes() {
+            found.extend(expand(&root, glob, &workspaces, follow)?);
+        }
+        for member in found {
+            if workspaces.rules().nested {
+                if let Some(nested) = manifest_workspaces(&member)? {
                     let real = canonical(&member)?;
                     if roots.iter().any(|dir| dir.starts_with(&real)) {
                         return Err(DiscoverError::WorkspacesLinkLoop { link: member }.into());
@@ -96,19 +96,21 @@ pub fn workspace_members<E: From<DiscoverError>>(
 ///
 /// The manifest does not read or parse, or its field is malformed.
 pub fn root_workspaces(root: &Path) -> Result<Option<Vec<String>>, DiscoverError> {
-    let manifest = root.join("package.json");
+    manifest_workspaces(root)
+}
+
+/// The `workspaces` list of the `package.json` in `dir`.
+fn manifest_workspaces(dir: &Path) -> Result<Option<Vec<String>>, DiscoverError> {
+    let manifest = dir.join("package.json");
     let bytes = fs::read(&manifest).map_err(|source| DiscoverError::Unread {
         path: manifest.clone(),
         source,
     })?;
-    let value = parse_manifest(&bytes, &manifest)?;
+    let value: Value =
+        serde_json::from_slice(&bytes).map_err(|err| DiscoverError::InvalidMetadata {
+            message: format!("{}: {err}", manifest.display()),
+        })?;
     workspaces_field(&value, &manifest)
-}
-
-fn parse_manifest(bytes: &[u8], manifest: &Path) -> Result<Value, DiscoverError> {
-    serde_json::from_slice(bytes).map_err(|err| DiscoverError::InvalidMetadata {
-        message: format!("{}: {err}", manifest.display()),
-    })
 }
 
 fn canonical(path: &Path) -> Result<PathBuf, DiscoverError> {
@@ -118,20 +120,9 @@ fn canonical(path: &Path) -> Result<PathBuf, DiscoverError> {
     })
 }
 
-fn walk<E: From<DiscoverError>>(
-    root: &Path,
-    workspaces: &Workspaces,
-    follow: &mut impl FnMut(&Path) -> Result<(), E>,
-) -> Result<Vec<PathBuf>, E> {
-    let mut found = Vec::new();
-    for glob in workspaces.includes() {
-        found.extend(expand(root, glob, workspaces, follow)?);
-    }
-    Ok(found)
-}
-
 /// One directory a pattern's walk has reached, the segment it matches next,
-/// and (Berry only) the real directories the walk entered to reach it.
+/// and (where `**` goes through links) the real directories the walk entered
+/// to reach it.
 struct Reached {
     dir: PathBuf,
     names: Vec<String>,
@@ -139,26 +130,23 @@ struct Reached {
     chain: Vec<PathBuf>,
 }
 
-/// One pattern expanded as each manager's glob library expands it, measured:
-/// `**` carries on through a link only for Berry (npm's and Classic's match
-/// the rest of the pattern inside it), Berry never lists a wildcard pattern's
-/// base, and npm skips a directory named `node_modules`.
+/// One pattern expanded as the manager's glob library expands it; a name or
+/// `*` segment goes through a directory link for every manager, and where `**`
+/// does not carry on through one, the rest of the pattern matches inside it.
 fn expand<E: From<DiscoverError>>(
     root: &Path,
     glob: &Glob,
     workspaces: &Workspaces,
     follow: &mut impl FnMut(&Path) -> Result<(), E>,
 ) -> Result<Vec<PathBuf>, E> {
-    let dialect = workspaces.dialect();
-    let berry = dialect == Dialect::YarnBerry;
+    let rules = workspaces.rules();
     let segments = glob.segments();
-    let base = glob.base_len();
     let mut found = Vec::new();
     let mut pending = vec![Reached {
         dir: root.to_path_buf(),
         names: Vec::new(),
         at: 0,
-        chain: if berry {
+        chain: if rules.deep_through_links {
             vec![canonical(root)?]
         } else {
             Vec::new()
@@ -173,11 +161,13 @@ fn expand<E: From<DiscoverError>>(
     {
         let Some(segment) = segments.get(at) else {
             let shown: Vec<&str> = names.iter().map(String::as_str).collect();
-            let at_base = names.is_empty() || berry && base < segments.len() && names.len() <= base;
-            if !at_base && !workspaces.excludes(&shown) && holds_manifest(&dir, follow)? {
-                found.push(match dialect {
-                    Dialect::Npm => canonical(&dir)?,
-                    Dialect::YarnBerry | Dialect::YarnClassic => dir,
+            if workspaces.lists_at(glob, names.len())
+                && !workspaces.excludes(&shown)
+                && holds_manifest(&dir, follow)?
+            {
+                found.push(match rules.spelling {
+                    Spelling::RealPath => canonical(&dir)?,
+                    Spelling::LinkPath => dir,
                 });
             }
             continue;
@@ -196,7 +186,7 @@ fn expand<E: From<DiscoverError>>(
             None => wildcard_children(&dir, segment)?,
         };
         for (path, name) in children {
-            if dialect == Dialect::Npm && name == "node_modules" {
+            if rules.skips_named_node_modules && name == "node_modules" {
                 continue;
             }
             let kind = match fs::symlink_metadata(&path) {
@@ -226,14 +216,14 @@ fn expand<E: From<DiscoverError>>(
                 continue;
             }
             let mut chain = chain.clone();
-            if berry {
+            if rules.deep_through_links {
                 let real = canonical(&path)?;
                 if kind.is_symlink() && deep && chain.iter().any(|dir| dir.starts_with(&real)) {
                     return Err(DiscoverError::WorkspacesLinkLoop { link: path }.into());
                 }
                 chain.push(real);
             }
-            let at = if deep && (berry || !kind.is_symlink()) {
+            let at = if deep && (rules.deep_through_links || !kind.is_symlink()) {
                 at
             } else {
                 at + 1
@@ -622,6 +612,29 @@ mod tests {
                 "{bad}"
             );
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn every_pattern_is_judged_before_a_nested_manifest_is_read() {
+        let root = Fixture::new("npm-workspaces", "order");
+        package(&root, "root", Some(r#"["a/*", "b/*"]"#));
+        fs::create_dir_all(root.join("a/x")).expect("mkdir");
+        fs::write(root.join("a/x/package.json"), "{ not json").expect("manifest");
+        package(&root.join("other"), "o", None);
+        fs::create_dir_all(root.join("b")).expect("mkdir");
+        std::os::unix::fs::symlink("../other", root.join("b/link")).expect("link");
+        let entries = root_workspaces(&root).expect("reads").expect("field");
+        let err = workspace_members(&root, &entries, Dialect::YarnBerry, &mut |link: &Path| {
+            Err(DiscoverError::WorkspacesLinkLoop {
+                link: link.to_path_buf(),
+            })
+        })
+        .expect_err("refused");
+        assert!(
+            matches!(&err, DiscoverError::WorkspacesLinkLoop { link } if link.ends_with("b/link")),
+            "{err}"
+        );
     }
 
     #[test]

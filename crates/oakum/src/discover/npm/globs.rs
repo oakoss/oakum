@@ -11,6 +11,86 @@ pub enum Dialect {
     YarnClassic,
 }
 
+/// What a leading `!` does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Negation {
+    Ignored,
+    Excludes,
+    /// map-workspaces' `appendNegatedPatterns`: each pattern's text is read
+    /// as a path; a pattern lifts an earlier exclusion that matches it, and an
+    /// exclusion left standing drops every pattern it matches.
+    NpmOrdered,
+}
+
+/// How a member reached through a link is named.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Spelling {
+    RealPath,
+    LinkPath,
+}
+
+/// Where the managers differ, each row measured on npm 11, Yarn 4.5.0 and
+/// Yarn 1.22.22.
+#[derive(Debug, Clone, Copy)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each field is one difference measured on its own"
+)]
+pub(super) struct Rules {
+    pub(super) negation: Negation,
+    /// `\` read as `/`, leading `/`s dropped, and `!!` accepted.
+    pub(super) npm_spellings: bool,
+    /// `**` carries on through a directory link (fast-glob).
+    pub(super) deep_through_links: bool,
+    /// A wildcard pattern's base directory is never a member.
+    pub(super) skips_base: bool,
+    /// A pattern that names `node_modules` reaches nothing.
+    pub(super) skips_named_node_modules: bool,
+    pub(super) spelling: Spelling,
+    /// A member's own `workspaces` lists more members.
+    pub(super) nested: bool,
+    /// An exclusion with no wildcard but a trailing `**` prunes a pattern's
+    /// walk below its base.
+    pub(super) prunes: bool,
+}
+
+impl Dialect {
+    pub(super) const fn rules(self) -> Rules {
+        match self {
+            Self::Npm => Rules {
+                negation: Negation::NpmOrdered,
+                npm_spellings: true,
+                deep_through_links: false,
+                skips_base: false,
+                skips_named_node_modules: true,
+                spelling: Spelling::RealPath,
+                nested: false,
+                prunes: false,
+            },
+            Self::YarnBerry => Rules {
+                negation: Negation::Excludes,
+                npm_spellings: false,
+                deep_through_links: true,
+                skips_base: true,
+                skips_named_node_modules: false,
+                spelling: Spelling::LinkPath,
+                nested: true,
+                prunes: true,
+            },
+            Self::YarnClassic => Rules {
+                negation: Negation::Ignored,
+                npm_spellings: false,
+                deep_through_links: false,
+                skips_base: false,
+                skips_named_node_modules: false,
+                spelling: Spelling::LinkPath,
+                nested: false,
+                prunes: false,
+            },
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(super) enum Token {
     Literal(char),
@@ -94,6 +174,10 @@ impl Glob {
             .take_while(|segment| segment.literal().is_some())
             .count()
     }
+
+    fn has_wildcard(&self) -> bool {
+        self.base_len() < self.0.len()
+    }
 }
 
 impl Segment {
@@ -170,72 +254,81 @@ fn tokens_match(tokens: &[Token], chars: &[char]) -> bool {
 /// A `workspaces` list read by one package manager's rules.
 #[derive(Debug)]
 pub(in crate::discover) struct Workspaces {
-    dialect: Dialect,
+    rules: Rules,
     include: Vec<(String, Glob)>,
     exclude: Vec<Glob>,
 }
 
+/// An entry's pattern text and whether it excludes, in `rules`' spelling.
+fn normalize(entry: &str, rules: Rules) -> Result<(bool, String), DiscoverError> {
+    let bangs = entry.len() - entry.trim_start_matches('!').len();
+    if bangs > 1 && !rules.npm_spellings {
+        return Err(DiscoverError::WorkspacesGlob {
+            entry: entry.to_owned(),
+            what: "more than one leading `!`",
+        });
+    }
+    let text = if rules.npm_spellings {
+        let text = entry[bangs..].replace('\\', "/");
+        let text = text
+            .strip_prefix('.')
+            .filter(|rest| rest.starts_with('/'))
+            .unwrap_or(text.as_str());
+        text.trim_start_matches('/').to_owned()
+    } else {
+        let text = &entry[bangs..];
+        text.strip_prefix("./").unwrap_or(text).to_owned()
+    };
+    let text = text.strip_suffix('/').map_or(text.clone(), str::to_owned);
+    Ok((bangs % 2 == 1, text))
+}
+
 impl Workspaces {
-    /// Leading `!` excludes for npm and Yarn Berry and is ignored by Yarn
-    /// Classic. npm reads each pattern's text as a path: a pattern lifts an
-    /// earlier exclusion that matches it, and an exclusion left standing drops
-    /// every pattern it matches (map-workspaces' `appendNegatedPatterns`).
-    /// Berry's exclusions only exclude. npm also reads `\` as `/` and drops
-    /// leading `/`s.
     pub(in crate::discover) fn parse(
         entries: &[String],
         dialect: Dialect,
     ) -> Result<Self, DiscoverError> {
+        let rules = dialect.rules();
         let mut include = Vec::new();
         let mut exclude: Vec<Glob> = Vec::new();
         for entry in entries {
-            let bangs = entry.len() - entry.trim_start_matches('!').len();
-            if bangs > 1 && dialect != Dialect::Npm {
-                return Err(DiscoverError::WorkspacesGlob {
-                    entry: entry.clone(),
-                    what: "more than one leading `!`",
-                });
-            }
-            let text = if dialect == Dialect::Npm {
-                let text = entry[bangs..].replace('\\', "/");
-                let text = text
-                    .strip_prefix('.')
-                    .filter(|rest| rest.starts_with('/'))
-                    .unwrap_or(text.as_str());
-                text.trim_start_matches('/').to_owned()
-            } else {
-                let text = &entry[bangs..];
-                text.strip_prefix("./").unwrap_or(text).to_owned()
-            };
-            let text = text.strip_suffix('/').unwrap_or(&text);
-            let glob = Glob::parse(entry, text)?;
-            if bangs % 2 == 1 {
-                if dialect != Dialect::YarnClassic {
+            let (negated, text) = normalize(entry, rules)?;
+            let glob = Glob::parse(entry, &text)?;
+            if negated {
+                if rules.negation != Negation::Ignored {
                     exclude.push(glob);
                 }
                 continue;
             }
-            if dialect == Dialect::Npm {
+            if rules.negation == Negation::NpmOrdered {
                 let path: Vec<&str> = text.split('/').collect();
                 exclude.retain(|excluded| !excluded.matches(&path));
             }
-            include.push((text.to_owned(), glob));
+            include.push((text, glob));
         }
-        if dialect == Dialect::Npm {
+        if rules.negation == Negation::NpmOrdered {
             include.retain(|(text, _)| {
                 let path: Vec<&str> = text.split('/').collect();
                 !exclude.iter().any(|excluded| excluded.matches(&path))
             });
         }
         Ok(Self {
-            dialect,
+            rules,
             include,
             exclude,
         })
     }
 
-    pub(in crate::discover) fn dialect(&self) -> Dialect {
-        self.dialect
+    pub(in crate::discover) fn rules(&self) -> Rules {
+        self.rules
+    }
+
+    /// Whether `pattern`'s walk lists the directory `depth` names below the
+    /// workspace root: never the root itself, nor, under `skips_base`, a
+    /// wildcard pattern's base.
+    pub(in crate::discover) fn lists_at(&self, pattern: &Glob, depth: usize) -> bool {
+        depth > 0
+            && !(self.rules.skips_base && pattern.has_wildcard() && depth <= pattern.base_len())
     }
 
     /// The patterns each manager expands, one walk apiece.
@@ -248,10 +341,8 @@ impl Workspaces {
         self.exclude.iter().any(|glob| glob.matches(path))
     }
 
-    /// Berry's fast-glob prunes a pattern's walk below its base at an
-    /// exclusion with no wildcard but a trailing `**` (measured on Yarn 4.5.0).
     pub(in crate::discover) fn prunes(&self, pattern: &Glob, path: &[&str]) -> bool {
-        self.dialect == Dialect::YarnBerry
+        self.rules.prunes
             && path.len() > pattern.base_len()
             && self.exclude.iter().any(|glob| {
                 let base = glob.base_len();
