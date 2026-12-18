@@ -47,4 +47,4 @@ pub use cargo::{
     workspace_from_cargo_metadata, CargoMember, Toolchain,
 };
 pub use error::DiscoverError;
-pub use pnpm::{discover_pnpm, pnpm_version, workspace_from_pnpm_list};
+pub use pnpm::{discover_pnpm, pnpm_version};

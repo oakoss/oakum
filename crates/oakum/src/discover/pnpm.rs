@@ -202,29 +202,6 @@ fn list_projects(
     Ok(projects)
 }
 
-/// Build a [`Workspace`] from `pnpm list -r --depth -1 --json` output.
-///
-/// Reads each entry's `package.json` via `path`. Skips entries without a
-/// `version` (typical of private workspace roots). Every member path must be
-/// contained in `repository_root`, same rule as the `pnpm root -w` probe.
-/// Both roots go through `normalize_for_containment`. Catalogs are loaded by
-/// walking up from the first member to `pnpm-workspace.yaml` (prefer
-/// [`discover_pnpm`], which loads from the probed workspace root).
-///
-/// # Errors
-///
-/// Same class as [`discover_pnpm`], except pnpm is not invoked.
-pub fn workspace_from_pnpm_list(
-    json: &str,
-    repository_root: impl AsRef<Path>,
-) -> Result<Workspace, DiscoverError> {
-    let repository_root = normalize_for_containment(repository_root.as_ref())?;
-    let entries: Vec<ListEntry> = serde_json::from_str(json)?;
-    let packages = packages_from_list_entries(&entries, &repository_root)?;
-    let catalogs = catalogs_for_members(&packages, &repository_root)?;
-    workspace_from_packages(packages, &catalogs, &repository_root)
-}
-
 fn packages_from_list_entries(
     entries: &[ListEntry],
     repository_root: &Path,
@@ -503,39 +480,6 @@ fn read_package_json(package_dir: &Path) -> Result<PackageManifest, DiscoverErro
     })
 }
 
-fn catalogs_for_members(
-    packages: &[(String, Version, String, PackageManifest)],
-    repository_root: &Path,
-) -> Result<CatalogTable, DiscoverError> {
-    // Prefer repository-root yaml (fixtures / list-only path) before walking up
-    // from a member.
-    let root_yaml = repository_root.join("pnpm-workspace.yaml");
-    match fs::metadata(&root_yaml) {
-        Ok(meta) if meta.is_file() => return load_pnpm_catalogs(&root_yaml),
-        Ok(_) => {
-            return Err(DiscoverError::InvalidMetadata {
-                message: format!("{} exists but is not a regular file", root_yaml.display()),
-            });
-        }
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-        Err(source) => {
-            return Err(DiscoverError::Io {
-                path: root_yaml,
-                source,
-            });
-        }
-    }
-
-    let Some((_, _, path, _)) = packages.first() else {
-        return Ok(CatalogTable::empty());
-    };
-    let member = normalize_for_containment(Path::new(path))?;
-    match find_pnpm_workspace_yaml(&member, repository_root)? {
-        Some(yaml) => load_pnpm_catalogs(&yaml),
-        None => Ok(CatalogTable::expected(root_yaml)),
-    }
-}
-
 fn load_catalogs_at(workspace_dir: &Path) -> Result<CatalogTable, DiscoverError> {
     let yaml = workspace_dir.join("pnpm-workspace.yaml");
     match fs::metadata(&yaml) {
@@ -545,41 +489,6 @@ fn load_catalogs_at(workspace_dir: &Path) -> Result<CatalogTable, DiscoverError>
         }),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(CatalogTable::expected(yaml)),
         Err(source) => Err(DiscoverError::Io { path: yaml, source }),
-    }
-}
-
-fn find_pnpm_workspace_yaml(
-    start: &Path,
-    repository_root: &Path,
-) -> Result<Option<PathBuf>, DiscoverError> {
-    let mut current = start;
-    loop {
-        let candidate = current.join("pnpm-workspace.yaml");
-        match fs::metadata(&candidate) {
-            Ok(meta) if meta.is_file() => return Ok(Some(candidate)),
-            Ok(_) => {
-                return Err(DiscoverError::InvalidMetadata {
-                    message: format!("{} exists but is not a regular file", candidate.display()),
-                });
-            }
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-            Err(source) => {
-                return Err(DiscoverError::Io {
-                    path: candidate,
-                    source,
-                });
-            }
-        }
-        if current == repository_root {
-            return Ok(None);
-        }
-        let Some(parent) = current.parent() else {
-            return Ok(None);
-        };
-        if !parent.starts_with(repository_root) && parent != repository_root {
-            return Ok(None);
-        }
-        current = parent;
     }
 }
 
@@ -2433,6 +2342,18 @@ mod tests {
 
     fn scratch(label: &str) -> Fixture {
         Fixture::new("discover", label)
+    }
+
+    /// What `discover_pnpm` builds once pnpm has listed `json`, for a
+    /// workspace rooted at `repo`.
+    fn workspace_from_pnpm_list(
+        json: &str,
+        repo: impl AsRef<Path>,
+    ) -> Result<Workspace, DiscoverError> {
+        let repo = normalize_for_containment(repo.as_ref())?;
+        let catalogs = load_catalogs_at(&repo)?;
+        let entries: Vec<ListEntry> = serde_json::from_str(json)?;
+        workspace_from_projects(&entries, Some(&repo), String::new(), &catalogs, &repo)
     }
 
     #[test]
