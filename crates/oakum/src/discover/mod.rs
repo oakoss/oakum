@@ -38,7 +38,7 @@ mod error;
 mod paths;
 #[expect(
     clippy::disallowed_methods,
-    reason = "discovery runs pnpm list / root -w and reads package.json for edges"
+    reason = "discovery runs pnpm list / root -w and reads pnpm-workspace.yaml"
 )]
 mod pnpm;
 
@@ -48,3 +48,9 @@ pub use cargo::{
 };
 pub use error::DiscoverError;
 pub use pnpm::{discover_pnpm, pnpm_version};
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "reads each listed project's package.json for its edges"
+)]
+mod npm;

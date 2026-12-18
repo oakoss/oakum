@@ -1,6 +1,6 @@
-//! The pure half of pnpm discovery: a member's parsed `package.json`, the
-//! workspace's catalogs and the member set in, a [`Package`] out. The probe
-//! (the parent module) runs pnpm and reads the files.
+//! The pure half of npm-workspace discovery: a member's parsed `package.json`,
+//! the workspace's catalogs and the member set in, a [`Package`] out. The
+//! parent module reads the files.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -18,7 +18,7 @@ use crate::plan::{
 /// The workspace `members` make, each `(name, version, at, manifest)`;
 /// `dir` turns `at` into the repository-relative manifest directory, one
 /// member at a time so its error lands where that member is mapped.
-pub(super) fn workspace<At>(
+pub(in crate::discover) fn workspace<At>(
     members: Vec<(String, Version, At, PackageManifest)>,
     catalogs: &CatalogTable,
     mut dir: impl FnMut(At) -> Result<String, DiscoverError>,
@@ -99,7 +99,7 @@ fn map_package(
 }
 
 /// An entry point a dependent imports: `main` or `exports`, whatever it holds.
-pub(super) fn npm_ships_library(manifest: &PackageManifest) -> bool {
+pub(in crate::discover) fn npm_ships_library(manifest: &PackageManifest) -> bool {
     manifest.main.is_some() || manifest.exports.is_some()
 }
 
@@ -119,7 +119,7 @@ fn set_aside(manifest: &PackageManifest, kind: NpmKind, key: &str) -> bool {
 
 /// The workspace projects `manifest` takes at runtime, by name. An entry
 /// [`classify`] cannot read is no edge, as a non-member is.
-pub(super) fn runtime_links(
+pub(in crate::discover) fn runtime_links(
     owner: &str,
     manifest: &PackageManifest,
     members: &BTreeMap<String, Version>,
@@ -237,7 +237,7 @@ fn npm_is_publishable(private: bool) -> bool {
 
 /// Target package name for membership / `on`, distinct from the manifest key when
 /// the dependent uses an npm or workspace alias (`"alias": "npm:real@^1"`).
-pub(super) fn resolve_dependency_name<'a>(
+pub(in crate::discover) fn resolve_dependency_name<'a>(
     declared_as: &'a str,
     range_text: &'a str,
 ) -> Option<&'a str> {
@@ -265,7 +265,7 @@ pub(super) fn resolve_dependency_name<'a>(
     }
 }
 
-pub(super) fn parse_npm_declared_range(
+pub(in crate::discover) fn parse_npm_declared_range(
     package: &str,
     dependency: &str,
     text: &str,
@@ -327,7 +327,7 @@ pub(super) fn parse_npm_declared_range(
     Ok(DeclaredRange::Plain(bounds))
 }
 
-pub(super) fn resolve_catalog_dependency(
+pub(in crate::discover) fn resolve_catalog_dependency(
     package: &str,
     dependency: &str,
     text: &str,
@@ -441,26 +441,26 @@ fn parse_workspace_protocol(
 }
 
 #[derive(Debug, Default)]
-pub(super) struct CatalogTable {
-    pub(super) path: Option<PathBuf>,
+pub(in crate::discover) struct CatalogTable {
+    pub(in crate::discover) path: Option<PathBuf>,
     default: BTreeMap<String, String>,
     named: BTreeMap<String, BTreeMap<String, String>>,
 }
 
 impl CatalogTable {
-    pub(super) fn empty() -> Self {
+    pub(in crate::discover) fn empty() -> Self {
         Self::default()
     }
 
     /// Empty table that still names the yaml path that was searched (ADR-0010).
-    pub(super) fn expected(path: PathBuf) -> Self {
+    pub(in crate::discover) fn expected(path: PathBuf) -> Self {
         Self {
             path: Some(path),
             ..Self::default()
         }
     }
 
-    pub(super) fn loaded(
+    pub(in crate::discover) fn loaded(
         path: PathBuf,
         default: BTreeMap<String, String>,
         mut named: BTreeMap<String, BTreeMap<String, String>>,
@@ -479,7 +479,7 @@ impl CatalogTable {
 
     /// The catalogs `text`, the contents of the `pnpm-workspace.yaml` at
     /// `path`, defines.
-    pub(super) fn parse(path: PathBuf, text: &str) -> Result<Self, DiscoverError> {
+    pub(in crate::discover) fn parse(path: PathBuf, text: &str) -> Result<Self, DiscoverError> {
         let file = CatalogFile::parse(text).map_err(|err| DiscoverError::InvalidMetadata {
             message: format!("{}: {err}", path.display()),
         })?;
@@ -525,7 +525,7 @@ enum PackageBin {
 }
 
 #[derive(Debug, Deserialize)]
-pub(super) struct PackageManifest {
+pub(in crate::discover) struct PackageManifest {
     #[serde(default)]
     private: bool,
     #[serde(default)]
