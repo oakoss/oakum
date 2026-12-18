@@ -1,5 +1,5 @@
 [tools]
-# Rust and Node are mise core tools; jactionlint comes through packslip and the
+# Rust and Node are mise core tools; arbitre comes through packslip and the
 # rest through aqua. Node is here
 # because pnpm discovery and ADR-0005 Confirmation (`@changesets/parse`) need a
 # runtime on PATH. Formatters stay non-Node (dprint / rumdl).
@@ -26,10 +26,11 @@ pnpm = "12.29.0"
 # Exact: `@changesets/parse@1.0.0` engines are `^22.11 || ^24 || >=26`.
 node = "26.15.0"
 shellcheck = "0.12.0"
-# shellcheck covers .sh files; jactionlint covers the shell inlined in workflow
+# shellcheck covers .sh files; arbitre covers the shell inlined in workflow
 # `run:` blocks, which is where the only non-trivial scripting in this repo
-# lives, and the security rules (.github/jactionlint.yaml).
-jactionlint = "2.7.2"
+# lives, and the security rules (.github/arbitre.yaml). Spelled with its backend
+# because mise 2026.12.9's registry has no `arbitre` entry.
+"packslip:github.com/jdx/arbitre" = "3.0.0"
 # The security tools resolve through aqua, which verifies SHA256/SHA512 on every
 # download and checks cosign, SLSA, and GitHub attestations where published.
 # That is why they are pinned here rather than curled in a workflow step or
@@ -95,7 +96,7 @@ run = [
   "dprint check",
   "rumdl check .",
   "shellcheck $(git ls-files '*.sh')",
-  "jactionlint",
+  "arbitre",
 ]
 
 [tasks.audit]
