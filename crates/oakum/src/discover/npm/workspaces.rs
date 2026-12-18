@@ -539,10 +539,13 @@ mod tests {
             members(&root, Dialect::YarnBerry).expect("berry"),
             ["libs/x", "packages/a"]
         );
-        assert_eq!(
-            members(&root, Dialect::Npm).expect("npm"),
-            ["libs", "libs/x", "packages/a", "packages/c/d"]
-        );
+        for dialect in [Dialect::Npm, Dialect::YarnClassic] {
+            assert_eq!(
+                members(&root, dialect).expect("lists"),
+                ["libs", "libs/x", "packages/a", "packages/c/d"],
+                "{dialect:?}"
+            );
+        }
     }
 
     #[cfg(unix)]
@@ -639,26 +642,24 @@ mod tests {
 
     #[test]
     fn a_manifest_that_is_not_json_is_named() {
-        let root = Fixture::new("npm-workspaces", "not-json");
-        package(&root, "root", Some(r#"["packages/*"]"#));
-        fs::create_dir_all(root.join("packages/a")).expect("mkdir");
-        fs::write(
-            root.join("packages/a/package.json"),
-            b"{\"name\": \"\xff\"}",
-        )
-        .expect("manifest");
-        let nested = members(&root, Dialect::YarnBerry).expect_err("nested");
-        fs::write(root.join("package.json"), "{ not json").expect("manifest");
-        let top = root_workspaces(&root).expect_err("root");
-        for (err, manifest) in [
-            (nested, Path::new("packages").join("a").join("package.json")),
-            (top, PathBuf::from("package.json")),
-        ] {
-            assert!(
-                matches!(&err, DiscoverError::InvalidMetadata { message }
-                    if message.contains(&manifest.display().to_string())),
-                "{err}"
-            );
+        for body in [&b"{ not json"[..], b"{\"name\": \"\xff\"}"] {
+            let root = Fixture::new("npm-workspaces", "not-json");
+            package(&root, "root", Some(r#"["packages/*"]"#));
+            fs::create_dir_all(root.join("packages/a")).expect("mkdir");
+            fs::write(root.join("packages/a/package.json"), body).expect("manifest");
+            let nested = members(&root, Dialect::YarnBerry).expect_err("nested");
+            fs::write(root.join("package.json"), body).expect("manifest");
+            let top = root_workspaces(&root).expect_err("root");
+            for (err, manifest) in [
+                (nested, Path::new("packages").join("a").join("package.json")),
+                (top, PathBuf::from("package.json")),
+            ] {
+                assert!(
+                    matches!(&err, DiscoverError::InvalidMetadata { message }
+                        if message.contains(&manifest.display().to_string())),
+                    "{err}"
+                );
+            }
         }
     }
 

@@ -489,12 +489,14 @@ mod tests {
             ("", "empty pattern"),
             ("!!packages/*", "more than one leading `!`"),
         ];
-        for (entry, what) in cases {
-            let err = Workspaces::parse(&[entry.to_owned()], Dialect::YarnBerry).expect_err(entry);
-            assert!(
-                matches!(&err, DiscoverError::WorkspacesGlob { what: said, .. } if said.contains(what)),
-                "{entry}: {err}"
-            );
+        for dialect in [Dialect::YarnBerry, Dialect::YarnClassic] {
+            for (entry, what) in cases {
+                let err = Workspaces::parse(&[entry.to_owned()], dialect).expect_err(entry);
+                assert!(
+                    matches!(&err, DiscoverError::WorkspacesGlob { what: said, .. } if said.contains(what)),
+                    "{dialect:?} {entry}: {err}"
+                );
+            }
         }
     }
 }
