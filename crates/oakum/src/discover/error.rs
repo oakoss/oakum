@@ -94,6 +94,26 @@ pub enum DiscoverError {
         kind: String,
     },
     Workspace(WorkspaceError),
+    /// A `package.json` `workspaces` entry in syntax oakum does not match.
+    WorkspacesGlob {
+        entry: String,
+        what: &'static str,
+    },
+    /// A `workspaces` field that is neither a list nor `{ packages }`.
+    WorkspacesField {
+        path: PathBuf,
+        message: String,
+    },
+    /// A directory link the `workspaces` walk would follow back into a
+    /// directory it is already below.
+    WorkspacesLinkLoop {
+        link: PathBuf,
+    },
+    /// A directory or file `workspaces` discovery could not read.
+    Unread {
+        path: PathBuf,
+        source: io::Error,
+    },
 }
 
 impl fmt::Display for DiscoverError {
@@ -181,13 +201,29 @@ impl fmt::Display for DiscoverError {
                 "{package} dependency on {dependency}: unknown kind {kind:?}"
             ),
             Self::Workspace(err) => write!(f, "{err}"),
+            Self::WorkspacesGlob { entry, what } => write!(
+                f,
+                "`workspaces` entry `{entry}` uses {what}, which oakum does not match; list the directories with `*`, `**`, `?` and a leading `!`"
+            ),
+            Self::WorkspacesField { path, message } => {
+                write!(f, "`workspaces` in {}: {message}", path.display())
+            }
+            Self::WorkspacesLinkLoop { link } => write!(
+                f,
+                "`{}` links to a directory above it, so following `workspaces` through it would not end",
+                link.display()
+            ),
+            Self::Unread { path, source } => {
+                write!(f, "failed to read {}: {source}", path.display())
+            }
         }
     }
 }
 
 impl DiscoverError {
     /// A child whose answer never arrived, or that never ran because the
-    /// deadline itself was malformed: the look did not happen, which is not
+    /// deadline itself was malformed, or a walk that could not read where it
+    /// had to look: the look did not happen, which is not
     /// the same as a look that found a problem. Git's children class the same
     /// failures the same way.
     #[must_use]
@@ -198,6 +234,7 @@ impl DiscoverError {
                 | Self::ChildStalled { .. }
                 | Self::ChildIo { .. }
                 | Self::BadDeadline(_)
+                | Self::Unread { .. }
         )
     }
 }

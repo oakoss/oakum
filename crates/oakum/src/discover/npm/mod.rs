@@ -13,9 +13,17 @@ use super::paths::{ensure_contained, normalize_for_containment, repo_relative};
 use super::DiscoverError;
 use crate::plan::{Ecosystem, PackageId, PassThrough, Workspace};
 
+mod globs;
 pub(in crate::discover) mod map;
+#[expect(
+    clippy::disallowed_methods,
+    reason = "walks the workspace root's directories and reads members' package.json"
+)]
+mod workspaces;
 
+pub use globs::Dialect;
 use map::{CatalogTable, PackageManifest};
+pub use workspaces::{root_workspaces, workspace_members};
 
 /// The workspace a project list describes, whoever listed it: `workspace_dir`
 /// is the workspace's root, `None` for a lone package, and `lock_dir` where

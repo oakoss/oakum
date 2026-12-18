@@ -47,6 +47,7 @@ pub use cargo::{
     workspace_from_cargo_metadata, CargoMember, Toolchain,
 };
 pub use error::DiscoverError;
+pub use npm::{root_workspaces, workspace_members, Dialect};
 pub use pnpm::{discover_pnpm, pnpm_version};
 
 mod npm;
