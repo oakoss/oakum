@@ -25,7 +25,7 @@ Existing release tools already publish to registries competently. What oakum has
 
 Chosen option: **version math plus the GitHub layer**, stopping at the tag, with promotion to publishing left open.
 
-In scope for v0: the cascade planner, custom publish commands, include/exclude, non-interactive operation, commit generation, **no host runtime** (no Node or other language runtime required to run the binary — Rust crate dependencies such as an HTTP client for the GitHub layer are fine), and no bundled GitHub Action. Optional: aggregated GitHub releases. Out: OIDC and staged publishing, prerelease channels, yarn and bun support, and plugin-based changelog formatters.
+In scope for v0: the cascade planner, custom publish commands, include/exclude, non-interactive operation, commit generation, **no host runtime** (no Node or other language runtime required to run the binary — Rust crate dependencies such as an HTTP client for the GitHub layer are fine), and no bundled GitHub Action. Optional: aggregated GitHub releases. Out: OIDC and staged publishing, prerelease channels, yarn and bun support *(yarn amended 2026-12-18 — see amendment below)*, and plugin-based changelog formatters.
 
 "Zero runtime dependencies" in earlier drafts of this sentence meant the host-runtime rule above, not "no crates and no HTTP." [ADR-0018](0018-own-the-plan-engine.md) and [ADR-0021](0021-distribute-through-three-channels.md) forbid a Node runtime so the binary can ship through crates.io, Homebrew, and an npm fetcher; the GitHub layer still speaks HTTP from Rust ([implementation stack](../research/implementation-stack.md)).
 
@@ -33,7 +33,7 @@ In scope for v0: the cascade planner, custom publish commands, include/exclude, 
 
 **One tool across every project.** The alternative — a different tool per ecosystem — was rejected explicitly: "I don't have to remember changeset does it this way, bumpy does this, knope has this limit."
 
-**Package managers, not ecosystems, are the adapter unit.** npm has no `workspace:` protocol at all (verified: `EUNSUPPORTEDPROTOCOL`); it uses plain ranges and symlinking. The protocol is pnpm, yarn, and bun only. Every repository surveyed declares `packageManager: pnpm`, so v0 is **pnpm and cargo**. Swift comes later, and its adapter writes `MARKETING_VERSION` rather than a package manifest.
+**Package managers, not ecosystems, are the adapter unit.** npm has no `workspace:` protocol at all (verified: `EUNSUPPORTEDPROTOCOL`); it uses plain ranges and symlinking. The protocol is pnpm, yarn, and bun only. Every repository surveyed declares `packageManager: pnpm`, so v0 is **pnpm and cargo** *(amended 2026-12-18 — npm and Yarn join; see amendment below)*. Swift comes later, and its adapter writes `MARKETING_VERSION` rather than a package manifest.
 
 ### Consequences
 
@@ -80,3 +80,14 @@ This exists because the failure mode of a project like this is not producing som
 The 2026-08-19 migration order started with claude-plugins so failures would be cheap. That order still applies **after** oakum can replace what other repositories use. Until then: do not update other projects; prove the release loop on oakum (dogfood where the tool is made). Parallel bumpy on a consumer repo is not the path. The survey table's "safe first cutover" for claude-plugins still names why it is first among *external* targets once that bar is met.
 
 **`publish-command` in v0 stores only.** Per-package `publish-command` is parsed and kept for the post-v0 registry slot named in this ADR; oakum never executes it while [ADR-0011](0011-stop-at-the-tag.md) holds. Filling the slot later reuses that stored preference.
+
+## Amendment (2026-12-18)
+
+npm and Yarn workspaces come into scope; bun stays out until a Bun user asks (OKM-523). Measured on oakum 0.21.0 (OKM-687): discovery ran pnpm for every `package.json` workspace, so an npm or Yarn repository without pnpm could not run oakum at all, and `version` left `package-lock.json` and Yarn Berry's `yarn.lock` stale, the latter failing `yarn install --immutable`.
+
+- **Adapters:** npm and Yarn Berry join pnpm and cargo. Yarn Classic needs no lockfile adapter: its `yarn.lock` records no workspace packages.
+- **Which manager:** the root `package.json`'s `packageManager` field decides. Without it, more than one lockfile, a Bun lockfile counted, is refused first, naming them: a repository mid-migration would otherwise have the lockfile about to be deleted rewritten. Otherwise `pnpm-workspace.yaml` keeps meaning pnpm, lockfile or not; then the one lockfile present names its manager; then a `package.json` with no lockfile, a `workspaces` root or a lone package, is npm's. A `yarn.lock` with a `__metadata` block is Yarn Berry's, one without it Yarn Classic's. A lone Bun lockfile, in either of the formats discovery already recognises, keeps today's behaviour until OKM-523.
+- **Discovery:** npm and Yarn workspaces are read from the root `package.json` `workspaces` globs in Rust, with no package manager run; the host-runtime rule above already forbids needing Node. pnpm workspaces keep their discovery.
+- **What `version` owns:** the lockfile entries its bumps invalidate, as for pnpm: every place the lockfile records a version or range `version` changed, so a member whose range it rewrote counts though it is not bumped ([ADR-0008](0008-cascade-only-along-runtime-edges.md)), and nothing else. With no lockfile, `version` writes none. The manager's own install is the oracle, not a list of fields: on a lockfile in sync before `version`, `npm install --package-lock-only` leaves `package-lock.json` byte-identical afterwards, and `yarn install --immutable` passes and leaves `yarn.lock` unchanged. `npm ci` is no oracle: it passed on every stale workspace lockfile tried, the untouched one included (npm 11.21.3). Yarn Berry records a range in several places, its entry key and each declaring workspace's dependency fields, peers included; rewriting the key alone failed `--immutable` (YN0028, measured on Yarn 4.5.0).
+
+The decision on pnpm and cargo does not change. The `workspace:` protocol stays pnpm's and Yarn Berry's; npm and Yarn Classic have none, so their dependents carry plain ranges.
