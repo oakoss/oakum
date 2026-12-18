@@ -168,8 +168,9 @@ fn lint(dir: &Path, files: &[String]) -> Vec<Finding> {
     );
     let report: Vec<Value> = serde_json::from_slice(&output.stdout).unwrap_or_else(|err| {
         panic!(
-            "arbitre printed no JSON report ({err}): {}",
-            String::from_utf8_lossy(&output.stdout)
+            "arbitre printed no JSON report ({err}): {}\nstderr: {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
         )
     });
     assert_eq!(

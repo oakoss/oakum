@@ -1614,12 +1614,18 @@ fn renovate_still_finds_the_arbitre_pin() {
     )
     .expect("renovate.json is JSON");
     let dep = "jdx/arbitre";
-    let manager = config["customManagers"]
+    let managers = config["customManagers"]
         .as_array()
         .into_iter()
         .flatten()
-        .find(|manager| manager["depNameTemplate"] == dep)
-        .expect("a custom manager for jdx/arbitre");
+        .filter(|manager| manager["depNameTemplate"] == dep)
+        .collect::<Vec<_>>();
+    let [manager] = managers.as_slice() else {
+        panic!(
+            "renovate.json holds {} {dep} managers, not 1",
+            managers.len()
+        );
+    };
     // Renovate writes file patterns as `/…/` regex literals.
     let files = manager["managerFilePatterns"][0]
         .as_str()
@@ -1632,15 +1638,25 @@ fn renovate_still_finds_the_arbitre_pin() {
         "`{files}` no longer matches .mise.toml"
     );
     let source = std::fs::read_to_string(root.join(".mise.toml")).expect(".mise.toml");
-    let matches = manager["matchStrings"][0].as_str().expect("a match string");
-    let found = regex::Regex::new(matches)
-        .expect("match string")
-        .captures_iter(&source)
-        .map(|capture| {
-            capture
-                .name("currentValue")
-                .expect("a currentValue")
-                .as_str()
+    // Renovate runs every match string over the file.
+    let found = manager["matchStrings"]
+        .as_array()
+        .expect("matchStrings")
+        .iter()
+        .map(|pattern| regex::Regex::new(pattern.as_str().expect("a match string")))
+        .collect::<Result<Vec<_>, _>>()
+        .expect("match strings")
+        .into_iter()
+        .flat_map(|pattern| {
+            pattern
+                .captures_iter(&source)
+                .map(|capture| {
+                    capture
+                        .name("currentValue")
+                        .expect("a match string without (?<currentValue>…)")
+                        .as_str()
+                })
+                .collect::<Vec<_>>()
         })
         .collect::<Vec<_>>();
     let [version] = found.as_slice() else {
@@ -1680,8 +1696,10 @@ fn renovate_still_finds_the_arbitre_pin() {
             "extractVersionTemplate does not read `{tag}`"
         );
     }
-    assert!(
-        !tags.is_match("arbitre-core-v0.0.1"),
-        "extractVersionTemplate accepts a crate tag as a release"
-    );
+    for tag in ["arbitre-core-v0.0.1".to_owned(), format!("v{version}-rc.1")] {
+        assert!(
+            !tags.is_match(&tag),
+            "extractVersionTemplate reads `{tag}` as a release"
+        );
+    }
 }
