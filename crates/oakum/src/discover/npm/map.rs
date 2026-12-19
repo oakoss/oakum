@@ -517,14 +517,14 @@ impl CatalogTable {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(untagged)]
 enum PackageBin {
     Command(String),
     Map(BTreeMap<String, String>),
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 pub(in crate::discover) struct PackageManifest {
     #[serde(default)]
     private: bool,

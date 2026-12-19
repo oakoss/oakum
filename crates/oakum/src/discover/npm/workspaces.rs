@@ -150,13 +150,21 @@ pub fn root_workspaces(dir: &Path) -> Result<Option<Vec<String>>, DiscoverError>
 /// The `package.json` in `dir`, `None` when there is none. npm and Yarn fail
 /// on one that is not a file or not JSON.
 pub(super) fn read_manifest(dir: &Path) -> Result<Option<Value>, DiscoverError> {
+    read_manifest_bytes(dir)?
+        .map(|bytes| parse_manifest(dir, &bytes))
+        .transpose()
+}
+
+/// The bytes of the `package.json` in `dir`, as [`read_manifest`] reads them.
+pub(super) fn read_manifest_bytes(dir: &Path) -> Result<Option<Vec<u8>>, DiscoverError> {
     let manifest = dir.join("package.json");
-    let refuse = |what: String| DiscoverError::InvalidMetadata {
-        message: format!("{}: {what}", manifest.display()),
-    };
     match fs::metadata(&manifest) {
         Ok(meta) if meta.is_file() => {}
-        Ok(_) => return Err(refuse(String::from("not a regular file"))),
+        Ok(_) => {
+            return Err(DiscoverError::InvalidMetadata {
+                message: format!("{}: not a regular file", manifest.display()),
+            })
+        }
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(source) => {
             return Err(DiscoverError::Unread {
@@ -165,13 +173,19 @@ pub(super) fn read_manifest(dir: &Path) -> Result<Option<Value>, DiscoverError> 
             })
         }
     }
-    let bytes = fs::read(&manifest).map_err(|source| DiscoverError::Unread {
-        path: manifest.clone(),
-        source,
-    })?;
-    serde_json::from_slice(&bytes)
+    fs::read(&manifest)
         .map(Some)
-        .map_err(|err| refuse(err.to_string()))
+        .map_err(|source| DiscoverError::Unread {
+            path: manifest,
+            source,
+        })
+}
+
+/// `bytes`, the `package.json` in `dir`, as JSON.
+pub(super) fn parse_manifest(dir: &Path, bytes: &[u8]) -> Result<Value, DiscoverError> {
+    serde_json::from_slice(bytes).map_err(|err| DiscoverError::InvalidMetadata {
+        message: format!("{}: {err}", dir.join("package.json").display()),
+    })
 }
 
 pub(super) fn canonical(path: &Path) -> Result<PathBuf, DiscoverError> {

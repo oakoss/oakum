@@ -117,7 +117,7 @@ pub(in crate::discover) fn pass_through(
         .map(|(name, version, _, _)| (name.clone(), version.clone()))
         .collect();
     let workspace_dir = normalize_for_containment(workspace_dir)?;
-    let mut found: BTreeMap<String, Vec<PathBuf>> = BTreeMap::new();
+    let mut found: BTreeMap<String, Vec<(PathBuf, Option<PackageManifest>)>> = BTreeMap::new();
     for entry in entries {
         let (Some(name), Some(path), None) = (&entry.name, &entry.path, &entry.version) else {
             continue;
@@ -126,7 +126,10 @@ pub(in crate::discover) fn pass_through(
         if name.trim().is_empty() || path == workspace_dir || members.contains_key(name) {
             continue;
         }
-        found.entry(name.clone()).or_default().push(path);
+        found
+            .entry(name.clone())
+            .or_default()
+            .push((path, entry.manifest.clone()));
     }
     found.retain(|_, paths| paths.len() == 1);
     if found.is_empty() {
@@ -139,8 +142,10 @@ pub(in crate::discover) fn pass_through(
     let npm = |name: &str| PackageId::new(Ecosystem::Npm, name);
     let mut projects = Vec::with_capacity(found.len());
     for (name, paths) in &found {
-        let path = &paths[0];
-        let takes = read_package_json(path)
+        let (path, read) = &paths[0];
+        let takes = read
+            .clone()
+            .map_or_else(|| read_package_json(path), Ok)
             .map_or_else(|_| BTreeSet::new(), |manifest| links(name, &manifest));
         projects.push(PassThrough {
             id: npm(name),
@@ -212,7 +217,10 @@ pub(in crate::discover) fn packages_from_list_entries(
             package: name.clone(),
             message: err.to_string(),
         })?;
-        let manifest = read_package_json(&member_path)?;
+        let manifest = match &entry.manifest {
+            Some(manifest) => manifest.clone(),
+            None => read_package_json(&member_path)?,
+        };
         if by_name.insert(name.clone(), path.to_owned()).is_some() {
             return Err(DiscoverError::InvalidMetadata {
                 message: format!("duplicate package name {name} in pnpm list"),
@@ -269,6 +277,27 @@ pub(in crate::discover) struct ListEntry {
     name: Option<String>,
     version: Option<String>,
     path: Option<String>,
+    /// The manifest at `path`, already read by whoever listed the project;
+    /// `None` reads it again.
+    #[serde(skip)]
+    manifest: Option<PackageManifest>,
+}
+
+impl ListEntry {
+    /// The project at `dir`, with the manifest read from there.
+    fn read(
+        dir: &Path,
+        name: Option<String>,
+        version: Option<String>,
+        manifest: Option<PackageManifest>,
+    ) -> Self {
+        Self {
+            name,
+            version,
+            path: Some(dir.to_string_lossy().into_owned()),
+            manifest,
+        }
+    }
 }
 
 /// The npm ecosystem's workspace as npm or Yarn reads it from `package.json`
@@ -320,21 +349,12 @@ pub fn discover_npm<E: From<DiscoverError>>(
             }
             .into());
         }
-        let manifest = workspaces::read_manifest(&dir)?.unwrap_or_default();
-        // Classic refuses a name or version that is not a string (measured);
-        // read as absent, a release would silently skip the package.
-        let text = |key: &str| match manifest.get(key) {
-            None | Some(serde_json::Value::Null) => Ok(None),
-            Some(serde_json::Value::String(text)) => Ok(Some(text.clone())),
-            Some(_) => Err(DiscoverError::InvalidMetadata {
-                message: format!(
-                    "{}: `{key}` is not a string",
-                    dir.join("package.json").display()
-                ),
-            }),
+        let bytes = workspaces::read_manifest_bytes(&dir)?;
+        let manifest = match &bytes {
+            Some(bytes) => workspaces::parse_manifest(&dir, bytes)?,
+            None => serde_json::Value::Null,
         };
-        let version = text("version")?;
-        let name = text("name")?.filter(|name| !name.trim().is_empty());
+        let (name, version) = project_fields(&manifest, &dir)?;
         if let Some(name) = &name {
             if let Some(first) = named.insert(name.clone(), dir.clone()) {
                 return Err(DiscoverError::DuplicateWorkspaceName {
@@ -345,11 +365,10 @@ pub fn discover_npm<E: From<DiscoverError>>(
                 .into());
             }
         }
-        entries.push(ListEntry {
-            name,
-            version,
-            path: Some(dir.to_string_lossy().into_owned()),
-        });
+        // Typed from the bytes, as the builder's own read types them, so a
+        // repeated key is refused there too; one that fails is read again.
+        let typed = bytes.and_then(|bytes| serde_json::from_slice(&bytes).ok());
+        entries.push(ListEntry::read(&dir, name, version, typed));
     }
     if entries.iter().all(|entry| entry.version.is_none()) {
         return Err(DiscoverError::InvalidMetadata {
@@ -367,6 +386,28 @@ pub fn discover_npm<E: From<DiscoverError>>(
         &CatalogTable::empty(),
         &repository_root,
     )?)
+}
+
+/// A project's `name` and `version`, `None` when absent or `null`. Classic
+/// refuses one that is not a string (measured); read as absent, a release
+/// would silently skip the package.
+fn project_fields(
+    manifest: &serde_json::Value,
+    dir: &Path,
+) -> Result<(Option<String>, Option<String>), DiscoverError> {
+    let text = |key: &str| match manifest.get(key) {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(serde_json::Value::String(text)) => Ok(Some(text.clone())),
+        Some(_) => Err(DiscoverError::InvalidMetadata {
+            message: format!(
+                "{}: `{key}` is not a string",
+                dir.join("package.json").display()
+            ),
+        }),
+    };
+    let version = text("version")?;
+    let name = text("name")?.filter(|name| !name.trim().is_empty());
+    Ok((name, version))
 }
 
 #[cfg(test)]
@@ -427,6 +468,7 @@ mod tests {
             name: Some(name.to_owned()),
             version: version.map(str::to_owned),
             path: Some(real.join(dir).to_string_lossy().into_owned()),
+            manifest: None,
         };
         let entries = [
             entry("root", None, ""),
@@ -608,6 +650,59 @@ mod tests {
                 if message.contains(&Path::new("config").join("package.json").display().to_string())),
             "{err}"
         );
+    }
+
+    /// A repeated top-level key is refused, as the typed read refuses it.
+    #[test]
+    fn a_manifest_repeating_a_field_is_refused() {
+        let root = m2("repeated");
+        write(
+            &root.join("tools/odd"),
+            r#"{ "name": "@x/odd", "version": "1.0.0", "dependencies": { "@x/core": "^1.0.0" }, "dependencies": {} }"#,
+        );
+        for dialect in ALL {
+            let err = discover(&root, &root, dialect).expect_err("repeated");
+            assert!(
+                matches!(&err, DiscoverError::InvalidMetadata { message } if message.contains("duplicate field")),
+                "{dialect:?}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn project_fields_read_strings_and_refuse_every_other_value() {
+        let dir = Path::new("pkg");
+        let read =
+            |body: &str| super::project_fields(&serde_json::from_str(body).expect("json"), dir);
+        let field = |name: Option<&str>, version: Option<&str>| {
+            (name.map(str::to_owned), version.map(str::to_owned))
+        };
+        for (body, want) in [
+            (
+                r#"{ "name": "a", "version": "1.0.0" }"#,
+                field(Some("a"), Some("1.0.0")),
+            ),
+            (r#"{ "name": "a" }"#, field(Some("a"), None)),
+            (r#"{ "name": null, "version": null }"#, field(None, None)),
+            (
+                r#"{ "name": "  ", "version": "1.0.0" }"#,
+                field(None, Some("1.0.0")),
+            ),
+            ("{}", field(None, None)),
+        ] {
+            assert_eq!(read(body).expect(body), want, "{body}");
+        }
+        for body in [
+            r#"{ "version": 1 }"#,
+            r#"{ "name": 5 }"#,
+            r#"{ "name": ["a"] }"#,
+            r#"{ "version": true }"#,
+        ] {
+            assert!(
+                matches!(read(body), Err(DiscoverError::InvalidMetadata { message }) if message.contains("is not a string")),
+                "{body}"
+            );
+        }
     }
 
     /// Measured: Classic refuses a `name` or `version` that is not a string.
