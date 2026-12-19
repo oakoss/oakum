@@ -22,9 +22,9 @@ lefthook = "2.3.3"
 dprint = "0.67.1"
 rumdl = "0.4.2"
 # Discovery shells out to pnpm list / pnpm root -w (okm-qv4).
-pnpm = "12.29.0"
+pnpm = "12.30.1"
 # Exact: `@changesets/parse@1.0.0` engines are `^22.11 || ^24 || >=26`.
-node = "26.15.0"
+node = "26.15.1"
 shellcheck = "0.12.0"
 # shellcheck covers .sh files; arbitre covers the shell inlined in workflow
 # `run:` blocks, which is where the only non-trivial scripting in this repo
