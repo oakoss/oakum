@@ -165,7 +165,7 @@ fn a_failing_tool_outranks_one_that_never_answered() {
     cargo_members(&root, &[("alpha", "0.1.0"), ("beta", "0.1.0")]);
     fs::write(
         root.join("package.json"),
-        "{\n  \"name\": \"web\",\n  \"version\": \"0.1.0\"\n}\n",
+        "{\n  \"name\": \"web\",\n  \"version\": \"0.1.0\",\n  \"packageManager\": \"pnpm@10.0.0\"\n}\n",
     )
     .expect("package.json");
     write_pinned_config(&root, BINARY_VERSION, "");

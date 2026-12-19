@@ -49,6 +49,7 @@ Each carries its own date and sources; the first eight came out of the design wo
 
 - [Changeset file format](research/changeset-file-format.md) — what the JS and knope parsers each tolerate, and the narrow subset both accept
 - [Workspace discovery](research/workspace-discovery.md) — asking the package manager, and the ancestor `pnpm-workspace.yaml` that silently returns the wrong packages
+- [npm and Yarn workspace discovery](research/npm-yarn-workspace-discovery.md) — how npm, Yarn Berry and Classic list `workspaces`, pick a root and a manager, and treat odd lockfiles and links
 - [Registry publish semantics](research/registry-publish-semantics.md) — npm and crates.io error shapes, stale reads, and how seven tools handle a publish that fails halfway
 - [Downstream handoff](research/downstream-handoff.md) — whether a tag-to-workflow handoff can be verified, or should be removed
 - [Tool version pinning](research/tool-version-pinning.md) — how eight tools stop their own behavior changing without a commit

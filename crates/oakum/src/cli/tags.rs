@@ -21,7 +21,7 @@ use super::CliError;
 /// Uses the process cwd so git, not oakum, walks to `.git`. Plumbing tests
 /// can point at a non-repo and get a failure instead of the parent checkout.
 pub(super) fn run() -> Result<(), CliError> {
-    let repo = std::env::current_dir().map_err(|err| CliError::unverified(err.to_string()))?;
+    let repo = super::repository::working_directory()?;
     for group in reachable_tags(&Git::at(&repo))? {
         for tag in group.tags() {
             deliver_out(&format!("{}\t{tag}", group.commit()))

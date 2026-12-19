@@ -1835,10 +1835,6 @@ fn package_manager_wins_over_a_dev_engines_array() {
 fn manifests_action_setup_cannot_read_a_version_from_still_get_the_input() {
     for (label, manifest) in [
         (
-            "empty",
-            r#"{"name": "demo", "version": "0.1.0", "packageManager": ""}"#,
-        ),
-        (
             "bare",
             r#"{"name": "demo", "version": "0.1.0", "packageManager": "pnpm"}"#,
         ),
@@ -1869,6 +1865,30 @@ fn manifests_action_setup_cannot_read_a_version_from_still_get_the_input() {
             4,
             "{label}: {stdout}"
         );
+    }
+}
+
+#[test]
+fn an_unsupported_package_manager_is_refused() {
+    for (label, declared) in [
+        ("empty", r#""""#),
+        ("other", r#""deno@2.0.0""#),
+        ("number", "42"),
+    ] {
+        let root = temp_repo(&format!("npm-unsupported-{label}"));
+        fs::write(
+            root.join("package.json"),
+            format!(r#"{{"name": "demo", "version": "0.1.0", "packageManager": {declared}}}"#),
+        )
+        .expect("package.json");
+        let output = init(&root);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{label}: {stderr}");
+        assert!(
+            stderr.contains("oakum reads only pnpm, npm, Yarn and Bun workspaces"),
+            "{label}: {stderr}"
+        );
+        assert!(!root.join(".changeset").exists(), "{label}: wrote config");
     }
 }
 

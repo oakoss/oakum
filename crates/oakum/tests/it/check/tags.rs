@@ -978,9 +978,14 @@ fn a_pnpm_manifest_link_pnpm_cannot_read_is_named() {
         commit(&root, "break a manifest");
         let (code, _, stderr) = oakum_exit(&root, &["status"]);
         assert_eq!(code, Some(1), "{label}: {stderr}");
+        // The root's is read first, to choose the package manager.
+        let reader = if at == "package.json" {
+            "where oakum reads it to choose the package manager"
+        } else {
+            "where pnpm reads the workspace's projects"
+        };
         assert!(
-            stderr.contains(&format!("`{at}` is a symlink"))
-                && stderr.contains("where pnpm reads the workspace's projects"),
+            stderr.contains(&format!("`{at}` is a symlink")) && stderr.contains(reader),
             "{label}: {stderr}"
         );
     }

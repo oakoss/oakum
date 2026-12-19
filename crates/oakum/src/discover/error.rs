@@ -94,6 +94,67 @@ pub enum DiscoverError {
         kind: String,
     },
     Workspace(WorkspaceError),
+    /// A `package.json` `workspaces` entry in syntax oakum does not match.
+    WorkspacesGlob {
+        entry: String,
+        what: &'static str,
+    },
+    /// A `workspaces` field that is neither a list nor `{ packages }`.
+    WorkspacesField {
+        path: PathBuf,
+        message: String,
+    },
+    /// A directory link that leads the `workspaces` walk back into a workspace
+    /// on its own chain or, under `**`, into or above a directory it passed
+    /// through.
+    WorkspacesLinkLoop {
+        link: PathBuf,
+    },
+    /// A directory or file `workspaces` discovery could not read.
+    Unread {
+        path: PathBuf,
+        source: io::Error,
+    },
+    /// Under Yarn, a package below a workspace whose `workspaces` do not list
+    /// it.
+    NotAWorkspace {
+        dir: PathBuf,
+        root: PathBuf,
+    },
+    /// Two of a workspace's packages share a `name`, which npm and Yarn both
+    /// refuse.
+    DuplicateWorkspaceName {
+        name: String,
+        first: PathBuf,
+        second: PathBuf,
+    },
+    UnsupportedPackageManager {
+        declared: String,
+    },
+    SeveralLockfiles {
+        dir: PathBuf,
+        names: Vec<String>,
+    },
+    /// A `yarn.lock` naming neither Yarn Berry nor Classic, with no
+    /// `packageManager` to tell them apart.
+    UnknownYarn {
+        lock: PathBuf,
+    },
+    /// `packageManager` names Yarn with no major version, and the nearest
+    /// lockfiles, if any, hold no `yarn.lock` to tell Berry from Classic.
+    UndecidedYarn {
+        manifest: PathBuf,
+        declared: String,
+        lock_dir: Option<PathBuf>,
+    },
+    /// A `workspace:` range the workspace's manager fails to install.
+    WorkspaceProtocol {
+        manifest: PathBuf,
+        field: &'static str,
+        dependency: String,
+        range: String,
+        manager: &'static str,
+    },
 }
 
 impl fmt::Display for DiscoverError {
@@ -181,13 +242,105 @@ impl fmt::Display for DiscoverError {
                 "{package} dependency on {dependency}: unknown kind {kind:?}"
             ),
             Self::Workspace(err) => write!(f, "{err}"),
+            Self::WorkspacesGlob { .. }
+            | Self::WorkspacesField { .. }
+            | Self::WorkspacesLinkLoop { .. }
+            | Self::Unread { .. }
+            | Self::NotAWorkspace { .. }
+            | Self::DuplicateWorkspaceName { .. }
+            | Self::UnsupportedPackageManager { .. }
+            | Self::SeveralLockfiles { .. }
+            | Self::UnknownYarn { .. }
+            | Self::UndecidedYarn { .. }
+            | Self::WorkspaceProtocol { .. } => self.fmt_workspaces(f),
+        }
+    }
+}
+
+impl DiscoverError {
+    fn fmt_workspaces(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::WorkspacesGlob { entry, what } => write!(
+                f,
+                "`workspaces` entry `{entry}` uses {what}, which oakum does not match; list the directories with `*`, `**`, `?` and a leading `!`"
+            ),
+            Self::WorkspacesField { path, message } => {
+                write!(f, "`workspaces` in {}: {message}", path.display())
+            }
+            Self::WorkspacesLinkLoop { link } => write!(
+                f,
+                "`{}` leads `workspaces` back into, or above, a directory it already passed through, so following it would not end",
+                link.display()
+            ),
+            Self::Unread { path, source } => {
+                write!(f, "failed to read {}: {source}", path.display())
+            }
+            Self::NotAWorkspace { dir, root } => write!(
+                f,
+                "{} is below the workspace at {}, whose `workspaces` do not list it, so Yarn will not run there; list it, or run oakum from the workspace root",
+                dir.display(),
+                root.display()
+            ),
+            Self::DuplicateWorkspaceName {
+                name,
+                first,
+                second,
+            } => write!(
+                f,
+                "{} and {} are both named `{name}`, which npm and Yarn refuse in one workspace; rename one",
+                first.display(),
+                second.display()
+            ),
+            Self::UnsupportedPackageManager { declared } => write!(
+                f,
+                "`packageManager` is `{declared}`, and oakum reads only pnpm, npm, Yarn and Bun workspaces; declare one of `pnpm@`, `npm@`, `yarn@` or `bun@` with a version"
+            ),
+            Self::SeveralLockfiles { dir, names } => write!(
+                f,
+                "{} holds the lockfiles of more than one package manager ({}), so oakum cannot tell which one installs the workspace; remove the stale ones, or declare `packageManager` in package.json",
+                dir.display(),
+                names.join(", ")
+            ),
+            Self::UnknownYarn { lock } => write!(
+                f,
+                "{} is neither a Yarn Berry lockfile (`__metadata`) nor a Yarn Classic one (`# yarn lockfile v1`); declare `packageManager` (`yarn@<version>`) in package.json",
+                lock.display()
+            ),
+            Self::UndecidedYarn {
+                manifest,
+                declared,
+                lock_dir,
+            } => {
+                let lockfiles = lock_dir.as_ref().map_or_else(
+                    || String::from("no lockfile was found"),
+                    |dir| format!("the lockfiles in {} include no `yarn.lock`", dir.display()),
+                );
+                write!(
+                    f,
+                    "{} declares `packageManager` as `{declared}`, which names no Yarn major version, and {lockfiles} to tell Yarn Berry from Classic; declare `yarn@<version>`",
+                    manifest.display()
+                )
+            }
+            Self::WorkspaceProtocol {
+                manifest,
+                field,
+                dependency,
+                range,
+                manager,
+            } => write!(
+                f,
+                "{} declares `{dependency}` in `{field}` as `{range}`, and {manager} does not install the `workspace:` protocol; write a version range such as `^1.0.0`, or use Yarn Berry or pnpm",
+                manifest.display()
+            ),
+            _ => unreachable!("Display::fmt routes only the `workspaces` variants here"),
         }
     }
 }
 
 impl DiscoverError {
     /// A child whose answer never arrived, or that never ran because the
-    /// deadline itself was malformed: the look did not happen, which is not
+    /// deadline itself was malformed, or `workspaces` discovery that could not
+    /// read where it had to look: the look did not happen, which is not
     /// the same as a look that found a problem. Git's children class the same
     /// failures the same way.
     #[must_use]
@@ -198,6 +351,7 @@ impl DiscoverError {
                 | Self::ChildStalled { .. }
                 | Self::ChildIo { .. }
                 | Self::BadDeadline(_)
+                | Self::Unread { .. }
         )
     }
 }

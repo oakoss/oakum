@@ -1,20 +1,16 @@
 //! pnpm adapter: `pnpm root -w` + `pnpm list -r --depth -1 --json`.
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use semver::Version;
-use serde::Deserialize;
 
+use super::npm::map::CatalogTable;
+use super::npm::{workspace_from_projects, ListEntry};
 use super::paths::{ensure_contained, normalize_for_containment, repo_relative};
 use super::DiscoverError;
-use crate::plan::{Ecosystem, PackageId, PassThrough, Workspace};
-
-mod map;
-
-use map::{CatalogTable, PackageManifest};
+use crate::plan::Workspace;
 
 /// Discover the pnpm workspace (or lone package) visible from `package_dir`.
 ///
@@ -53,230 +49,13 @@ pub fn discover_pnpm(
         None => repo_relative(&normalize_for_containment(package_dir)?, &repository_root)?,
     };
     let entries: Vec<ListEntry> = serde_json::from_str(&json)?;
-    let packages = packages_from_list_entries(&entries, &repository_root)?;
-    let (pass_through, unread) = match &workspace_dir {
-        Some(dir) => (
-            pass_through(&entries, &repository_root, dir, &catalogs, &packages)?,
-            unread_manifests(&entries, &repository_root, dir)?,
-        ),
-        None => (Vec::new(), Vec::new()),
-    };
-    Ok(
-        workspace_from_packages(packages, &catalogs, &repository_root)?
-            .with_pnpm_lock_dir(lock_dir)
-            .with_pnpm_projects(list_projects(&json, &repository_root)?)
-            .with_pass_through(pass_through)?
-            .with_unread_manifests(unread),
+    workspace_from_projects(
+        &entries,
+        workspace_dir.as_deref(),
+        lock_dir,
+        &catalogs,
+        &repository_root,
     )
-}
-
-/// The manifest pnpm reads for each listed project, the root aside, when it is
-/// not `package.json`: pnpm tries `package.json`, `package.json5`, then
-/// `package.yaml`, passing over one that is not a file, and lists a project read
-/// from either of the last two with no name or version.
-fn unread_manifests(
-    entries: &[ListEntry],
-    repository_root: &Path,
-    workspace_dir: &Path,
-) -> Result<Vec<String>, DiscoverError> {
-    let workspace_dir = normalize_for_containment(workspace_dir)?;
-    let mut unread = BTreeSet::new();
-    for path in entries.iter().filter_map(|entry| entry.path.as_deref()) {
-        let dir = normalize_for_containment(Path::new(path))?;
-        ensure_contained(&dir, repository_root)?;
-        if dir == workspace_dir {
-            continue;
-        }
-        for name in ["package.json", "package.json5", "package.yaml"] {
-            let manifest = dir.join(name);
-            match fs::metadata(&manifest) {
-                Ok(found) if found.is_file() => {
-                    if name != "package.json" {
-                        unread.insert(repo_relative(&manifest, repository_root)?);
-                    }
-                    break;
-                }
-                Ok(_) => {}
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-                Err(source) => {
-                    return Err(DiscoverError::Io {
-                        path: manifest,
-                        source,
-                    })
-                }
-            }
-        }
-    }
-    Ok(unread.into_iter().collect())
-}
-
-/// The workspace's projects with no version, as ADR-0045 keeps them: not the
-/// workspace root, not one without a name, and not one whose name a package
-/// or another such project also has. A manifest that does not read gives its
-/// project no edges.
-fn pass_through(
-    entries: &[ListEntry],
-    repository_root: &Path,
-    workspace_dir: &Path,
-    catalogs: &CatalogTable,
-    packages: &[(String, Version, String, PackageManifest)],
-) -> Result<Vec<PassThrough>, DiscoverError> {
-    let members: BTreeMap<String, Version> = packages
-        .iter()
-        .map(|(name, version, _, _)| (name.clone(), version.clone()))
-        .collect();
-    let workspace_dir = normalize_for_containment(workspace_dir)?;
-    let mut found: BTreeMap<String, Vec<PathBuf>> = BTreeMap::new();
-    for entry in entries {
-        let (Some(name), Some(path), None) = (&entry.name, &entry.path, &entry.version) else {
-            continue;
-        };
-        let path = normalize_for_containment(Path::new(path))?;
-        if name.trim().is_empty() || path == workspace_dir || members.contains_key(name) {
-            continue;
-        }
-        found.entry(name.clone()).or_default().push(path);
-    }
-    found.retain(|_, paths| paths.len() == 1);
-    if found.is_empty() {
-        return Ok(Vec::new());
-    }
-    let unversioned: BTreeSet<String> = found.keys().cloned().collect();
-    let links = |owner: &str, manifest: &PackageManifest| {
-        map::runtime_links(owner, manifest, &members, &unversioned, catalogs)
-    };
-    let npm = |name: &str| PackageId::new(Ecosystem::Npm, name);
-    let mut projects = Vec::with_capacity(found.len());
-    for (name, paths) in &found {
-        let path = &paths[0];
-        let takes = read_package_json(path)
-            .map_or_else(|_| BTreeSet::new(), |manifest| links(name, &manifest));
-        projects.push(PassThrough {
-            id: npm(name),
-            dir: repo_relative(path, repository_root)?,
-            takes: takes.iter().map(|on| npm(on)).collect(),
-            taken_by: Vec::new(),
-        });
-    }
-    for (name, _, _, manifest) in packages {
-        for on in links(name, manifest) {
-            if let Some(project) = projects.iter_mut().find(|project| project.id.name == on) {
-                project.taken_by.push(npm(name));
-            }
-        }
-    }
-    Ok(projects)
-}
-
-/// Every project `pnpm list` reports, versioned or not: pnpm has already
-/// applied the workspace globs and their `!` exclusions.
-fn list_projects(json: &str, repository_root: &Path) -> Result<Vec<String>, DiscoverError> {
-    let entries: Vec<ListEntry> = serde_json::from_str(json)?;
-    let mut projects = Vec::new();
-    for path in entries.iter().filter_map(|entry| entry.path.as_deref()) {
-        let path = normalize_for_containment(Path::new(path))?;
-        ensure_contained(&path, repository_root)?;
-        projects.push(repo_relative(&path, repository_root)?);
-    }
-    Ok(projects)
-}
-
-/// Build a [`Workspace`] from `pnpm list -r --depth -1 --json` output.
-///
-/// Reads each entry's `package.json` via `path`. Skips entries without a
-/// `version` (typical of private workspace roots). Every member path must be
-/// contained in `repository_root`, same rule as the `pnpm root -w` probe.
-/// Both roots go through `normalize_for_containment`. Catalogs are loaded by
-/// walking up from the first member to `pnpm-workspace.yaml` (prefer
-/// [`discover_pnpm`], which loads from the probed workspace root).
-///
-/// # Errors
-///
-/// Same class as [`discover_pnpm`], except pnpm is not invoked.
-pub fn workspace_from_pnpm_list(
-    json: &str,
-    repository_root: impl AsRef<Path>,
-) -> Result<Workspace, DiscoverError> {
-    let repository_root = normalize_for_containment(repository_root.as_ref())?;
-    let entries: Vec<ListEntry> = serde_json::from_str(json)?;
-    let packages = packages_from_list_entries(&entries, &repository_root)?;
-    let catalogs = catalogs_for_members(&packages, &repository_root)?;
-    workspace_from_packages(packages, &catalogs, &repository_root)
-}
-
-fn packages_from_list_entries(
-    entries: &[ListEntry],
-    repository_root: &Path,
-) -> Result<Vec<(String, Version, String, PackageManifest)>, DiscoverError> {
-    let mut by_name = BTreeMap::new();
-    let mut packages = Vec::new();
-
-    for entry in entries {
-        let Some(path) = entry.path.as_deref() else {
-            if entry.version.is_some() {
-                let label = entry.name.as_deref().unwrap_or("<unnamed>");
-                return Err(DiscoverError::InvalidMetadata {
-                    message: format!("pnpm list entry {label} missing path"),
-                });
-            }
-            continue;
-        };
-        let member_path = normalize_for_containment(Path::new(path))?;
-        ensure_contained(&member_path, repository_root)?;
-
-        let Some(version_text) = entry.version.as_deref() else {
-            continue;
-        };
-        // pnpm lists a versioned package whose `name` is `""`, and every plan,
-        // message and tag built on it reads as nameless.
-        let Some(name) = entry.name.clone().filter(|name| !name.trim().is_empty()) else {
-            return Err(DiscoverError::InvalidMetadata {
-                message: format!(
-                    "{} has version {version_text} but no `name`; name the package, or remove \
-                     its `version` if it is not one to release",
-                    member_path.join("package.json").display()
-                ),
-            });
-        };
-        let version = Version::parse(version_text).map_err(|err| DiscoverError::Version {
-            package: name.clone(),
-            message: err.to_string(),
-        })?;
-        let manifest = read_package_json(&member_path)?;
-        if by_name.insert(name.clone(), path.to_owned()).is_some() {
-            return Err(DiscoverError::InvalidMetadata {
-                message: format!("duplicate package name {name} in pnpm list"),
-            });
-        }
-        packages.push((name, version, path.to_owned(), manifest));
-    }
-
-    if packages.is_empty() {
-        return Err(DiscoverError::InvalidMetadata {
-            message: String::from("pnpm list reported no versioned packages"),
-        });
-    }
-    Ok(packages)
-}
-
-fn workspace_from_packages(
-    packages: Vec<(String, Version, String, PackageManifest)>,
-    catalogs: &CatalogTable,
-    repository_root: &Path,
-) -> Result<Workspace, DiscoverError> {
-    let mut workspace = map::workspace(packages, catalogs, |path| {
-        repo_relative(
-            &normalize_for_containment(Path::new(&path))?,
-            repository_root,
-        )
-    })?;
-    if let Some(path) = catalogs.path.as_deref() {
-        workspace = workspace.with_catalog_file(repo_relative(
-            &normalize_for_containment(path)?,
-            repository_root,
-        )?);
-    }
-    Ok(workspace)
 }
 
 /// Never `cmd /C pnpm`: that searches the inspected directory for `pnpm.cmd`.
@@ -471,50 +250,6 @@ fn parse_pnpm_version(stdout: &[u8]) -> Result<String, DiscoverError> {
         })
 }
 
-fn read_package_json(package_dir: &Path) -> Result<PackageManifest, DiscoverError> {
-    let path = package_dir.join("package.json");
-    let text = fs::read_to_string(&path).map_err(|source| DiscoverError::Io {
-        path: path.clone(),
-        source,
-    })?;
-    serde_json::from_str(&text).map_err(|err| DiscoverError::InvalidMetadata {
-        message: format!("{}: {err}", path.display()),
-    })
-}
-
-fn catalogs_for_members(
-    packages: &[(String, Version, String, PackageManifest)],
-    repository_root: &Path,
-) -> Result<CatalogTable, DiscoverError> {
-    // Prefer repository-root yaml (fixtures / list-only path) before walking up
-    // from a member.
-    let root_yaml = repository_root.join("pnpm-workspace.yaml");
-    match fs::metadata(&root_yaml) {
-        Ok(meta) if meta.is_file() => return load_pnpm_catalogs(&root_yaml),
-        Ok(_) => {
-            return Err(DiscoverError::InvalidMetadata {
-                message: format!("{} exists but is not a regular file", root_yaml.display()),
-            });
-        }
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-        Err(source) => {
-            return Err(DiscoverError::Io {
-                path: root_yaml,
-                source,
-            });
-        }
-    }
-
-    let Some((_, _, path, _)) = packages.first() else {
-        return Ok(CatalogTable::empty());
-    };
-    let member = normalize_for_containment(Path::new(path))?;
-    match find_pnpm_workspace_yaml(&member, repository_root)? {
-        Some(yaml) => load_pnpm_catalogs(&yaml),
-        None => Ok(CatalogTable::expected(root_yaml)),
-    }
-}
-
 fn load_catalogs_at(workspace_dir: &Path) -> Result<CatalogTable, DiscoverError> {
     let yaml = workspace_dir.join("pnpm-workspace.yaml");
     match fs::metadata(&yaml) {
@@ -527,41 +262,6 @@ fn load_catalogs_at(workspace_dir: &Path) -> Result<CatalogTable, DiscoverError>
     }
 }
 
-fn find_pnpm_workspace_yaml(
-    start: &Path,
-    repository_root: &Path,
-) -> Result<Option<PathBuf>, DiscoverError> {
-    let mut current = start;
-    loop {
-        let candidate = current.join("pnpm-workspace.yaml");
-        match fs::metadata(&candidate) {
-            Ok(meta) if meta.is_file() => return Ok(Some(candidate)),
-            Ok(_) => {
-                return Err(DiscoverError::InvalidMetadata {
-                    message: format!("{} exists but is not a regular file", candidate.display()),
-                });
-            }
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-            Err(source) => {
-                return Err(DiscoverError::Io {
-                    path: candidate,
-                    source,
-                });
-            }
-        }
-        if current == repository_root {
-            return Ok(None);
-        }
-        let Some(parent) = current.parent() else {
-            return Ok(None);
-        };
-        if !parent.starts_with(repository_root) && parent != repository_root {
-            return Ok(None);
-        }
-        current = parent;
-    }
-}
-
 fn load_pnpm_catalogs(path: &Path) -> Result<CatalogTable, DiscoverError> {
     let text = fs::read_to_string(path).map_err(|source| DiscoverError::Io {
         path: path.to_path_buf(),
@@ -570,26 +270,24 @@ fn load_pnpm_catalogs(path: &Path) -> Result<CatalogTable, DiscoverError> {
     CatalogTable::parse(path.to_path_buf(), &text)
 }
 
-#[derive(Debug, Deserialize)]
-struct ListEntry {
-    name: Option<String>,
-    version: Option<String>,
-    path: Option<String>,
-}
-
 #[cfg(test)]
 mod tests {
-    use super::map::{
-        npm_ships_library, parse_npm_declared_range, resolve_catalog_dependency,
-        resolve_dependency_name,
-    };
     use super::*;
+    use crate::discover::npm::map::{
+        self, npm_ships_library, parse_npm_declared_range, resolve_catalog_dependency,
+        resolve_dependency_name, PackageManifest,
+    };
+    use crate::discover::npm::{
+        packages_from_list_entries, pass_through, unread_manifests, workspace_from_packages,
+    };
+    use std::collections::BTreeMap;
     use std::ffi::OsStr;
     use std::path::PathBuf;
 
     use crate::plan::{
         Bounds, BuildResolution, DeclaredRange, DependencyKind, Ecosystem, NpmKind, Package,
-        PackageId, PackageManager, ResolvesDependenciesAt, Tracking, UnlinkedDependency,
+        PackageId, PackageManager, PassThrough, ResolvesDependenciesAt, Tracking,
+        UnlinkedDependency,
     };
     use crate::test_fixture::Fixture;
 
@@ -619,7 +317,7 @@ mod tests {
     fn escaped_windows_member_path_is_not_an_invalid_escape() {
         let repo = scratch("win-json-escaped");
         let json = r#"[{"name":"pkg","version":"1.0.0","path":"D:\\a\\oakum"}]"#;
-        let err = workspace_from_pnpm_list(json, &repo).expect_err("missing member");
+        let err = discover_listed(json, &repo).expect_err("missing member");
         assert!(!err.to_string().contains("invalid escape"), "{err}");
     }
 
@@ -627,7 +325,7 @@ mod tests {
     fn unescaped_windows_member_path_is_invalid_json() {
         let repo = scratch("win-json-display");
         let json = r#"[{"name":"pkg","version":"1.0.0","path":"D:\a\oakum"}]"#;
-        let err = workspace_from_pnpm_list(json, &repo).expect_err("json");
+        let err = discover_listed(json, &repo).expect_err("json");
         assert!(matches!(err, DiscoverError::Json(_)), "{err}");
     }
 
@@ -1093,7 +791,7 @@ mod tests {
             json_path(&outside),
             json_path(&inside)
         );
-        let err = workspace_from_pnpm_list(&json, &repo).expect_err("versionless outside");
+        let err = discover_listed(&json, &repo).expect_err("versionless outside");
         assert!(
             matches!(err, DiscoverError::WorkspaceRootOutsideRepository { .. }),
             "{err}"
@@ -1421,7 +1119,7 @@ mod tests {
             json_path(&pkg),
             json_path(&app)
         );
-        let err = workspace_from_pnpm_list(&json, &repo).expect_err("malformed npm");
+        let err = discover_listed(&json, &repo).expect_err("malformed npm");
         assert!(matches!(err, DiscoverError::Range { .. }), "{err}");
     }
 
@@ -1437,7 +1135,7 @@ mod tests {
                 r#"[{{{name}"version":"1.0.0","path":{}}}]"#,
                 json_path(&member)
             );
-            let err = workspace_from_pnpm_list(&json, &repo).expect_err("nameless member");
+            let err = discover_listed(&json, &repo).expect_err("nameless member");
             let message = err.to_string();
             assert!(
                 matches!(err, DiscoverError::InvalidMetadata { .. })
@@ -1470,7 +1168,7 @@ mod tests {
             json_path(&repo.join("one")),
             json_path(&repo.join("two"))
         );
-        let err = workspace_from_pnpm_list(&json, &repo).expect_err("duplicate name");
+        let err = discover_listed(&json, &repo).expect_err("duplicate name");
         assert!(
             err.to_string()
                 .contains("duplicate package name @oakum/dup"),
@@ -1490,7 +1188,7 @@ mod tests {
             r#"[{{"name":"@oakum/private","path":{}}}]"#,
             json_path(&member)
         );
-        let err = workspace_from_pnpm_list(&json, &repo).expect_err("no versioned packages");
+        let err = discover_listed(&json, &repo).expect_err("no versioned packages");
         assert!(err.to_string().contains("no versioned packages"), "{err}");
     }
 
@@ -1499,7 +1197,7 @@ mod tests {
     #[test]
     fn a_versioned_entry_without_a_path_is_refused() {
         let repo = scratch("versioned-no-path");
-        let err = workspace_from_pnpm_list(r#"[{"name":"@oakum/ghost","version":"1.0.0"}]"#, &repo)
+        let err = discover_listed(r#"[{"name":"@oakum/ghost","version":"1.0.0"}]"#, &repo)
             .expect_err("missing path");
         assert!(
             err.to_string()
@@ -1667,7 +1365,7 @@ mod tests {
             json_path(&pkg),
             json_path(&app)
         );
-        let err = workspace_from_pnpm_list(&json, &repo).expect_err("no yaml");
+        let err = discover_listed(&json, &repo).expect_err("no yaml");
         assert!(
             matches!(
                 err,
@@ -1707,7 +1405,7 @@ mod tests {
             json_path(&pkg),
             json_path(&app)
         );
-        let err = workspace_from_pnpm_list(&json, &repo).expect_err("bad yaml");
+        let err = discover_listed(&json, &repo).expect_err("bad yaml");
         assert!(
             matches!(err, DiscoverError::InvalidMetadata { .. }),
             "{err}"
@@ -1742,7 +1440,7 @@ mod tests {
             json_path(&pkg),
             json_path(&dep)
         );
-        let workspace = workspace_from_pnpm_list(&json, &repo).expect("discover");
+        let workspace = discover_listed(&json, &repo).expect("discover");
         let edge = workspace
             .get(&PackageId::new(Ecosystem::Npm, "@oakum/pkg"))
             .expect("pkg")
@@ -1775,7 +1473,7 @@ mod tests {
             r#"[{{"name":"@oakum/pkg","version":"1.0.0","path":{}}}]"#,
             json_path(&pkg)
         );
-        let err = workspace_from_pnpm_list(&json, &repo).expect_err("dual default");
+        let err = discover_listed(&json, &repo).expect_err("dual default");
         assert!(
             matches!(err, DiscoverError::InvalidMetadata { .. }),
             "{err}"
@@ -1802,7 +1500,7 @@ mod tests {
             r#"[{{"name":"@oakum/pkg","version":"1.0.0","path":{}}}]"#,
             json_path(&pkg)
         );
-        let err = workspace_from_pnpm_list(&json, &repo).expect_err("null named");
+        let err = discover_listed(&json, &repo).expect_err("null named");
         assert!(
             matches!(err, DiscoverError::InvalidMetadata { .. }),
             "{err}"
@@ -1829,7 +1527,7 @@ mod tests {
             r#"[{{"name":"@oakum/pkg","version":"1.0.0","path":{}}}]"#,
             json_path(&pkg)
         );
-        let err = workspace_from_pnpm_list(&json, &repo).expect_err("null pinned");
+        let err = discover_listed(&json, &repo).expect_err("null pinned");
         assert!(
             matches!(err, DiscoverError::InvalidMetadata { .. }),
             "{err}"
@@ -1879,7 +1577,7 @@ mod tests {
             json_path(&b),
             json_path(&member)
         );
-        workspace_from_pnpm_list(&json, &repo)
+        discover_listed(&json, &repo)
             .expect("discover")
             .get(&PackageId::new(Ecosystem::Npm, "b"))
             .expect("b")
@@ -2091,7 +1789,7 @@ mod tests {
             json_path(&pkg),
             json_path(&core)
         );
-        let workspace = workspace_from_pnpm_list(&json, &repo).expect("discover");
+        let workspace = discover_listed(&json, &repo).expect("discover");
         let edge = workspace
             .get(&PackageId::new(Ecosystem::Npm, "@oakum/pkg"))
             .expect("pkg")
@@ -2125,7 +1823,7 @@ mod tests {
             r#"[{{"name":"@oakum/pkg","version":"1.0.0","path":{}}}]"#,
             json_path(&pkg)
         );
-        let workspace = workspace_from_pnpm_list(&json, &repo).expect("discover");
+        let workspace = discover_listed(&json, &repo).expect("discover");
         let pkg = workspace
             .get(&PackageId::new(Ecosystem::Npm, "@oakum/pkg"))
             .expect("pkg");
@@ -2151,7 +1849,7 @@ mod tests {
             r#"[{{"name":"@oakum/pkg","version":"1.0.0","path":{}}}]"#,
             json_path(&pkg)
         );
-        let err = workspace_from_pnpm_list(&json, &repo).expect_err("missing external");
+        let err = discover_listed(&json, &repo).expect_err("missing external");
         assert!(
             matches!(err, DiscoverError::UnresolvedCatalog { .. }),
             "{err}"
@@ -2182,7 +1880,7 @@ mod tests {
             r#"[{{"name":"@oakum/escaped","version":"1.0.0","path":{}}}]"#,
             json_path(&outside)
         );
-        let err = workspace_from_pnpm_list(&json, &repo).expect_err("outside member");
+        let err = discover_listed(&json, &repo).expect_err("outside member");
         assert!(
             matches!(err, DiscoverError::WorkspaceRootOutsideRepository { .. }),
             "{err}"
@@ -2201,7 +1899,7 @@ mod tests {
             r#"[{{"name":"@oakum/escaped","version":"1.0.0","path":{}}}]"#,
             json_path(&escaped)
         );
-        let err = workspace_from_pnpm_list(&json, &repo).expect_err("dotdot escape");
+        let err = discover_listed(&json, &repo).expect_err("dotdot escape");
         assert!(
             matches!(err, DiscoverError::WorkspaceRootOutsideRepository { .. }),
             "{err}"
@@ -2412,6 +2110,15 @@ mod tests {
 
     fn scratch(label: &str) -> Fixture {
         Fixture::new("discover", label)
+    }
+
+    /// What `discover_pnpm` builds once pnpm has listed `json`, for a
+    /// workspace rooted at `repo`.
+    fn discover_listed(json: &str, repo: impl AsRef<Path>) -> Result<Workspace, DiscoverError> {
+        let repo = normalize_for_containment(repo.as_ref())?;
+        let catalogs = load_catalogs_at(&repo)?;
+        let entries: Vec<ListEntry> = serde_json::from_str(json)?;
+        workspace_from_projects(&entries, Some(&repo), String::new(), &catalogs, &repo)
     }
 
     #[test]

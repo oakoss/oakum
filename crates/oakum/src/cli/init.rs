@@ -10,7 +10,7 @@ use cap_std::fs::Dir;
 use clap::{Args, ValueEnum};
 use oakum::changeset::instruction_occupants;
 use oakum::config;
-use oakum::discover::{discover_cargo, discover_pnpm, DiscoverError};
+use oakum::discover::{discover_cargo, DiscoverError};
 use oakum::plan::Versioning;
 use semver::Version;
 
@@ -352,7 +352,7 @@ pub(super) fn ensure_changeset_dir(dir: &Dir) -> Result<(), CliError> {
 fn refuse_stray_workspace(repo: &repository::Repository) -> Result<PackageTally, CliError> {
     let path = repo.ambient_path()?;
     super::workspace::refuse_unreadable_markers(repo, path)?;
-    let count = package_count(path)?;
+    let count = package_count(repo, path)?;
     let _ = repo.ambient_path()?;
     Ok(count)
 }
@@ -382,13 +382,17 @@ impl PackageTally {
     }
 }
 
-fn package_count(repo: &Path) -> Result<PackageTally, CliError> {
+fn package_count(
+    repository: &repository::Repository,
+    repo: &Path,
+) -> Result<PackageTally, CliError> {
     let mut tally = PackageTally::default();
     if repo.join("Cargo.toml").is_file() {
         tally = tally.add(workspace_len(discover_cargo(repo, repo))?);
     }
     if npm_workspace(repo) {
-        tally = tally.add(workspace_len(discover_pnpm(repo, repo))?);
+        let (_, found) = super::workspace::discover_js(repository, repo, repo)?;
+        tally = tally.add(workspace_len(found)?);
         tally.npm = true;
     }
     Ok(tally)
