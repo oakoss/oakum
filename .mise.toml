@@ -30,7 +30,7 @@ shellcheck = "0.12.0"
 # `run:` blocks, which is where the only non-trivial scripting in this repo
 # lives, and the security rules (.github/arbitre.yaml). Spelled with its backend
 # because mise 2026.12.9's registry has no `arbitre` entry.
-"packslip:github.com/jdx/arbitre" = "3.0.0"
+"packslip:github.com/jdx/arbitre" = "3.1.0"
 # The security tools resolve through aqua, which verifies SHA256/SHA512 on every
 # download and checks cosign, SLSA, and GitHub attestations where published.
 # That is why they are pinned here rather than curled in a workflow step or
