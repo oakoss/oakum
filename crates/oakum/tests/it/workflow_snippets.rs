@@ -329,18 +329,29 @@ fn the_workflow_init_prints_passes_arbitre() {
         ("token", &["--token", "RELEASE_PAT"]),
         ("app", &["--app"]),
     ];
-    for (ecosystem, (shape, args)) in ["cargo", "npm"]
+    let ecosystems: [(&str, Option<(&str, &str)>); 5] = [
+        ("cargo", None),
+        ("pnpm", Some(("pnpm-workspace.yaml", "packages: []\n"))),
+        ("npm", Some(("package-lock.json", "{}\n"))),
+        (
+            "yarn-berry",
+            Some(("yarn.lock", "__metadata:\n  version: 8\n")),
+        ),
+        ("yarn-classic", Some(("yarn.lock", "# yarn lockfile v1\n"))),
+    ];
+    for ((ecosystem, marker), (shape, args)) in ecosystems
         .into_iter()
         .flat_map(|ecosystem| shapes.iter().map(move |shape| (ecosystem, shape)))
     {
         let label = format!("{ecosystem}-{shape}");
         let root = fake_git_dir_repo("workflow-snippets", &label);
-        if ecosystem == "npm" {
+        if let Some((name, text)) = marker {
             fs::write(
                 root.join("package.json"),
                 "{\"name\": \"demo\", \"version\": \"0.1.0\"}\n",
             )
             .expect("package.json");
+            fs::write(root.join(name), text).expect("marker");
         }
         let output = oakum(&root)
             .arg("init")

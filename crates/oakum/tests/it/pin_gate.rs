@@ -119,9 +119,24 @@ fn no_pin_refuses_writers_naming_the_cheapest_pin() {
         &npm,
         &[
             "no oakum install pin",
-            &format!("`pnpm add -D @oakoss/oakum@{BINARY_VERSION}`"),
+            &format!("`npm install -D -E @oakoss/oakum@{BINARY_VERSION}`"),
         ],
     ));
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
+/// Where the package manager cannot be chosen, the advice names none rather
+/// than guess pnpm's or fall back to the mise pin.
+#[test]
+fn no_pin_names_no_manager_when_the_manager_is_undecided() {
+    let root = unpinned("undecided", true);
+    fs::write(root.join("package-lock.json"), "{}\n").expect("package-lock.json");
+    fs::write(root.join("yarn.lock"), "# yarn lockfile v1\n").expect("yarn.lock");
+    commit(&root, "chore: two lockfiles");
+    let advice = format!(
+        "pin this binary's version: add `\"@oakoss/oakum\": \"{BINARY_VERSION}\"` to the root `package.json`'s `devDependencies`"
+    );
+    let failures = writers_that_did_not_refuse(&root, &["no oakum install pin", &advice]);
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }
 

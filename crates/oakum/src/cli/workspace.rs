@@ -44,10 +44,37 @@ pub(super) fn discover_js(
     start: &Path,
     path: &Path,
 ) -> Result<(&'static str, Result<Workspace, DiscoverError>), CliError> {
+    discover_js_by(repo, start, path).map(|(label, _, found)| (label, found))
+}
+
+/// What [`discover_js_by`] found: the label, the manager it chose (`None`
+/// where it could not), and the workspace.
+type JsDiscovery = (
+    &'static str,
+    Option<JsManager>,
+    Result<Workspace, DiscoverError>,
+);
+
+/// [`discover_js`] with the manager it chose.
+pub(super) fn discover_js_by(
+    repo: &Repository,
+    start: &Path,
+    path: &Path,
+) -> Result<JsDiscovery, CliError> {
     let manager = match select_js(repo, start, path)? {
         Ok(manager) => manager,
-        Err(err) => return Ok(("package manager", Err(err))),
+        Err(err) => return Ok(("package manager", None, Err(err))),
     };
+    let (label, found) = discover_with(repo, start, path, manager)?;
+    Ok((label, Some(manager), found))
+}
+
+fn discover_with(
+    repo: &Repository,
+    start: &Path,
+    path: &Path,
+    manager: JsManager,
+) -> Result<(&'static str, Result<Workspace, DiscoverError>), CliError> {
     let (label, dialect) = match (manager, manager.dialect()) {
         (_, None) => return Ok(("pnpm", discover_pnpm(start, path))),
         (JsManager::Npm, Some(dialect)) => ("npm", dialect),

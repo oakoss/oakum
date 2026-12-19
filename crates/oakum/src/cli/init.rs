@@ -21,7 +21,7 @@ use super::install_pin::{self, PinPolicy};
 use super::owned_files::{write_owned_files, ConfigSettings, OwnedPlan, PrivatePackages, Records};
 use super::repository;
 use super::workflow::{
-    next_step, npm_workspace, workflow_text, InstallFacts, TokenArgs, WorkflowPins,
+    next_step, npm_workspace, workflow_text, InstallFacts, Js, TokenArgs, WorkflowPins,
 };
 use super::{ask, say_err, say_out};
 use super::{binary_version, CliError};
@@ -105,7 +105,7 @@ pub(super) fn run(args: &InitArgs) -> Result<(), CliError> {
 
     report_instruction_files(repo.dir())?;
     let packages = refuse_stray_workspace(&repo)?;
-    let install = InstallFacts::read(repo.dir(), repo.ambient_path()?, packages.npm)?;
+    let install = InstallFacts::read(repo.dir(), repo.ambient_path()?, packages.js)?;
 
     let settings = resolve_init_settings(args)?;
 
@@ -364,8 +364,9 @@ fn refuse_stray_workspace(repo: &repository::Repository) -> Result<PackageTally,
 struct PackageTally {
     total: usize,
     publishable: usize,
-    /// Whether pnpm discovery ran, which picks the workflow's install path.
-    npm: bool,
+    /// The JavaScript manager discovery chose, between the two root confirms
+    /// in [`refuse_stray_workspace`]; it picks the workflow's install path.
+    js: Option<Js>,
 }
 
 impl PackageTally {
@@ -373,7 +374,7 @@ impl PackageTally {
         Self {
             total: self.total + other.total,
             publishable: self.publishable + other.publishable,
-            npm: self.npm || other.npm,
+            js: self.js.or(other.js),
         }
     }
 
@@ -391,9 +392,9 @@ fn package_count(
         tally = tally.add(workspace_len(discover_cargo(repo, repo))?);
     }
     if npm_workspace(repo) {
-        let (_, found) = super::workspace::discover_js(repository, repo, repo)?;
+        let (_, manager, found) = super::workspace::discover_js_by(repository, repo, repo)?;
         tally = tally.add(workspace_len(found)?);
-        tally.npm = true;
+        tally.js = manager.map(Js::from);
     }
     Ok(tally)
 }
@@ -405,7 +406,7 @@ fn workspace_len(
         Ok(workspace) => Ok(PackageTally {
             total: workspace.packages().count(),
             publishable: workspace.packages().filter(|p| p.publishable()).count(),
-            npm: false,
+            js: None,
         }),
         Err(err @ DiscoverError::WorkspaceRootOutsideRepository { .. }) => Err(CliError::new(
             format!("refusing to init: {err} (discovery would describe a different repository)"),

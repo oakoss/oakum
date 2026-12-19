@@ -85,8 +85,117 @@ fn prints_the_init_workflow_alone_and_writes_nothing() {
     }
 }
 
-/// An npm repository with no pnpm declared asks pnpm its version, the one
-/// child process this command starts; it must leave the tree as it was.
+/// Lockfiles of two managers leave discovery nothing to choose, so the
+/// workflow refuses rather than print one manager's steps.
+#[test]
+fn lockfiles_of_two_managers_print_no_workflow() {
+    let root = temp_repo("two-lockfiles");
+    fs::write(
+        root.join("package.json"),
+        "{\"name\": \"demo\", \"version\": \"0.1.0\"}\n",
+    )
+    .expect("package.json");
+    fs::write(root.join("pnpm-lock.yaml"), "lockfileVersion: '9.0'\n").expect("pnpm-lock");
+    fs::write(root.join("package-lock.json"), "{}\n").expect("package-lock");
+    let output = run(&root, "workflow", &[]);
+    let stderr = text(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert_eq!(text(&output.stdout), "", "{stderr}");
+    assert!(stderr.contains("error: package manager: "), "{stderr}");
+    assert!(
+        stderr.contains("(pnpm-lock.yaml, package-lock.json)"),
+        "{stderr}"
+    );
+}
+
+/// Without an exact `packageManager` Yarn, corepack may run Yarn 1 on a Yarn
+/// 2+ lockfile, so the workflow owes `corepack use`. oakum reads no
+/// `.yarnrc.yml`: one that is a directory changes nothing.
+#[test]
+fn an_undeclared_yarn_berry_is_told_to_declare_its_yarn() {
+    for (label, manifest, yarnrc, owes) in [
+        (
+            "bare",
+            "{\"name\": \"demo\", \"version\": \"0.1.0\"}",
+            None,
+            true,
+        ),
+        (
+            "package-manager",
+            "{\"name\": \"demo\", \"version\": \"0.1.0\", \"packageManager\": \"yarn@4.5.0\"}",
+            None,
+            false,
+        ),
+        (
+            "integrity",
+            "{\"name\": \"demo\", \"version\": \"0.1.0\", \"packageManager\": \"yarn@4.5.0+sha512.abc\"}",
+            None,
+            false,
+        ),
+        (
+            "versionless",
+            "{\"name\": \"demo\", \"version\": \"0.1.0\", \"packageManager\": \"yarn\"}",
+            None,
+            true,
+        ),
+        (
+            "tag",
+            "{\"name\": \"demo\", \"version\": \"0.1.0\", \"packageManager\": \"yarn@stable\"}",
+            None,
+            true,
+        ),
+        (
+            "major",
+            "{\"name\": \"demo\", \"version\": \"0.1.0\", \"packageManager\": \"yarn@4\"}",
+            None,
+            true,
+        ),
+        (
+            "yarn-path",
+            "{\"name\": \"demo\", \"version\": \"0.1.0\"}",
+            Some(Some("yarnPath: .yarn/releases/yarn-4.5.0.cjs\n")),
+            true,
+        ),
+        (
+            "yarnrc-directory",
+            "{\"name\": \"demo\", \"version\": \"0.1.0\"}",
+            Some(None),
+            true,
+        ),
+    ] {
+        let root = temp_repo(&format!("berry-{label}"));
+        fs::write(root.join("package.json"), format!("{manifest}\n")).expect("package.json");
+        fs::write(root.join("yarn.lock"), "__metadata:\n  version: 8\n").expect("yarn.lock");
+        match yarnrc {
+            Some(Some(text)) => fs::write(root.join(".yarnrc.yml"), text).expect(".yarnrc.yml"),
+            Some(None) => fs::create_dir(root.join(".yarnrc.yml")).expect(".yarnrc.yml"),
+            None => {}
+        }
+        let output = run(&root, "workflow", &[]);
+        let stderr = text(&output.stderr);
+        assert_eq!(output.status.code(), Some(0), "{label}: {stderr}");
+        assert!(
+            text(&output.stdout)
+                .contains("      - run: yarn install --immutable --mode=skip-build\n"),
+            "{label}: {stderr}"
+        );
+        assert_eq!(
+            stderr.contains("run `corepack use yarn@<version>`"),
+            owes,
+            "{label}: {stderr}"
+        );
+    }
+}
+
+/// Discovery reads a lockfile-free root as npm's unless `pnpm-workspace.yaml`
+/// says pnpm.
+fn pnpm_workspace(root: &Path) {
+    fs::write(root.join("pnpm-workspace.yaml"), "packages: []\n").expect("pnpm-workspace.yaml");
+}
+
+/// A pnpm repository with no pnpm version declared asks pnpm its version,
+/// the one child process this command starts; it must leave the tree as it
+/// was.
 #[test]
 fn the_pnpm_probe_writes_nothing() {
     let root = temp_repo("npm-probe");
@@ -95,6 +204,7 @@ fn the_pnpm_probe_writes_nothing() {
         "{\"name\": \"demo\", \"version\": \"0.1.0\"}\n",
     )
     .expect("package.json");
+    pnpm_workspace(&root);
     let before = tree(&root);
     let output = run(&root, "workflow", &[]);
     let stderr = text(&output.stderr);
@@ -109,6 +219,7 @@ fn the_pnpm_probe_writes_nothing() {
         "{\"name\": \"demo\", \"version\": \"0.1.0\"}\n",
     )
     .expect("package.json");
+    pnpm_workspace(&twin);
     let init = run(&twin, "init", &[]);
     assert_eq!(init.status.code(), Some(0), "{}", text(&init.stderr));
     assert_eq!(
@@ -144,6 +255,7 @@ fn a_dev_engines_array_version_is_read_without_asking_pnpm() {
             ),
         )
         .expect("package.json");
+        pnpm_workspace(&root);
         let asked = root.with_extension("asked");
         let shim = support::tools::path_shim(
             &root,

@@ -1234,6 +1234,7 @@ fn npm_workspace_template_provisions_pnpm_before_every_oakum_step() {
         "{\"name\": \"demo\", \"version\": \"0.1.0\"}\n",
     )
     .expect("package.json");
+    pnpm_workspace(&root);
     let output = init(&root);
     assert!(
         output.status.success(),
@@ -1267,85 +1268,169 @@ fn npm_workspace_template_provisions_pnpm_before_every_oakum_step() {
     );
 }
 
-fn npm_manifest(root: &Path, dev_dependencies: &str) {
-    fs::write(
-        root.join("package.json"),
-        format!(
-            "{{\"name\": \"demo\", \"version\": \"0.1.0\", \"devDependencies\": {{{dev_dependencies}}}}}\n"
-        ),
-    )
-    .expect("package.json");
+/// Discovery reads a lockfile-free root as npm's unless `pnpm-workspace.yaml`
+/// says pnpm.
+fn pnpm_workspace(root: &Path) {
+    fs::write(root.join("pnpm-workspace.yaml"), "packages: []\n").expect("pnpm-workspace.yaml");
 }
 
-fn dependency_step() -> String {
-    format!(
-        "next: the printed workflow runs `pnpm exec oakum`, which needs `@oakoss/oakum` in \
-         `package.json`: run `pnpm add -D @oakoss/oakum@{BINARY_VERSION}` and commit what it changes"
-    )
+/// Each JavaScript manager, as the files that make discovery choose it, with
+/// the commands its workflow runs and its dependency step names.
+struct Manager {
+    label: &'static str,
+    markers: &'static [(&'static str, &'static str)],
+    /// A declared Yarn 2+ owes no `corepack use` step beside the dependency.
+    declares: Option<&'static str>,
+    exec: &'static str,
+    add: &'static str,
+    /// `None` where the frozen install passes with no lockfile.
+    frozen: Option<&'static str>,
 }
 
-/// `pnpm exec oakum` runs only a dependency, so a repository pinned some other
-/// way is told to add one too, and one with no pin is told once, not twice.
-#[test]
-fn an_npm_repository_without_the_dependency_is_told_to_add_it() {
-    let unpinned = temp_repo("npm-no-dependency");
-    npm_manifest(&unpinned, "");
-    let mise_pinned = temp_repo("npm-mise-pinned");
-    npm_manifest(&mise_pinned, "");
-    fs::write(
-        mise_pinned.join(".mise.toml"),
-        format!("[tools]\n\"github:oakoss/oakum\" = \"{BINARY_VERSION}\"\n"),
-    )
-    .expect("mise pin");
-    for root in [&unpinned, &mise_pinned] {
-        let output = init(root);
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert_eq!(output.status.code(), Some(0), "{stderr}");
-        assert_eq!(owed_steps(&stdout).len(), 1, "{stdout}");
-        assert!(stdout.contains(&dependency_step()), "{stdout}");
-        assert!(
-            stdout.contains("the workflow's `pnpm install --frozen-lockfile` fails without a committed `pnpm-lock.yaml`"),
-            "{stdout}"
-        );
-        // `post` installs from the base commit, which lacks both until merge.
-        assert!(
-            stdout.contains(
-                "the pull request that adds them fails its `post` job once, which installs from the base branch"
+const MANAGERS: [Manager; 4] = [
+    Manager {
+        label: "pnpm",
+        markers: &[("pnpm-workspace.yaml", "packages: []\n")],
+        declares: None,
+        exec: "pnpm exec oakum",
+        add: "pnpm add -D",
+        frozen: Some("the workflow's `pnpm install --frozen-lockfile` fails without a committed `pnpm-lock.yaml`"),
+    },
+    Manager {
+        label: "npm",
+        markers: &[],
+        declares: None,
+        exec: "npm exec --offline -- oakum",
+        add: "npm install -D -E",
+        frozen: Some("the workflow's `npm ci` fails without a committed `package-lock.json` or `npm-shrinkwrap.json`"),
+    },
+    Manager {
+        label: "yarn-berry",
+        markers: &[("yarn.lock", "__metadata:\n  version: 8\n")],
+        declares: Some("yarn@4.5.0"),
+        exec: "yarn oakum",
+        add: "yarn add -D",
+        frozen: Some("the workflow's `yarn install --immutable` fails without a committed `yarn.lock`"),
+    },
+    Manager {
+        label: "yarn-classic",
+        markers: &[("yarn.lock", "# yarn lockfile v1\n")],
+        declares: None,
+        exec: "yarn oakum",
+        add: "yarn add -D -W",
+        frozen: None,
+    },
+];
+
+impl Manager {
+    /// The root `package.json` with `dev_dependencies`, and the files that
+    /// make discovery choose this manager.
+    fn repository(&self, root: &Path, dev_dependencies: &str) {
+        let declared = self.declares.map_or_else(String::new, |spec| {
+            format!("\"packageManager\": \"{spec}\", ")
+        });
+        fs::write(
+            root.join("package.json"),
+            format!(
+                "{{\"name\": \"demo\", \"version\": \"0.1.0\", {declared}\"devDependencies\": {{{dev_dependencies}}}}}\n"
             ),
-            "{stdout}"
-        );
+        )
+        .expect("package.json");
+        for (name, text) in self.markers {
+            fs::write(root.join(name), text).expect("marker");
+        }
     }
 
-    let listed = temp_repo("npm-dependency");
-    npm_manifest(&listed, &format!("\"@oakoss/oakum\": \"{BINARY_VERSION}\""));
-    let output = init(&listed);
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert_eq!(output.status.code(), Some(0), "{stdout}");
-    assert!(owed_steps(&stdout).is_empty(), "{stdout}");
+    fn dependency_step(&self) -> String {
+        format!(
+            "next: the printed workflow runs `{}`, which needs `@oakoss/oakum` in \
+             `package.json`: run `{} @oakoss/oakum@{BINARY_VERSION}` and commit what it changes",
+            self.exec, self.add
+        )
+    }
 }
 
-/// The printed npm workflow names no version, so the devDependency stays the
-/// one pin `check` reads, and the committed workflow adds no second one.
+/// The workflow's `oakum` runs only a dependency, so a repository pinned some
+/// other way is told to add one too, and one with no pin is told once, not
+/// twice.
 #[test]
-fn check_reads_the_dependency_beside_the_printed_npm_workflow() {
-    let root = git_repo("init", "npm-check-pin");
-    npm_manifest(&root, &format!("\"@oakoss/oakum\": \"{BINARY_VERSION}\""));
-    let output = init(&root);
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert_eq!(output.status.code(), Some(0), "{stdout}");
-    fs::create_dir_all(root.join(".github/workflows")).expect("workflows");
-    fs::write(
-        root.join(".github/workflows/oakum.yml"),
-        support::scaffolded_workflow(&stdout),
-    )
-    .expect("workflow");
-    commit(&root, "chore: adopt oakum");
-    assert_eq!(install_pin_outcome(&root), "ok");
+fn a_repository_without_the_dependency_is_told_to_add_it_with_its_manager() {
+    for manager in &MANAGERS {
+        let label = manager.label;
+        let unpinned = temp_repo(&format!("{label}-no-dependency"));
+        manager.repository(&unpinned, "");
+        let mise_pinned = temp_repo(&format!("{label}-mise-pinned"));
+        manager.repository(&mise_pinned, "");
+        fs::write(
+            mise_pinned.join(".mise.toml"),
+            format!("[tools]\n\"github:oakoss/oakum\" = \"{BINARY_VERSION}\"\n"),
+        )
+        .expect("mise pin");
+        for root in [&unpinned, &mise_pinned] {
+            let output = init(root);
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(output.status.code(), Some(0), "{label}: {stderr}");
+            assert_eq!(owed_steps(&stdout).len(), 1, "{label}: {stdout}");
+            assert!(
+                stdout.contains(&manager.dependency_step()),
+                "{label}: {stdout}"
+            );
+            assert_eq!(
+                stdout.contains("fails without a committed"),
+                manager.frozen.is_some(),
+                "{label}: {stdout}"
+            );
+            if let Some(frozen) = manager.frozen {
+                assert!(stdout.contains(frozen), "{label}: {stdout}");
+            }
+            // `post` installs from the base commit, which lacks both until merge.
+            assert!(
+                stdout.contains(
+                    "the pull request that adds them fails its `post` job once, which installs from the base branch"
+                ),
+                "{label}: {stdout}"
+            );
+        }
 
-    // The control: without the devDependency the workflow alone pins nothing.
-    npm_manifest(&root, "");
-    assert_eq!(install_pin_outcome(&root), "unverified");
+        let listed = temp_repo(&format!("{label}-dependency"));
+        manager.repository(&listed, &format!("\"@oakoss/oakum\": \"{BINARY_VERSION}\""));
+        let output = init(&listed);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(output.status.code(), Some(0), "{label}: {stdout}");
+        assert!(owed_steps(&stdout).is_empty(), "{label}: {stdout}");
+    }
+}
+
+/// The printed JavaScript workflow names no version, so the devDependency
+/// stays the one pin `check` reads, and the committed workflow adds no second
+/// one.
+#[test]
+fn check_reads_the_dependency_beside_each_printed_javascript_workflow() {
+    for manager in &MANAGERS {
+        let label = manager.label;
+        let root = git_repo("init", &format!("{label}-check-pin"));
+        manager.repository(&root, &format!("\"@oakoss/oakum\": \"{BINARY_VERSION}\""));
+        let output = init(&root);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(output.status.code(), Some(0), "{label}: {stdout}");
+        assert!(
+            stdout.contains(&format!("      - run: {} check --strict\n", manager.exec)),
+            "{label}: {stdout}"
+        );
+        fs::create_dir_all(root.join(".github/workflows")).expect("workflows");
+        fs::write(
+            root.join(".github/workflows/oakum.yml"),
+            support::scaffolded_workflow(&stdout),
+        )
+        .expect("workflow");
+        commit(&root, "chore: adopt oakum");
+        assert_eq!(install_pin_outcome(&root), "ok", "{label}");
+
+        // The control: without the devDependency the workflow alone pins nothing.
+        manager.repository(&root, "");
+        assert_eq!(install_pin_outcome(&root), "unverified", "{label}");
+    }
 }
 
 fn install_pin_outcome(root: &Path) -> String {
@@ -1391,6 +1476,7 @@ fn pnpm_setup_lookup_failure_is_unverified_and_writes_nothing() {
         "{\"name\": \"demo\", \"version\": \"0.1.0\"}\n",
     )
     .expect("package.json");
+    pnpm_workspace(&root);
     let server = MockServer::start();
     mock_release_pin(&server, "actions/checkout", CHECKOUT_PIN);
     server.mock(|when, then| {
@@ -1475,6 +1561,7 @@ fn a_failed_lookup_for_any_action_writes_nothing() {
             "{\"name\": \"demo\", \"version\": \"0.1.0\"}\n",
         )
         .expect("package.json");
+        pnpm_workspace(&root);
         let server = MockServer::start();
         for (repo, pin) in pins {
             if repo == failing {
@@ -1685,6 +1772,7 @@ fn dev_engines_package_manager_also_omits_the_version_input() {
         "{\"name\": \"demo\", \"version\": \"0.1.0\", \"devEngines\": {\"packageManager\": {\"name\": \"pnpm\", \"version\": \"10\"}}}\n",
     )
     .expect("package.json");
+    pnpm_workspace(&root);
     let output = init(&root);
     assert!(
         output.status.success(),
@@ -1712,6 +1800,7 @@ fn a_dev_engines_array_range_is_the_version_input() {
         "{\"name\": \"demo\", \"version\": \"0.1.0\", \"devEngines\": {\"packageManager\": [{\"name\": \"pnpm\", \"version\": \">=10 <12\"}]}}\n",
     )
     .expect("package.json");
+    pnpm_workspace(&root);
     let shim_dir = support::tools::path_shim(
         &root,
         "pnpm",
@@ -1748,6 +1837,7 @@ fn an_empty_dev_engines_version_refuses_before_init_writes() {
         "{\"name\": \"demo\", \"version\": \"0.1.0\", \"devEngines\": {\"packageManager\": [{\"name\": \"pnpm\", \"version\": \"\"}]}}\n",
     )
     .expect("package.json");
+    pnpm_workspace(&root);
     let output = init(&root);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(2), "{stderr}");
@@ -1766,6 +1856,7 @@ fn a_dev_engines_array_passes_its_exact_pnpm_as_the_version_input() {
         "{\"name\": \"demo\", \"version\": \"0.1.0\", \"devEngines\": {\"packageManager\": [{\"name\": \"pnpm\", \"version\": \"10.34.5\"}]}}\n",
     )
     .expect("package.json");
+    pnpm_workspace(&root);
     let shim_dir = support::tools::path_shim(
         &root,
         "pnpm",
@@ -1853,6 +1944,7 @@ fn manifests_action_setup_cannot_read_a_version_from_still_get_the_input() {
     ] {
         let root = temp_repo(&format!("npm-undeclared-{label}"));
         fs::write(root.join("package.json"), format!("{manifest}\n")).expect("package.json");
+        pnpm_workspace(&root);
         let output = init(&root);
         let stdout = String::from_utf8_lossy(&output.stdout);
         assert!(
@@ -1902,6 +1994,7 @@ fn pnpm_version_probe_failure_is_unverified_and_writes_nothing() {
         "{\"name\": \"demo\", \"version\": \"0.1.0\"}\n",
     )
     .expect("package.json");
+    pnpm_workspace(&root);
     let real = String::from_utf8(
         Command::new("sh")
             .args(["-c", "command -v pnpm"])
