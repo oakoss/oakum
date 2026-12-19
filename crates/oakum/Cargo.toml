@@ -88,7 +88,7 @@ changesets = "=0.4.0"
 httpmock = "0.9.0"
 # Validates real `status --json` and `check --json` output against the
 # committed schemas. Default features off: no network or file resolvers.
-jsonschema = { version = "0.65.0", default-features = false }
+jsonschema = { version = "0.66.0", default-features = false }
 # Turns on `schema` for every test build, so a plain `cargo test` runs the
 # schema tests rather than compiling them out.
 oakum = { path = ".", features = ["schema"] }
