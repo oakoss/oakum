@@ -83,7 +83,7 @@ url = "2.5.8"
 # serializer. A dev-dependency never reaches library code, so this is free.
 [dev-dependencies]
 # knope's bump-file parser; ADR-0005 Confirmation / okm-x4u (tests only).
-changesets = "=0.4.0"
+changesets = "=0.5.0"
 # Mock server for cli::github and `ci version-pr` tests.
 httpmock = "0.9.0"
 # Validates real `status --json` and `check --json` output against the
