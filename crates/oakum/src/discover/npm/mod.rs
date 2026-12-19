@@ -17,6 +17,11 @@ mod globs;
 pub(in crate::discover) mod map;
 #[expect(
     clippy::disallowed_methods,
+    reason = "stats each directory above a package for a yarn.lock"
+)]
+mod root;
+#[expect(
+    clippy::disallowed_methods,
     reason = "walks the workspace root's directories and reads members' package.json"
 )]
 mod workspaces;
@@ -284,7 +289,7 @@ pub fn discover_npm<E: From<DiscoverError>>(
     let repository_root = normalize_for_containment(repository_root)?;
     let below = workspaces::canonical(package_dir)?;
     ensure_contained(&below, &repository_root)?;
-    let Some(start) = workspaces::nearest_package(&below, &repository_root, follow)? else {
+    let Some(start) = root::nearest_package(&below, &repository_root, follow)? else {
         return Err(DiscoverError::InvalidMetadata {
             message: format!(
                 "no package.json at or above {} within the repository",
@@ -293,15 +298,14 @@ pub fn discover_npm<E: From<DiscoverError>>(
         }
         .into());
     };
-    let (dirs, workspace_dir) =
-        match workspaces::find_root(&start, &repository_root, dialect, follow)? {
-            Some((root, members)) => {
-                let mut dirs = vec![root.clone()];
-                dirs.extend(members);
-                (dirs, Some(root))
-            }
-            None => (vec![start.clone()], None),
-        };
+    let (dirs, workspace_dir) = match root::find_root(&start, &repository_root, dialect, follow)? {
+        Some((root, members)) => {
+            let mut dirs = vec![root.clone()];
+            dirs.extend(members);
+            (dirs, Some(root))
+        }
+        None => (vec![start.clone()], None),
+    };
     let lock_dir = repo_relative(workspace_dir.as_deref().unwrap_or(&start), &repository_root)?;
     let root_real = workspaces::canonical(workspace_dir.as_deref().unwrap_or(&start))?;
     let mut named: BTreeMap<String, PathBuf> = BTreeMap::new();

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use super::globs::{Dialect, Glob, RootChoice, Segment, Spelling, Workspaces};
+use super::globs::{Dialect, Glob, Segment, Spelling, Workspaces};
 use crate::discover::DiscoverError;
 
 /// A `workspaces` field: a list, or `{ packages }` with `nohoist` ignored;
@@ -70,7 +70,10 @@ pub fn workspace_members<E: From<DiscoverError>>(
 }
 
 /// Members in each manager's spelling, sorted, each once.
-fn spelled(listed: Vec<Listed>, dialect: Dialect) -> Result<Vec<PathBuf>, DiscoverError> {
+pub(super) fn spelled(
+    listed: Vec<Listed>,
+    dialect: Dialect,
+) -> Result<Vec<PathBuf>, DiscoverError> {
     let mut members = listed
         .into_iter()
         .map(|member| match dialect.rules().spelling {
@@ -84,7 +87,7 @@ fn spelled(listed: Vec<Listed>, dialect: Dialect) -> Result<Vec<PathBuf>, Discov
 }
 
 /// [`workspace_members`] as walked, before each manager's spelling.
-fn list_members<E: From<DiscoverError>>(
+pub(super) fn list_members<E: From<DiscoverError>>(
     root: &Path,
     entries: &[String],
     dialect: Dialect,
@@ -169,157 +172,6 @@ pub(super) fn read_manifest(dir: &Path) -> Result<Option<Value>, DiscoverError> 
     serde_json::from_slice(&bytes)
         .map(Some)
         .map_err(|err| refuse(err.to_string()))
-}
-
-/// The nearest directory from `start` up to `repository_root` holding a
-/// `package.json`, where npm and Yarn run as from `start`.
-pub(super) fn nearest_package<E: From<DiscoverError>>(
-    start: &Path,
-    repository_root: &Path,
-    follow: &mut impl FnMut(&Path) -> Result<(), E>,
-) -> Result<Option<PathBuf>, E> {
-    for dir in start.ancestors() {
-        if holds_manifest(dir, follow)? {
-            return Ok(Some(dir.to_path_buf()));
-        }
-        if dir == repository_root {
-            break;
-        }
-    }
-    Ok(None)
-}
-
-/// The workspace the package at `start` belongs to, with its members, chosen
-/// among the directories from `start` up to `repository_root` by each
-/// manager's [`RootChoice`]; `None` for a lone package. A start reached only
-/// through a member link is no member, as all three resolve the real directory
-/// (measured).
-///
-/// # Errors
-///
-/// As [`workspace_members`]; under Yarn, a `start` the chosen root does not
-/// list, naming that root (npm runs it alone); under Classic, a root whose
-/// `private` is not truthy.
-pub(super) fn find_root<E: From<DiscoverError>>(
-    start: &Path,
-    repository_root: &Path,
-    dialect: Dialect,
-    follow: &mut impl FnMut(&Path) -> Result<(), E>,
-) -> Result<Option<(PathBuf, Vec<PathBuf>)>, E> {
-    let refuse = |root: &Path| -> E {
-        DiscoverError::NotAWorkspace {
-            dir: start.to_path_buf(),
-            root: root.to_path_buf(),
-        }
-        .into()
-    };
-    // Read nearest first, only as far as the manager's choice needs.
-    let mut own_list = None;
-    let mut project: Option<PathBuf> = None;
-    for dir in start.ancestors() {
-        let has_manifest = holds_manifest(dir, follow)?;
-        let entries = root_workspaces(dir)?;
-        match dialect.rules().root {
-            RootChoice::Nearest => {
-                if let Some(entries) = entries {
-                    return match lists(dir, &entries, start, dialect, follow)? {
-                        Some(found) => Ok(Some((dir.to_path_buf(), found))),
-                        None => Err(refuse(dir)),
-                    };
-                }
-            }
-            RootChoice::NearestListing => match entries {
-                Some(entries) if dir == start => own_list = Some(entries),
-                Some(entries) => {
-                    if let Some(found) = lists(dir, &entries, start, dialect, follow)? {
-                        return Ok(Some((dir.to_path_buf(), found)));
-                    }
-                }
-                None => {}
-            },
-            RootChoice::Project => {
-                if has_manifest {
-                    project = Some(dir.to_path_buf());
-                }
-                if lockfile_in(dir)? {
-                    project = Some(dir.to_path_buf());
-                    break;
-                }
-            }
-        }
-        if dir == repository_root {
-            break;
-        }
-    }
-    if let Some(entries) = own_list {
-        return Ok(lists(start, &entries, start, dialect, follow)?
-            .map(|found| (start.to_path_buf(), found)));
-    }
-    let Some(project) = project else {
-        return Ok(None);
-    };
-    match root_workspaces(&project)? {
-        Some(entries) => match lists(&project, &entries, start, dialect, follow)? {
-            Some(found) => Ok(Some((project, found))),
-            None => Err(refuse(&project)),
-        },
-        None if project == start => Ok(None),
-        None => Err(refuse(&project)),
-    }
-}
-
-/// Whether `dir` holds a `yarn.lock`, which marks Berry's project root.
-fn lockfile_in(dir: &Path) -> Result<bool, DiscoverError> {
-    let lock = dir.join("yarn.lock");
-    match fs::symlink_metadata(&lock) {
-        Ok(_) => Ok(true),
-        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(source) => Err(DiscoverError::Unread { path: lock, source }),
-    }
-}
-
-/// `dir`'s members when it is `start` or lists `start` through no link.
-fn lists<E: From<DiscoverError>>(
-    dir: &Path,
-    entries: &[String],
-    start: &Path,
-    dialect: Dialect,
-    follow: &mut impl FnMut(&Path) -> Result<(), E>,
-) -> Result<Option<Vec<PathBuf>>, E> {
-    let found = list_members(dir, entries, dialect, follow)?;
-    let mut member = dir == start;
-    for listed in &found {
-        member |= !listed.linked && canonical(&listed.dir)? == start;
-    }
-    if !member {
-        return Ok(None);
-    }
-    if dialect.rules().requires_private_root && !is_private(dir)? {
-        return Err(DiscoverError::InvalidMetadata {
-            message: format!(
-                "{}: Yarn Classic reads `workspaces` only in a package whose `private` is truthy",
-                dir.join("package.json").display()
-            ),
-        }
-        .into());
-    }
-    Ok(Some(spelled(found, dialect)?))
-}
-
-/// `private` read as JavaScript reads it, as Yarn Classic does (measured:
-/// `"false"` and `1` pass, `0` and `""` fail).
-fn is_private(dir: &Path) -> Result<bool, DiscoverError> {
-    Ok(
-        match read_manifest(dir)?
-            .as_ref()
-            .and_then(|manifest| manifest.get("private"))
-        {
-            None | Some(Value::Null | Value::Bool(false)) => false,
-            Some(Value::String(text)) => !text.is_empty(),
-            Some(Value::Number(number)) => number.as_f64().is_some_and(|value| value != 0.0),
-            Some(_) => true,
-        },
-    )
 }
 
 pub(super) fn canonical(path: &Path) -> Result<PathBuf, DiscoverError> {
@@ -501,7 +353,7 @@ fn wildcard_children(
 
 /// Whether `dir` holds a `package.json`; one that is a link is judged first,
 /// and one that links to nothing is passed over, as npm and Yarn pass it.
-fn holds_manifest<E: From<DiscoverError>>(
+pub(super) fn holds_manifest<E: From<DiscoverError>>(
     dir: &Path,
     follow: &mut impl FnMut(&Path) -> Result<(), E>,
 ) -> Result<bool, E> {
