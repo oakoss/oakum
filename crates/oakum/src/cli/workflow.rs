@@ -165,7 +165,7 @@ enum Install {
 /// A composite action, so an older release keeps running. Renovate bumps the
 /// commit and the tag together (`.github/renovate.json`). Baked in so the Cargo
 /// workflow costs no GitHub request beyond the JavaScript actions'.
-const INSTALL_ACTION_PIN: &str = "1919c4a95903d2c33e4a221102edca87309fc14b # v2.89.0";
+const INSTALL_ACTION_PIN: &str = "8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5";
 
 struct PnpmSetup {
     pin: String,
