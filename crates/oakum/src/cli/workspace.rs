@@ -123,7 +123,7 @@ pub(super) fn try_discover_workspace(
     // Unverified only when no tool gave a real answer: a finding outranks a
     // look that did not happen.
     let mut unanswered = true;
-    let cwd = std::env::current_dir()?;
+    let cwd = super::repository::working_directory()?;
     refuse_unreadable_markers(repo, &cwd)?;
 
     let mut cargo_root = None;
@@ -221,22 +221,20 @@ fn discover_workspace(repo: &Repository) -> Result<Workspace, CliError> {
 }
 
 /// Where [`try_discover_workspace`] runs cargo from, relative to `root` with
-/// `/` separators; empty for the repository root, or an unreadable cwd.
-pub(super) fn cargo_start(root: &Path) -> String {
-    let Some(dir) = std::env::current_dir()
-        .ok()
-        .and_then(|cwd| find_manifest_dir(&cwd, root, "Cargo.toml"))
-    else {
-        return String::new();
+/// `/` separators; empty for the repository root.
+pub(super) fn cargo_start(root: &Path) -> Result<String, CliError> {
+    let cwd = super::repository::working_directory()?;
+    let Some(dir) = find_manifest_dir(&cwd, root, "Cargo.toml") else {
+        return Ok(String::new());
     };
     let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
-    dir.strip_prefix(&root).map_or_default(|relative| {
+    Ok(dir.strip_prefix(&root).map_or_default(|relative| {
         relative
             .components()
             .map(|part| part.as_os_str().to_string_lossy())
             .collect::<Vec<_>>()
             .join("/")
-    })
+    }))
 }
 
 /// A manifest the walk up from `cwd` reaches as a link it cannot follow is

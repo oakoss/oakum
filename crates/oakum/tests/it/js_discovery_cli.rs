@@ -237,6 +237,40 @@ fn selection_refusals_exit_1_without_running_pnpm() {
     }
 }
 
+/// The directory above the working one made unsearchable after entering
+/// it: the repository cannot be found, which is a look that did not finish.
+#[cfg(unix)]
+#[test]
+fn a_working_directory_under_an_unsearchable_one_is_unverified() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = workspace("unsearchable-parent", "");
+    commit(&root, "init");
+    let template = oakum(&root);
+    let mut command = std::process::Command::new("sh");
+    command
+        .args(["-c", r#"chmod 000 .. && exec "$0" status"#])
+        .arg(template.get_program())
+        .current_dir(root.join("packages/a"));
+    for (key, value) in template.get_envs() {
+        match value {
+            Some(value) => command.env(key, value),
+            None => command.env_remove(key),
+        };
+    }
+    let out = command.output().expect("oakum");
+    let packages = root.join("packages");
+    let searchable = fs::read_dir(&packages).is_ok();
+    fs::set_permissions(&packages, fs::Permissions::from_mode(0o755)).expect("unlock");
+    if searchable {
+        eprintln!("skipped: permissions do not bind this user");
+        return;
+    }
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("unverified"), "{stderr}");
+}
+
 /// A root `package.json` that is a directory is refused, as npm fails on
 /// it, beside a Cargo crate too rather than leaving only the crate read.
 #[test]
@@ -269,6 +303,34 @@ fn a_bun_lockfile_that_is_a_fifo_is_refused() {
     assert_eq!(code, Some(1), "{stderr}");
     assert!(
         stderr.contains("bun.lock is not a regular file"),
+        "{stderr}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_removed_working_directory_is_unverified() {
+    let root = workspace("removed-cwd", "");
+    commit(&root, "init");
+    fs::create_dir_all(root.join("gone")).expect("dir");
+    let template = oakum(&root);
+    let mut command = std::process::Command::new("sh");
+    command
+        .args(["-c", r#"rmdir ../gone && exec "$0" status"#])
+        .arg(template.get_program())
+        .current_dir(root.join("gone"));
+    for (key, value) in template.get_envs() {
+        match value {
+            Some(value) => command.env(key, value),
+            None => command.env_remove(key),
+        };
+    }
+    let out = command.output().expect("oakum");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{stderr}");
+    assert!(
+        stderr.contains("unverified: could not read the working directory")
+            && stderr.contains("change to the checkout and rerun"),
         "{stderr}"
     );
 }

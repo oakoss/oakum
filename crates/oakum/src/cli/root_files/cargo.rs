@@ -252,7 +252,7 @@ pub(in crate::cli) fn declared_at(
     base: &Commit,
 ) -> Result<BTreeMap<PackageId, Package>, CliError> {
     let root = git.root();
-    let start = super::super::workspace::cargo_start(root);
+    let start = super::super::workspace::cargo_start(root)?;
     let members: Vec<(&str, &str)> = cargo_packages(workspace)
         .map(|package| (package.manifest_dir(), package.id().name.as_str()))
         .collect();

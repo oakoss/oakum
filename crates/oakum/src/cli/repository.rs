@@ -60,19 +60,40 @@ pub(super) fn confirm_ambient(dir: &Dir, path: &Path) -> Result<(), CliError> {
 }
 
 pub(super) fn discover() -> Result<Repository, Box<dyn std::error::Error>> {
-    discover_from(&std::env::current_dir()?)
+    let cwd = working_directory()?;
+    discover_from(&cwd)
+}
+
+/// The working directory. Any failure is a look that did not finish: its
+/// error cannot tell a removed directory from one outside the process root.
+pub(super) fn working_directory() -> Result<PathBuf, CliError> {
+    std::env::current_dir().map_err(|err| {
+        CliError::unverified(format!(
+            "unverified: could not read the working directory: {err}; if it was removed or moved, change to the checkout and rerun"
+        ))
+    })
 }
 
 pub(super) fn discover_from(start: &Path) -> Result<Repository, Box<dyn std::error::Error>> {
-    let start_path = fs::canonicalize(start)?;
-    let start_dir = Dir::open_ambient_dir(&start_path, ambient_authority())?;
+    let unread = |at: &Path, err: io::Error| {
+        CliError::unverified(format!(
+            "unverified: could not read {} while looking for the repository above {}: {err}",
+            at.display(),
+            start.display()
+        ))
+    };
+    let start_path = fs::canonicalize(start).map_err(|err| unread(start, err))?;
+    let start_dir = Dir::open_ambient_dir(&start_path, ambient_authority())
+        .map_err(|err| unread(&start_path, err))?;
     let mut path = start_path.clone();
-    let mut dir = start_dir.try_clone()?;
+    let mut dir = start_dir
+        .try_clone()
+        .map_err(|err| unread(&start_path, err))?;
     loop {
         match dir.symlink_metadata(".git") {
             Ok(_) => return Ok(Repository { path, dir }),
             Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-            Err(err) => return Err(Box::new(err)),
+            Err(err) => return Err(Box::new(unread(&path.join(".git"), err))),
         }
         if !path.pop() {
             return Ok(Repository {
@@ -80,7 +101,9 @@ pub(super) fn discover_from(start: &Path) -> Result<Repository, Box<dyn std::err
                 dir: start_dir,
             });
         }
-        dir = dir.open_parent_dir(ambient_authority())?;
+        dir = dir
+            .open_parent_dir(ambient_authority())
+            .map_err(|err| unread(&path, err))?;
     }
 }
 
@@ -153,6 +176,52 @@ mod tests {
         fs::rename(root, &moved).expect("rename repository");
         fs::create_dir(root).expect("replacement root");
         fs::create_dir(root.join(".git")).expect("replacement git marker");
+    }
+
+    /// A start below a directory that cannot be searched is a look that did
+    /// not finish, naming the start.
+    #[cfg(unix)]
+    #[test]
+    fn a_start_under_an_unsearchable_directory_is_unverified() {
+        use std::os::unix::fs::PermissionsExt;
+
+        // 000 stops resolving the start itself; 111 lets it resolve and stops
+        // opening the directory above it.
+        for (mode, fails_at_start) in [(0o000, true), (0o111, false)] {
+            let root = git_repo(&format!("unsearchable-{mode:o}"));
+            let locked = root.join("locked");
+            fs::create_dir_all(locked.join("a")).expect("dirs");
+            let real = fs::canonicalize(&locked).expect("real");
+            fs::set_permissions(&locked, fs::Permissions::from_mode(mode)).expect("lock");
+            let result = discover_from(&locked.join("a"));
+            let readable = fs::read_dir(&locked).is_ok();
+            fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).expect("unlock");
+            // Permissions do not bind root.
+            if readable {
+                return;
+            }
+            // On Linux cap-std opens a parent with O_PATH, which 111 allows,
+            // so the walk searches past it to the repository's `.git`.
+            let Err(err) = result else {
+                assert!(
+                    !fails_at_start && cfg!(target_os = "linux"),
+                    "{mode:o}: resolved"
+                );
+                continue;
+            };
+            let err = crate::cli::CliError::from(err);
+            assert_eq!(err.exit_code(), 2, "{err}");
+            let failed = if fails_at_start {
+                locked.join("a")
+            } else {
+                real
+            };
+            assert!(
+                err.to_string()
+                    .contains(&format!("could not read {} while", failed.display())),
+                "{mode:o}: {err}"
+            );
+        }
     }
 
     #[test]
