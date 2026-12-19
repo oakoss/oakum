@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use super::globs::{Dialect, Glob, Segment, Spelling, Workspaces};
+use super::globs::{Dialect, Glob, RootChoice, Segment, Spelling, Workspaces};
 use crate::discover::DiscoverError;
 
 /// A `workspaces` field: a list, or `{ packages }` with `nohoist` ignored;
@@ -19,8 +19,14 @@ fn workspaces_field(manifest: &Value, path: &Path) -> Result<Option<Vec<String>>
     };
     let list = match manifest.get("workspaces") {
         None => return Ok(None),
+        // Measured: npm fails `EWORKSPACESCONFIG` on an object without
+        // `packages`, where Yarn Berry lists no member.
         Some(Value::Object(object)) => match object.get("packages") {
-            None => return Ok(Some(Vec::new())),
+            None => {
+                return Err(field(
+                    "an object here needs a `packages` list, which npm refuses without; add `\"packages\": [...]`",
+                ))
+            }
             Some(packages) => packages,
         },
         Some(list) => list,
@@ -48,8 +54,8 @@ fn workspaces_field(manifest: &Value, path: &Path) -> Result<Option<Vec<String>>
 ///
 /// # Errors
 ///
-/// A glob oakum does not match, a link `follow` refuses or that leads back
-/// into a directory the walk is already below, a `package.json` that is not a
+/// A glob oakum does not match, a link `follow` refuses, a
+/// [`DiscoverError::WorkspacesLinkLoop`], a `package.json` that is not a
 /// file, or [`DiscoverError::Unread`] where the walk could not look.
 pub fn workspace_members<E: From<DiscoverError>>(
     root: &Path,
@@ -57,12 +63,42 @@ pub fn workspace_members<E: From<DiscoverError>>(
     dialect: Dialect,
     follow: &mut impl FnMut(&Path) -> Result<(), E>,
 ) -> Result<Vec<PathBuf>, E> {
+    Ok(spelled(
+        list_members(root, entries, dialect, follow)?,
+        dialect,
+    )?)
+}
+
+/// Members in each manager's spelling, sorted, each once.
+fn spelled(listed: Vec<Listed>, dialect: Dialect) -> Result<Vec<PathBuf>, DiscoverError> {
+    let mut members = listed
+        .into_iter()
+        .map(|member| match dialect.rules().spelling {
+            Spelling::RealPath => canonical(&member.dir),
+            Spelling::LinkPath => Ok(member.dir),
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    members.sort();
+    members.dedup();
+    Ok(members)
+}
+
+/// [`workspace_members`] as walked, before each manager's spelling.
+fn list_members<E: From<DiscoverError>>(
+    root: &Path,
+    entries: &[String],
+    dialect: Dialect,
+    follow: &mut impl FnMut(&Path) -> Result<(), E>,
+) -> Result<Vec<Listed>, E> {
     let root = canonical(root)?;
     let mut members = Vec::new();
     // Each pending workspace carries the real directories of the workspaces
     // whose `workspaces` led to it, its own last.
-    let mut pending = vec![(root.clone(), entries.to_vec(), vec![root])];
-    while let Some((root, entries, roots)) = pending.pop() {
+    let mut pending = vec![(root.clone(), entries.to_vec(), vec![root], false)];
+    // Overlapping patterns reach one member more than once; its own
+    // `workspaces` is walked once per spelling and link state.
+    let mut scheduled = std::collections::BTreeSet::new();
+    while let Some((root, entries, roots, linked)) = pending.pop() {
         let workspaces = Workspaces::parse(&entries, dialect)?;
         // Every pattern is walked, its links judged, before any member's own
         // manifest is read.
@@ -70,50 +106,223 @@ pub fn workspace_members<E: From<DiscoverError>>(
         for glob in workspaces.includes() {
             found.extend(expand(&root, glob, &workspaces, follow)?);
         }
-        for member in found {
+        for mut member in found {
+            member.linked |= linked;
             if workspaces.rules().nested {
-                if let Some(nested) = manifest_workspaces(&member)? {
-                    let real = canonical(&member)?;
-                    if roots.iter().any(|dir| dir.starts_with(&real)) {
-                        return Err(DiscoverError::WorkspacesLinkLoop { link: member }.into());
+                if let Some(nested) = root_workspaces(&member.dir)? {
+                    // Every cycle re-enters a workspace on any chain, so the
+                    // reach walked cannot change the answer (measured: Yarn
+                    // 4.5.0 lists a link to an ancestor, refuses a cycle).
+                    let real = canonical(&member.dir)?;
+                    if roots.contains(&real) {
+                        return Err(DiscoverError::WorkspacesLinkLoop { link: member.dir }.into());
                     }
-                    let mut roots = roots.clone();
-                    roots.push(real);
-                    pending.push((member.clone(), nested, roots));
+                    if scheduled.insert((member.dir.clone(), member.linked)) {
+                        let mut roots = roots.clone();
+                        roots.push(real);
+                        pending.push((member.dir.clone(), nested, roots, member.linked));
+                    }
                 }
             }
             members.push(member);
         }
     }
-    members.sort();
-    members.dedup();
     Ok(members)
 }
 
-/// The root's own `workspaces` list, for [`workspace_members`].
+/// The `workspaces` list of the `package.json` in `dir`, for
+/// [`workspace_members`]; `None` when it has no manifest or no list.
 ///
 /// # Errors
 ///
 /// The manifest does not read or parse, or its field is malformed.
-pub fn root_workspaces(root: &Path) -> Result<Option<Vec<String>>, DiscoverError> {
-    manifest_workspaces(root)
+pub fn root_workspaces(dir: &Path) -> Result<Option<Vec<String>>, DiscoverError> {
+    let manifest = dir.join("package.json");
+    match read_manifest(dir)? {
+        Some(value) => workspaces_field(&value, &manifest),
+        None => Ok(None),
+    }
 }
 
-/// The `workspaces` list of the `package.json` in `dir`.
-fn manifest_workspaces(dir: &Path) -> Result<Option<Vec<String>>, DiscoverError> {
+/// The `package.json` in `dir`, `None` when there is none. npm and Yarn fail
+/// on one that is not a file or not JSON.
+pub(super) fn read_manifest(dir: &Path) -> Result<Option<Value>, DiscoverError> {
     let manifest = dir.join("package.json");
+    let refuse = |what: String| DiscoverError::InvalidMetadata {
+        message: format!("{}: {what}", manifest.display()),
+    };
+    match fs::metadata(&manifest) {
+        Ok(meta) if meta.is_file() => {}
+        Ok(_) => return Err(refuse(String::from("not a regular file"))),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(source) => {
+            return Err(DiscoverError::Unread {
+                path: manifest,
+                source,
+            })
+        }
+    }
     let bytes = fs::read(&manifest).map_err(|source| DiscoverError::Unread {
         path: manifest.clone(),
         source,
     })?;
-    let value: Value =
-        serde_json::from_slice(&bytes).map_err(|err| DiscoverError::InvalidMetadata {
-            message: format!("{}: {err}", manifest.display()),
-        })?;
-    workspaces_field(&value, &manifest)
+    serde_json::from_slice(&bytes)
+        .map(Some)
+        .map_err(|err| refuse(err.to_string()))
 }
 
-fn canonical(path: &Path) -> Result<PathBuf, DiscoverError> {
+/// The nearest directory from `start` up to `repository_root` holding a
+/// `package.json`, where npm and Yarn run as from `start`.
+pub(super) fn nearest_package<E: From<DiscoverError>>(
+    start: &Path,
+    repository_root: &Path,
+    follow: &mut impl FnMut(&Path) -> Result<(), E>,
+) -> Result<Option<PathBuf>, E> {
+    for dir in start.ancestors() {
+        if holds_manifest(dir, follow)? {
+            return Ok(Some(dir.to_path_buf()));
+        }
+        if dir == repository_root {
+            break;
+        }
+    }
+    Ok(None)
+}
+
+/// The workspace the package at `start` belongs to, with its members, chosen
+/// among the directories from `start` up to `repository_root` by each
+/// manager's [`RootChoice`]; `None` for a lone package. A start reached only
+/// through a member link is no member, as all three resolve the real directory
+/// (measured).
+///
+/// # Errors
+///
+/// As [`workspace_members`]; under Yarn, a `start` the chosen root does not
+/// list, naming that root (npm runs it alone); under Classic, a root whose
+/// `private` is not truthy.
+pub(super) fn find_root<E: From<DiscoverError>>(
+    start: &Path,
+    repository_root: &Path,
+    dialect: Dialect,
+    follow: &mut impl FnMut(&Path) -> Result<(), E>,
+) -> Result<Option<(PathBuf, Vec<PathBuf>)>, E> {
+    let refuse = |root: &Path| -> E {
+        DiscoverError::NotAWorkspace {
+            dir: start.to_path_buf(),
+            root: root.to_path_buf(),
+        }
+        .into()
+    };
+    // Read nearest first, only as far as the manager's choice needs.
+    let mut own_list = None;
+    let mut project: Option<PathBuf> = None;
+    for dir in start.ancestors() {
+        let has_manifest = holds_manifest(dir, follow)?;
+        let entries = root_workspaces(dir)?;
+        match dialect.rules().root {
+            RootChoice::Nearest => {
+                if let Some(entries) = entries {
+                    return match lists(dir, &entries, start, dialect, follow)? {
+                        Some(found) => Ok(Some((dir.to_path_buf(), found))),
+                        None => Err(refuse(dir)),
+                    };
+                }
+            }
+            RootChoice::NearestListing => match entries {
+                Some(entries) if dir == start => own_list = Some(entries),
+                Some(entries) => {
+                    if let Some(found) = lists(dir, &entries, start, dialect, follow)? {
+                        return Ok(Some((dir.to_path_buf(), found)));
+                    }
+                }
+                None => {}
+            },
+            RootChoice::Project => {
+                if has_manifest {
+                    project = Some(dir.to_path_buf());
+                }
+                if lockfile_in(dir)? {
+                    project = Some(dir.to_path_buf());
+                    break;
+                }
+            }
+        }
+        if dir == repository_root {
+            break;
+        }
+    }
+    if let Some(entries) = own_list {
+        return Ok(lists(start, &entries, start, dialect, follow)?
+            .map(|found| (start.to_path_buf(), found)));
+    }
+    let Some(project) = project else {
+        return Ok(None);
+    };
+    match root_workspaces(&project)? {
+        Some(entries) => match lists(&project, &entries, start, dialect, follow)? {
+            Some(found) => Ok(Some((project, found))),
+            None => Err(refuse(&project)),
+        },
+        None if project == start => Ok(None),
+        None => Err(refuse(&project)),
+    }
+}
+
+/// Whether `dir` holds a `yarn.lock`, which marks Berry's project root.
+fn lockfile_in(dir: &Path) -> Result<bool, DiscoverError> {
+    let lock = dir.join("yarn.lock");
+    match fs::symlink_metadata(&lock) {
+        Ok(_) => Ok(true),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(source) => Err(DiscoverError::Unread { path: lock, source }),
+    }
+}
+
+/// `dir`'s members when it is `start` or lists `start` through no link.
+fn lists<E: From<DiscoverError>>(
+    dir: &Path,
+    entries: &[String],
+    start: &Path,
+    dialect: Dialect,
+    follow: &mut impl FnMut(&Path) -> Result<(), E>,
+) -> Result<Option<Vec<PathBuf>>, E> {
+    let found = list_members(dir, entries, dialect, follow)?;
+    let mut member = dir == start;
+    for listed in &found {
+        member |= !listed.linked && canonical(&listed.dir)? == start;
+    }
+    if !member {
+        return Ok(None);
+    }
+    if dialect.rules().requires_private_root && !is_private(dir)? {
+        return Err(DiscoverError::InvalidMetadata {
+            message: format!(
+                "{}: Yarn Classic reads `workspaces` only in a package whose `private` is truthy",
+                dir.join("package.json").display()
+            ),
+        }
+        .into());
+    }
+    Ok(Some(spelled(found, dialect)?))
+}
+
+/// `private` read as JavaScript reads it, as Yarn Classic does (measured:
+/// `"false"` and `1` pass, `0` and `""` fail).
+fn is_private(dir: &Path) -> Result<bool, DiscoverError> {
+    Ok(
+        match read_manifest(dir)?
+            .as_ref()
+            .and_then(|manifest| manifest.get("private"))
+        {
+            None | Some(Value::Null | Value::Bool(false)) => false,
+            Some(Value::String(text)) => !text.is_empty(),
+            Some(Value::Number(number)) => number.as_f64().is_some_and(|value| value != 0.0),
+            Some(_) => true,
+        },
+    )
+}
+
+pub(super) fn canonical(path: &Path) -> Result<PathBuf, DiscoverError> {
     fs::canonicalize(path).map_err(|source| DiscoverError::Unread {
         path: path.to_path_buf(),
         source,
@@ -128,6 +337,14 @@ struct Reached {
     names: Vec<String>,
     at: usize,
     chain: Vec<PathBuf>,
+    linked: bool,
+}
+
+/// A directory a walk listed, as walked, and whether the walk went through a
+/// link to reach it.
+pub(super) struct Listed {
+    pub(super) dir: PathBuf,
+    pub(super) linked: bool,
 }
 
 /// One pattern expanded as the manager's glob library expands it; a name or
@@ -138,10 +355,11 @@ fn expand<E: From<DiscoverError>>(
     glob: &Glob,
     workspaces: &Workspaces,
     follow: &mut impl FnMut(&Path) -> Result<(), E>,
-) -> Result<Vec<PathBuf>, E> {
+) -> Result<Vec<Listed>, E> {
     let rules = workspaces.rules();
     let segments = glob.segments();
-    let mut found = Vec::new();
+    // Stacked `**` reach a directory many ways; its spelling fixes the rest.
+    let (mut found, mut seen) = (Vec::new(), std::collections::BTreeSet::new());
     let mut pending = vec![Reached {
         dir: root.to_path_buf(),
         names: Vec::new(),
@@ -151,24 +369,26 @@ fn expand<E: From<DiscoverError>>(
         } else {
             Vec::new()
         },
+        linked: false,
     }];
     while let Some(Reached {
         dir,
         names,
         at,
         chain,
+        linked,
     }) = pending.pop()
     {
+        if !seen.insert((dir.clone(), at)) {
+            continue;
+        }
         let Some(segment) = segments.get(at) else {
             let shown: Vec<&str> = names.iter().map(String::as_str).collect();
             if workspaces.lists_at(glob, names.len())
                 && !workspaces.excludes(&shown)
                 && holds_manifest(&dir, follow)?
             {
-                found.push(match rules.spelling {
-                    Spelling::RealPath => canonical(&dir)?,
-                    Spelling::LinkPath => dir,
-                });
+                found.push(Listed { dir, linked });
             }
             continue;
         };
@@ -179,6 +399,7 @@ fn expand<E: From<DiscoverError>>(
                 names: names.clone(),
                 at: at + 1,
                 chain: chain.clone(),
+                linked,
             });
         }
         let children = match segment.literal() {
@@ -233,6 +454,7 @@ fn expand<E: From<DiscoverError>>(
                 names: next,
                 at,
                 chain,
+                linked: linked || kind.is_symlink(),
             });
         }
     }
@@ -609,6 +831,7 @@ mod tests {
             r#"{"workspaces": "a/*"}"#,
             r#"{"workspaces": [1]}"#,
             r#"{"workspaces": {"packages": "a"}}"#,
+            r#"{"workspaces": {"package": ["a/*"]}}"#,
         ] {
             assert!(
                 matches!(read(bad), Err(DiscoverError::WorkspacesField { .. })),
@@ -847,5 +1070,101 @@ mod tests {
                 "{dialect:?}"
             );
         }
+    }
+
+    /// A member the root lists and a nested list reaches again is checked for
+    /// a loop on each reach, and a redundant pattern in either order gives
+    /// the same answer. Measured on Yarn 4.5.0: `up -> ..` (to `p`, whose
+    /// list is empty) is listed; `up -> .` (back to `p/a`) is refused.
+    #[cfg(unix)]
+    #[test]
+    fn a_nested_link_is_refused_only_when_it_cycles() {
+        let lists: [&[&str]; 3] = [&["p/a"], &["p/a", "p/a/up"], &["p/a/up", "p/a"]];
+        for (label, target, cycles) in [("ancestor", "..", false), ("cycle", ".", true)] {
+            for list in lists {
+                let root = Fixture::new("npm-workspaces", &format!("{label}-{}", list.len()));
+                let quoted: Vec<String> = list.iter().map(|entry| format!("\"{entry}\"")).collect();
+                package(&root, "root", Some(&format!("[{}]", quoted.join(", "))));
+                package(&root.join("p"), "p", Some("[]"));
+                package(&root.join("p/a"), "pa", Some(r#"["up"]"#));
+                std::os::unix::fs::symlink(target, root.join("p/a/up")).expect("link");
+                let entries = root_workspaces(&root).expect("read").expect("listed");
+                let found =
+                    workspace_members(&root, &entries, Dialect::YarnBerry, &mut |_: &Path| {
+                        Ok::<(), DiscoverError>(())
+                    });
+                match found {
+                    Err(DiscoverError::WorkspacesLinkLoop { .. }) if cycles => {}
+                    Ok(members) if !cycles && members.iter().any(|dir| dir.ends_with("p/a/up")) => {
+                    }
+                    other => panic!("{label} {list:?}: {other:?}"),
+                }
+            }
+        }
+    }
+
+    /// Stacked `**` reach a directory by many routes; each directory is
+    /// walked once per segment, so a link below is judged that often at most.
+    #[cfg(unix)]
+    #[test]
+    fn stacked_globstars_walk_each_directory_once() {
+        let root = Fixture::new("npm-workspaces", "stacked-globstars");
+        package(&root, "root", Some(r#"["pkgs/**/**/**/**/**/**"]"#));
+        fs::create_dir_all(root.join("pkgs/d1/d2/d3")).expect("mkdir");
+        package(&root.join("real"), "deep", None);
+        std::os::unix::fs::symlink("../../../../real", root.join("pkgs/d1/d2/d3/l")).expect("link");
+        let entries = root_workspaces(&root).expect("read").expect("listed");
+        let mut judged = 0;
+        let found = workspace_members(&root, &entries, Dialect::YarnBerry, &mut |_: &Path| {
+            judged += 1;
+            Ok::<(), DiscoverError>(())
+        })
+        .expect("listed");
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(judged <= 6, "judged {judged} times");
+    }
+
+    /// A loop below a member a redundant pattern also reaches is judged the
+    /// same whichever reach is walked.
+    #[cfg(unix)]
+    #[test]
+    fn a_redundant_pattern_does_not_change_a_deeper_answer() {
+        for list in [&["p/w"][..], &["p/w/x", "p/w"], &["p/w", "p/w/x"]] {
+            let root = Fixture::new("npm-workspaces", &format!("deeper-{}", list.len()));
+            let quoted: Vec<String> = list.iter().map(|entry| format!("\"{entry}\"")).collect();
+            package(&root, "root", Some(&format!("[{}]", quoted.join(", "))));
+            package(&root.join("p"), "p", Some("[]"));
+            package(&root.join("p/w"), "pw", Some(r#"["x"]"#));
+            package(&root.join("out/X"), "ox", Some(r#"["y"]"#));
+            std::os::unix::fs::symlink("../../out/X", root.join("p/w/x")).expect("link");
+            std::os::unix::fs::symlink("../../p", root.join("out/X/y")).expect("link");
+            let entries = root_workspaces(&root).expect("read").expect("listed");
+            let found = workspace_members(&root, &entries, Dialect::YarnBerry, &mut |_: &Path| {
+                Ok::<(), DiscoverError>(())
+            });
+            assert!(found.is_ok(), "{list:?}: {found:?}");
+        }
+    }
+
+    /// Two patterns naming one Berry member walk its own `workspaces` once:
+    /// the link inside it is judged once, not once per pattern.
+    #[cfg(unix)]
+    #[test]
+    fn overlapping_patterns_walk_a_nested_workspace_once() {
+        let root = Fixture::new("npm-workspaces", "overlap");
+        package(&root, "root", Some(r#"["packages/*", "packages/a"]"#));
+        package(&root.join("packages/a"), "pa", Some(r#"["sub/*"]"#));
+        package(&root.join("elsewhere/s"), "ps", None);
+        fs::create_dir_all(root.join("packages/a/sub")).expect("mkdir");
+        std::os::unix::fs::symlink("../../../elsewhere/s", root.join("packages/a/sub/s"))
+            .expect("link");
+        let entries = root_workspaces(&root).expect("read").expect("listed");
+        let mut judged = 0;
+        workspace_members(&root, &entries, Dialect::YarnBerry, &mut |_: &Path| {
+            judged += 1;
+            Ok::<(), DiscoverError>(())
+        })
+        .expect("walks");
+        assert_eq!(judged, 1);
     }
 }

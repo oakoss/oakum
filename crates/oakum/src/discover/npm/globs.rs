@@ -22,6 +22,17 @@ pub(super) enum Negation {
     NpmOrdered,
 }
 
+/// Which directory above a package is its workspace root (measured).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum RootChoice {
+    /// npm: the nearest listing above that lists the package, else none.
+    NearestListing,
+    /// Berry: the nearest `yarn.lock`, else the outermost `package.json`.
+    Project,
+    /// Classic: the nearest listing, which must list the package.
+    Nearest,
+}
+
 /// How a member reached through a link is named.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Spelling {
@@ -52,6 +63,9 @@ pub(super) struct Rules {
     /// An exclusion with no wildcard but a trailing `**` prunes a pattern's
     /// walk below its base.
     pub(super) prunes: bool,
+    pub(super) root: RootChoice,
+    /// A workspace root's `private` must be truthy.
+    pub(super) requires_private_root: bool,
 }
 
 impl Dialect {
@@ -66,6 +80,8 @@ impl Dialect {
                 spelling: Spelling::RealPath,
                 nested: false,
                 prunes: false,
+                root: RootChoice::NearestListing,
+                requires_private_root: false,
             },
             Self::YarnBerry => Rules {
                 negation: Negation::Excludes,
@@ -76,6 +92,8 @@ impl Dialect {
                 spelling: Spelling::LinkPath,
                 nested: true,
                 prunes: true,
+                root: RootChoice::Project,
+                requires_private_root: false,
             },
             Self::YarnClassic => Rules {
                 negation: Negation::Ignored,
@@ -86,6 +104,8 @@ impl Dialect {
                 spelling: Spelling::LinkPath,
                 nested: false,
                 prunes: false,
+                root: RootChoice::Nearest,
+                requires_private_root: true,
             },
         }
     }

@@ -104,8 +104,9 @@ pub enum DiscoverError {
         path: PathBuf,
         message: String,
     },
-    /// A directory link the `workspaces` walk would follow back into a
-    /// directory it is already below.
+    /// A directory link that leads the `workspaces` walk back into a workspace
+    /// on its own chain or, under `**`, into or above a directory it passed
+    /// through.
     WorkspacesLinkLoop {
         link: PathBuf,
     },
@@ -113,6 +114,19 @@ pub enum DiscoverError {
     Unread {
         path: PathBuf,
         source: io::Error,
+    },
+    /// Under Yarn, a package below a workspace whose `workspaces` do not list
+    /// it.
+    NotAWorkspace {
+        dir: PathBuf,
+        root: PathBuf,
+    },
+    /// Two of a workspace's packages share a `name`, which npm and Yarn both
+    /// refuse.
+    DuplicateWorkspaceName {
+        name: String,
+        first: PathBuf,
+        second: PathBuf,
     },
 }
 
@@ -201,6 +215,19 @@ impl fmt::Display for DiscoverError {
                 "{package} dependency on {dependency}: unknown kind {kind:?}"
             ),
             Self::Workspace(err) => write!(f, "{err}"),
+            Self::WorkspacesGlob { .. }
+            | Self::WorkspacesField { .. }
+            | Self::WorkspacesLinkLoop { .. }
+            | Self::Unread { .. }
+            | Self::NotAWorkspace { .. }
+            | Self::DuplicateWorkspaceName { .. } => self.fmt_workspaces(f),
+        }
+    }
+}
+
+impl DiscoverError {
+    fn fmt_workspaces(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
             Self::WorkspacesGlob { entry, what } => write!(
                 f,
                 "`workspaces` entry `{entry}` uses {what}, which oakum does not match; list the directories with `*`, `**`, `?` and a leading `!`"
@@ -210,12 +237,29 @@ impl fmt::Display for DiscoverError {
             }
             Self::WorkspacesLinkLoop { link } => write!(
                 f,
-                "`{}` links to a directory above it, so following `workspaces` through it would not end",
+                "`{}` leads `workspaces` back into, or above, a directory it already passed through, so following it would not end",
                 link.display()
             ),
             Self::Unread { path, source } => {
                 write!(f, "failed to read {}: {source}", path.display())
             }
+            Self::NotAWorkspace { dir, root } => write!(
+                f,
+                "{} is below the workspace at {}, whose `workspaces` do not list it, so Yarn will not run there; list it, or run oakum from the workspace root",
+                dir.display(),
+                root.display()
+            ),
+            Self::DuplicateWorkspaceName {
+                name,
+                first,
+                second,
+            } => write!(
+                f,
+                "{} and {} are both named `{name}`, which npm and Yarn refuse in one workspace; rename one",
+                first.display(),
+                second.display()
+            ),
+            _ => unreachable!("Display::fmt routes only the `workspaces` variants here"),
         }
     }
 }

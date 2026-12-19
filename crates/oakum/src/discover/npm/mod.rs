@@ -265,3 +265,647 @@ pub(in crate::discover) struct ListEntry {
     version: Option<String>,
     path: Option<String>,
 }
+
+/// The npm ecosystem's workspace as npm or Yarn reads it from `package.json`
+/// `workspaces`, without running either: the workspace `package_dir` belongs
+/// to, its root and every member, or `package_dir` alone when it belongs to
+/// none.
+///
+/// # Errors
+///
+/// As [`workspace_members`]; a directory outside `repository_root`, two
+/// packages sharing a name, and the builder's own refusals.
+pub fn discover_npm<E: From<DiscoverError>>(
+    package_dir: &Path,
+    repository_root: &Path,
+    dialect: Dialect,
+    follow: &mut impl FnMut(&Path) -> Result<(), E>,
+) -> Result<Workspace, E> {
+    let repository_root = normalize_for_containment(repository_root)?;
+    let below = workspaces::canonical(package_dir)?;
+    ensure_contained(&below, &repository_root)?;
+    let Some(start) = workspaces::nearest_package(&below, &repository_root, follow)? else {
+        return Err(DiscoverError::InvalidMetadata {
+            message: format!(
+                "no package.json at or above {} within the repository",
+                below.display()
+            ),
+        }
+        .into());
+    };
+    let (dirs, workspace_dir) =
+        match workspaces::find_root(&start, &repository_root, dialect, follow)? {
+            Some((root, members)) => {
+                let mut dirs = vec![root.clone()];
+                dirs.extend(members);
+                (dirs, Some(root))
+            }
+            None => (vec![start.clone()], None),
+        };
+    let lock_dir = repo_relative(workspace_dir.as_deref().unwrap_or(&start), &repository_root)?;
+    let root_real = workspaces::canonical(workspace_dir.as_deref().unwrap_or(&start))?;
+    let mut named: BTreeMap<String, PathBuf> = BTreeMap::new();
+    let mut entries = Vec::with_capacity(dirs.len());
+    for (at, dir) in dirs.into_iter().enumerate() {
+        if at > 0 && workspaces::canonical(&dir)? == root_real {
+            return Err(DiscoverError::InvalidMetadata {
+                message: format!(
+                    "{} is the workspace root itself, which its `workspaces` cannot list",
+                    dir.display()
+                ),
+            }
+            .into());
+        }
+        let manifest = workspaces::read_manifest(&dir)?.unwrap_or_default();
+        // Classic refuses a name or version that is not a string (measured);
+        // read as absent, a release would silently skip the package.
+        let text = |key: &str| match manifest.get(key) {
+            None | Some(serde_json::Value::Null) => Ok(None),
+            Some(serde_json::Value::String(text)) => Ok(Some(text.clone())),
+            Some(_) => Err(DiscoverError::InvalidMetadata {
+                message: format!(
+                    "{}: `{key}` is not a string",
+                    dir.join("package.json").display()
+                ),
+            }),
+        };
+        let version = text("version")?;
+        let name = text("name")?.filter(|name| !name.trim().is_empty());
+        if let Some(name) = &name {
+            if let Some(first) = named.insert(name.clone(), dir.clone()) {
+                return Err(DiscoverError::DuplicateWorkspaceName {
+                    name: name.clone(),
+                    first,
+                    second: dir,
+                }
+                .into());
+            }
+        }
+        entries.push(ListEntry {
+            name,
+            version,
+            path: Some(dir.to_string_lossy().into_owned()),
+        });
+    }
+    if entries.iter().all(|entry| entry.version.is_none()) {
+        return Err(DiscoverError::InvalidMetadata {
+            message: format!(
+                "no package in the workspace at {} has a `version` to release",
+                root_real.display()
+            ),
+        }
+        .into());
+    }
+    Ok(workspace_from_projects(
+        &entries,
+        workspace_dir.as_deref(),
+        lock_dir,
+        &CatalogTable::empty(),
+        &repository_root,
+    )?)
+}
+
+#[cfg(test)]
+#[expect(clippy::disallowed_methods, reason = "tests build fixture trees")]
+mod tests {
+    use std::fs;
+    use std::path::Path;
+
+    use super::{discover_npm, workspace_from_projects, CatalogTable, ListEntry};
+    use crate::discover::{Dialect, DiscoverError};
+    use crate::plan::{Ecosystem, PackageId, PackageManager, PassThrough, Workspace};
+    use crate::test_fixture::Fixture;
+
+    const ALL: [Dialect; 3] = [Dialect::Npm, Dialect::YarnBerry, Dialect::YarnClassic];
+
+    /// A workspace's lock directory, or `None` where discovery refuses.
+    type Lock = Option<&'static str>;
+
+    fn write(dir: &Path, body: &str) {
+        fs::create_dir_all(dir).expect("mkdir");
+        fs::write(dir.join("package.json"), body).expect("manifest");
+    }
+
+    fn discover(start: &Path, repo: &Path, dialect: Dialect) -> Result<Workspace, DiscoverError> {
+        discover_npm(start, repo, dialect, &mut |_: &Path| {
+            Ok::<(), DiscoverError>(())
+        })
+    }
+
+    /// M2's layout, the same for every manager but the `packageManager` pin.
+    fn m2(label: &str) -> Fixture {
+        let root = Fixture::new("npm-discover", label);
+        write(
+            &root,
+            r#"{ "name": "root", "private": true, "workspaces": ["packages/*", "tools/*"] }"#,
+        );
+        write(
+            &root.join("packages/core"),
+            r#"{ "name": "@x/core", "version": "1.0.0" }"#,
+        );
+        write(
+            &root.join("packages/app"),
+            r#"{ "name": "@x/app", "version": "1.0.0", "dependencies": { "@x/core": "^1.0.0" } }"#,
+        );
+        write(
+            &root.join("tools/config"),
+            r#"{ "name": "@x/config", "private": true, "dependencies": { "@x/core": "^1.0.0" } }"#,
+        );
+        root
+    }
+
+    /// What pnpm 12 discovered on M2 from the root, measured: `pnpm list`'s
+    /// entries, in its order, with no workspace found, since `pnpm root -w`
+    /// does not read `package.json` `workspaces`.
+    fn pnpm_12(root: &Path) -> Workspace {
+        let real = fs::canonicalize(root).expect("canonical");
+        let entry = |name: &str, version: Option<&str>, dir: &str| ListEntry {
+            name: Some(name.to_owned()),
+            version: version.map(str::to_owned),
+            path: Some(real.join(dir).to_string_lossy().into_owned()),
+        };
+        let entries = [
+            entry("root", None, ""),
+            entry("@x/core", Some("1.0.0"), "packages/core"),
+            entry("@x/config", None, "tools/config"),
+            entry("@x/app", Some("1.0.0"), "packages/app"),
+        ];
+        workspace_from_projects(&entries, None, String::new(), &CatalogTable::empty(), &real)
+            .expect("builds")
+    }
+
+    #[test]
+    fn a_workspace_reads_as_pnpm_12_read_it_from_its_root_and_now_from_a_member() {
+        let root = m2("m2");
+        let reference = pnpm_12(&root);
+        let npm = |name: &str| PackageId::new(Ecosystem::Npm, name);
+        // pnpm found no workspace, so it kept no pass-through projects; the
+        // private, unversioned `@x/config` is one, as ADR-0045 keeps them.
+        let expected = reference
+            .clone()
+            .with_pass_through(vec![PassThrough {
+                id: npm("@x/config"),
+                dir: String::from("tools/config"),
+                takes: vec![npm("@x/core")],
+                taken_by: Vec::new(),
+            }])
+            .expect("pass-through");
+        let mut listed: Vec<String> = reference.pnpm_projects().to_vec();
+        listed.sort();
+        for dialect in ALL {
+            for start in [root.to_path_buf(), root.join("packages/app")] {
+                let found = discover(&start, &root, dialect).expect("discovers");
+                let mut projects = found.pnpm_projects().to_vec();
+                projects.sort();
+                assert_eq!(projects, listed, "{dialect:?} from {}", start.display());
+                assert_eq!(
+                    found.with_pnpm_projects(expected.pnpm_projects().to_vec()),
+                    expected,
+                    "{dialect:?} from {}",
+                    start.display()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_package_in_no_workspace_is_discovered_alone() {
+        let root = Fixture::new("npm-discover", "lone");
+        write(&root, r#"{ "name": "solo", "version": "1.0.0" }"#);
+        for dialect in ALL {
+            let found = discover(&root, &root, dialect).expect("discovers");
+            let names: Vec<&str> = found
+                .packages()
+                .map(|package| package.id().name.as_str())
+                .collect();
+            assert_eq!(names, ["solo"], "{dialect:?}");
+        }
+    }
+
+    /// Measured: npm runs a package under a workspace that does not list it on
+    /// its own; Berry and Classic refuse to.
+    #[test]
+    fn a_package_its_workspace_does_not_list_is_alone_for_npm_and_refused_by_yarn() {
+        let root = m2("unlisted");
+        write(
+            &root.join("scripts/x"),
+            r#"{ "name": "x", "version": "2.0.0" }"#,
+        );
+        let start = root.join("scripts/x");
+        let found = discover(&start, &root, Dialect::Npm).expect("npm");
+        let names: Vec<&str> = found
+            .packages()
+            .map(|package| package.id().name.as_str())
+            .collect();
+        assert_eq!(names, ["x"]);
+        for dialect in [Dialect::YarnBerry, Dialect::YarnClassic] {
+            let err = discover(&start, &root, dialect).expect_err("refused");
+            assert!(
+                matches!(err, DiscoverError::NotAWorkspace { .. }),
+                "{dialect:?}: {err}"
+            );
+        }
+    }
+
+    /// Measured: from a member with its own `workspaces`, npm and Berry take
+    /// the outer workspace.
+    #[test]
+    fn a_member_with_its_own_list_belongs_to_the_outer_workspace() {
+        let root = m2("nested");
+        write(
+            &root.join("packages/inner"),
+            r#"{ "name": "@x/inner", "version": "1.0.0", "workspaces": ["sub/*"] }"#,
+        );
+        for dialect in [Dialect::Npm, Dialect::YarnBerry] {
+            let found = discover(&root.join("packages/inner"), &root, dialect).expect("discovers");
+            assert!(
+                found.pnpm_projects().iter().any(String::is_empty),
+                "{dialect:?}"
+            );
+            assert!(
+                found
+                    .packages()
+                    .any(|package| package.id().name == "@x/app"),
+                "{dialect:?}"
+            );
+        }
+    }
+
+    /// Measured: npm, Berry and Classic all refuse two packages of one name.
+    #[test]
+    fn two_packages_of_one_name_are_refused() {
+        let root = m2("duplicate");
+        write(
+            &root.join("tools/again"),
+            r#"{ "name": "@x/core", "version": "2.0.0" }"#,
+        );
+        for dialect in ALL {
+            let err = discover(&root, &root, dialect).expect_err("refused");
+            assert!(
+                matches!(&err, DiscoverError::DuplicateWorkspaceName { name, .. } if name == "@x/core"),
+                "{dialect:?}: {err}"
+            );
+        }
+    }
+
+    /// A member that links back to the root, named or not, is refused; Berry,
+    /// which follows members' own lists, meets it as a loop first. Measured:
+    /// Berry refuses it; npm lists the root as its own member.
+    #[cfg(unix)]
+    #[test]
+    fn a_member_linking_to_the_root_is_refused() {
+        for (label, manifest) in [
+            ("uproot", None),
+            (
+                "uproot-unnamed",
+                Some(r#"{ "private": true, "workspaces": ["packages/*", "tools/*"] }"#),
+            ),
+        ] {
+            let root = m2(label);
+            if let Some(manifest) = manifest {
+                write(&root, manifest);
+            }
+            std::os::unix::fs::symlink("..", root.join("packages/up")).expect("link");
+            for dialect in [Dialect::Npm, Dialect::YarnClassic] {
+                let err = discover(&root, &root, dialect).expect_err("refused");
+                assert!(
+                    matches!(&err, DiscoverError::InvalidMetadata { message } if message.contains("workspace root itself")),
+                    "{label} {dialect:?}: {err}"
+                );
+            }
+            let err = discover(&root, &root, Dialect::YarnBerry).expect_err("refused");
+            assert!(
+                matches!(err, DiscoverError::WorkspacesLinkLoop { .. }),
+                "{label}: {err}"
+            );
+        }
+    }
+
+    /// Measured: npm and Classic skip a member whose manifest is `[]`, Berry
+    /// lists it; none fails, and it is no package either way.
+    #[test]
+    fn a_manifest_that_is_not_an_object_is_no_package_and_one_that_is_not_a_file_is_refused() {
+        let root = m2("array");
+        fs::write(root.join("tools/config/package.json"), "[]").expect("manifest");
+        for dialect in ALL {
+            let found = discover(&root, &root, dialect).expect("discovers");
+            assert!(found
+                .packages()
+                .all(|package| package.id().name != "@x/config"));
+            assert!(found.pass_through().is_empty(), "{dialect:?}");
+        }
+        let root = m2("dir");
+        let config = root.join("tools/config/package.json");
+        fs::remove_file(&config).expect("unlink");
+        fs::create_dir(&config).expect("mkdir");
+        let err = discover(&root, &root, Dialect::Npm).expect_err("a directory");
+        assert!(
+            matches!(&err, DiscoverError::InvalidMetadata { message }
+                if message.contains(&Path::new("config").join("package.json").display().to_string())),
+            "{err}"
+        );
+    }
+
+    /// Measured: Classic refuses a `name` or `version` that is not a string.
+    #[test]
+    fn a_name_or_version_that_is_not_a_string_is_refused() {
+        for (label, body) in [
+            ("numver", r#"{ "name": "@x/num", "version": 1 }"#),
+            ("numname", r#"{ "name": 5, "version": "1.0.0" }"#),
+        ] {
+            let root = m2(label);
+            write(&root.join("tools/odd"), body);
+            for dialect in ALL {
+                let err = discover(&root, &root, dialect).expect_err(label);
+                assert!(
+                    matches!(&err, DiscoverError::InvalidMetadata { message } if message.contains("is not a string")),
+                    "{label} {dialect:?}: {err}"
+                );
+            }
+        }
+    }
+
+    /// Measured: from below a package all three run as from the package.
+    #[test]
+    fn a_start_below_its_package_reads_as_the_package() {
+        let root = m2("below");
+        fs::create_dir_all(root.join("packages/app/src")).expect("mkdir");
+        let reference = discover(&root, &root, Dialect::Npm).expect("root");
+        for dialect in ALL {
+            let found =
+                discover(&root.join("packages/app/src"), &root, dialect).expect("discovers");
+            assert_eq!(
+                found.packages().count(),
+                reference.packages().count(),
+                "{dialect:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_lone_package_keeps_its_own_lock_directory_and_needs_a_version() {
+        let root = Fixture::new("npm-discover", "lone-deep");
+        write(
+            &root.join("scripts/x"),
+            r#"{ "name": "x", "version": "1.0.0" }"#,
+        );
+        for dialect in ALL {
+            let found = discover(&root.join("scripts/x"), &root, dialect).expect("discovers");
+            assert_eq!(
+                found.lock(PackageManager::Pnpm).map(|lock| lock.dir()),
+                Some("scripts/x"),
+                "{dialect:?}"
+            );
+        }
+        write(&root.join("scripts/y"), r#"{ "name": "y" }"#);
+        let err = discover(&root.join("scripts/y"), &root, Dialect::Npm).expect_err("no version");
+        assert!(
+            matches!(&err, DiscoverError::InvalidMetadata { message } if message.contains("has a `version`")),
+            "{err}"
+        );
+    }
+
+    /// Measured: a start reached only through a member link resolves to its
+    /// real directory, which npm runs alone and Berry and Classic refuse.
+    #[cfg(unix)]
+    #[test]
+    fn a_start_reached_only_through_a_member_link_is_no_member() {
+        let root = m2("linked-start");
+        write(
+            &root.join("elsewhere/l"),
+            r#"{ "name": "l", "version": "1.0.0" }"#,
+        );
+        std::os::unix::fs::symlink("../elsewhere/l", root.join("packages/l")).expect("link");
+        let start = root.join("packages/l");
+        let names: Vec<String> = discover(&start, &root, Dialect::Npm)
+            .expect("npm")
+            .packages()
+            .map(|package| package.id().name.clone())
+            .collect();
+        assert_eq!(names, ["l"]);
+        for dialect in [Dialect::YarnBerry, Dialect::YarnClassic] {
+            let err = discover(&start, &root, dialect).expect_err("refused");
+            assert!(
+                matches!(err, DiscoverError::NotAWorkspace { .. }),
+                "{dialect:?}: {err}"
+            );
+        }
+    }
+
+    /// Measured: from a member with its own list, Classic takes that member as
+    /// the root, and refuses it unless it is private.
+    #[test]
+    fn classic_takes_the_nearest_root_and_needs_it_private() {
+        let root = m2("classic-nested");
+        write(
+            &root.join("packages/inner"),
+            r#"{ "name": "@x/inner", "version": "1.0.0", "private": true, "workspaces": ["sub/*"] }"#,
+        );
+        write(
+            &root.join("packages/inner/sub/s"),
+            r#"{ "name": "@x/s", "version": "1.0.0" }"#,
+        );
+        let found =
+            discover(&root.join("packages/inner"), &root, Dialect::YarnClassic).expect("inner");
+        assert_eq!(
+            found.lock(PackageManager::Pnpm).map(|lock| lock.dir()),
+            Some("packages/inner")
+        );
+        write(
+            &root.join("packages/inner"),
+            r#"{ "name": "@x/inner", "version": "1.0.0", "workspaces": ["sub/*"] }"#,
+        );
+        let err = discover(&root.join("packages/inner"), &root, Dialect::YarnClassic)
+            .expect_err("public");
+        assert!(
+            matches!(&err, DiscoverError::InvalidMetadata { message } if message.contains("private")),
+            "{err}"
+        );
+    }
+
+    /// Measured (M11) with the root listing `packages/*`, `packages/n/sub/*`
+    /// and `packages/n/other/*`, and private `packages/n` listing `sub/*`: npm
+    /// takes the nearest listing above the start, Berry the outermost, and
+    /// Classic only the nearest, refusing when it does not list the start.
+    #[test]
+    fn each_manager_picks_its_workspace_among_overlapping_lists() {
+        let root = Fixture::new("npm-discover", "overlap");
+        write(
+            &root,
+            r#"{ "name": "root", "private": true, "workspaces": ["packages/*", "packages/n/sub/*", "packages/n/other/*"] }"#,
+        );
+        write(
+            &root.join("packages/a"),
+            r#"{ "name": "pa", "version": "1.0.0" }"#,
+        );
+        write(
+            &root.join("packages/n"),
+            r#"{ "name": "pn", "version": "1.0.0", "private": true, "workspaces": ["sub/*"] }"#,
+        );
+        write(
+            &root.join("packages/n/sub/c"),
+            r#"{ "name": "pc", "version": "1.0.0" }"#,
+        );
+        write(
+            &root.join("packages/n/other/d"),
+            r#"{ "name": "pd", "version": "1.0.0" }"#,
+        );
+        // (start, npm, Berry, Classic): the lock directory, or `None` refused.
+        let cases: [(&str, Lock, Lock, Lock); 3] = [
+            ("packages/n", Some(""), Some(""), Some("packages/n")),
+            (
+                "packages/n/sub/c",
+                Some("packages/n"),
+                Some(""),
+                Some("packages/n"),
+            ),
+            ("packages/n/other/d", Some(""), Some(""), None),
+        ];
+        for (start, npm, berry, classic) in cases {
+            for (dialect, want) in [
+                (Dialect::Npm, npm),
+                (Dialect::YarnBerry, berry),
+                (Dialect::YarnClassic, classic),
+            ] {
+                let found = discover(&root.join(start), &root, dialect);
+                match want {
+                    Some(lock) => assert_eq!(
+                        found
+                            .expect("discovers")
+                            .lock(PackageManager::Pnpm)
+                            .map(|lock| lock.dir().to_owned()),
+                        Some(lock.to_owned()),
+                        "{start} {dialect:?}"
+                    ),
+                    None => assert!(
+                        matches!(found, Err(DiscoverError::NotAWorkspace { .. })),
+                        "{start} {dialect:?}"
+                    ),
+                }
+            }
+        }
+    }
+
+    /// Measured on Yarn 4.5.0: Berry's project is the nearest `yarn.lock`, else
+    /// the outermost `package.json`, listing or not; a start it does not list
+    /// is refused, naming that root.
+    #[test]
+    fn berry_takes_its_project_root_and_refuses_naming_it() {
+        let root = Fixture::new("npm-discover", "berry-project");
+        write(&root, r#"{ "name": "outer", "private": true }"#);
+        write(
+            &root.join("sub"),
+            r#"{ "name": "sub", "private": true, "workspaces": ["packages/*"] }"#,
+        );
+        write(
+            &root.join("sub/packages/a"),
+            r#"{ "name": "pa", "version": "1.0.0" }"#,
+        );
+        let err = discover(&root.join("sub/packages/a"), &root, Dialect::YarnBerry)
+            .expect_err("no lockfile");
+        let real = fs::canonicalize(&root).expect("real");
+        assert!(
+            matches!(&err, DiscoverError::NotAWorkspace { root: refused, .. } if *refused == real),
+            "{err}"
+        );
+        fs::write(root.join("sub/yarn.lock"), "").expect("lockfile");
+        let found = discover(&root.join("sub/packages/a"), &root, Dialect::YarnBerry)
+            .expect("project at sub");
+        assert_eq!(
+            found
+                .lock(PackageManager::Pnpm)
+                .map(|lock| lock.dir().to_owned()),
+            Some(String::from("sub"))
+        );
+    }
+
+    /// Measured: Classic reads `private` as JavaScript does.
+    #[test]
+    fn classic_reads_private_as_javascript_does() {
+        for (value, accepted) in [
+            ("true", true),
+            (r#""false""#, true),
+            ("1", true),
+            ("0", false),
+            (r#""""#, false),
+            ("false", false),
+        ] {
+            let root = Fixture::new("npm-discover", "private");
+            write(
+                &root,
+                &format!(
+                    r#"{{ "name": "root", "private": {value}, "workspaces": ["packages/*"] }}"#
+                ),
+            );
+            write(
+                &root.join("packages/a"),
+                r#"{ "name": "pa", "version": "1.0.0" }"#,
+            );
+            for start in [root.to_path_buf(), root.join("packages/a")] {
+                let found = discover(&start, &root, Dialect::YarnClassic);
+                assert_eq!(
+                    found.is_ok(),
+                    accepted,
+                    "private {value} from {}",
+                    start.display()
+                );
+            }
+        }
+    }
+
+    /// The members of a nested workspace reached through a link are reached
+    /// through it too, so a start in its real directory is no member.
+    #[cfg(unix)]
+    #[test]
+    fn a_member_of_a_linked_nested_workspace_is_no_member_from_its_real_directory() {
+        let root = m2("linked-nested");
+        write(
+            &root.join("elsewhere/inner"),
+            r#"{ "name": "@x/inner", "version": "1.0.0", "workspaces": ["sub/*"] }"#,
+        );
+        write(
+            &root.join("elsewhere/inner/sub/s"),
+            r#"{ "name": "@x/s", "version": "1.0.0" }"#,
+        );
+        std::os::unix::fs::symlink("../elsewhere/inner", root.join("packages/inner"))
+            .expect("link");
+        let err = discover(
+            &root.join("elsewhere/inner/sub/s"),
+            &root,
+            Dialect::YarnBerry,
+        )
+        .expect_err("refused");
+        assert!(matches!(err, DiscoverError::NotAWorkspace { .. }), "{err}");
+    }
+
+    /// The link check judges an ancestor's linked `package.json` before the
+    /// root search reads it.
+    #[cfg(unix)]
+    #[test]
+    fn an_ancestor_manifest_link_is_judged_before_it_is_read() {
+        let root = m2("ancestor-link");
+        fs::rename(root.join("package.json"), root.join("real.json")).expect("move");
+        std::os::unix::fs::symlink("real.json", root.join("package.json")).expect("link");
+        let err = discover_npm(
+            &root.join("packages/app"),
+            &root,
+            Dialect::Npm,
+            &mut |link: &Path| {
+                if link.ends_with("package.json")
+                    && link.parent() == Some(&*fs::canonicalize(&root).expect("real"))
+                {
+                    Err(DiscoverError::WorkspacesLinkLoop {
+                        link: link.to_path_buf(),
+                    })
+                } else {
+                    Ok(())
+                }
+            },
+        )
+        .expect_err("judged");
+        assert!(
+            matches!(err, DiscoverError::WorkspacesLinkLoop { .. }),
+            "{err}"
+        );
+    }
+}
