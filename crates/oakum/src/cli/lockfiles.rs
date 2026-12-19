@@ -1,11 +1,13 @@
 //! `check`'s lockfiles look: the specifiers `pnpm-lock.yaml` records for each
-//! workspace project and catalog entry, against what the manifests declare.
-//! Reads only; `pnpm install` is named, never run.
+//! workspace project and catalog entry, and the dependencies a Yarn 2+
+//! `yarn.lock` records for each project, against what the manifests declare.
+//! Reads only; `pnpm install` or `yarn install` is named, never run.
 
 use std::path::Path;
 
 use oakum::manifest::{
-    pnpm_installed, pnpm_lock_drift, PnpmInstalled, PnpmLockDrift, PnpmManifest,
+    pnpm_installed, pnpm_lock_drift, yarn_lock_drift, PnpmInstalled, PnpmLockDrift, PnpmManifest,
+    YarnManifest,
 };
 use oakum::plan::{PackageManager, Workspace};
 use oakum::state::LockfileFindings;
@@ -17,12 +19,82 @@ use super::CliError;
 
 const PNPM_LOCK: &str = PackageManager::Pnpm.lock_name();
 
-/// Says nothing without a pnpm workspace or without its lockfile.
-pub(super) fn evaluate_pnpm_lock(repo: &Repository, workspace: &Workspace) -> LookReport {
-    match pnpm_lock_report(repo, workspace) {
-        Ok(report) => report,
-        Err(refusal) => LookReport::refusing(vec![Refusal::bare(refusal)]),
+/// The pnpm lockfile, then a Yarn 2+ one; each says nothing without its
+/// workspace or its lockfile.
+pub(super) fn evaluate_lockfiles(repo: &Repository, workspace: &Workspace) -> LookReport {
+    let [pnpm, yarn] = [
+        pnpm_lock_report(repo, workspace),
+        yarn_lock_report(repo, workspace),
+    ]
+    .map(|report| {
+        report.unwrap_or_else(|refusal| LookReport::refusing(vec![Refusal::bare(refusal)]))
+    });
+    let mut report = pnpm;
+    report.lines.extend(yarn.lines);
+    report.refusals.extend(yarn.refusals);
+    report
+}
+
+fn yarn_lock_report(repo: &Repository, workspace: &Workspace) -> Result<LookReport, CliError> {
+    let Some((lock_dir, path)) = workspace.yarn_lock() else {
+        return Ok(LookReport::default());
+    };
+    let path = Path::new(&path).to_path_buf();
+    let Some(text) = read_followed_text(repo.dir(), repo.path(), &path)? else {
+        return Ok(LookReport::default());
+    };
+    let shown = repo_path_display(&path);
+    let mut dirs: Vec<&str> = vec![lock_dir];
+    for project in workspace.pnpm_projects() {
+        if !dirs.contains(&project.as_str()) {
+            dirs.push(project);
+        }
     }
+    let mut texts = Vec::new();
+    for dir in dirs {
+        let manifest = Path::new(dir).join("package.json");
+        let text = read_followed_text(repo.dir(), repo.path(), &manifest)?.ok_or_else(|| {
+            CliError::unverified(format!(
+                "unverified: `{shown}` not compared: `{}` is missing",
+                repo_path_display(&manifest)
+            ))
+        })?;
+        texts.push((PackageManager::Pnpm.importer_key(lock_dir, dir), text));
+    }
+    let manifests: Vec<YarnManifest<'_>> = texts
+        .iter()
+        .map(|(dir, text)| YarnManifest { dir, text })
+        .collect();
+    let drift = yarn_lock_drift(&text, &manifests)
+        .map_err(|why| CliError::unverified(format!("unverified: `{shown}`: {why}")))?;
+    let mut refusals = Vec::new();
+    if !drift.drifted.is_empty() {
+        let fix = if lock_dir.is_empty() {
+            String::from("run `yarn install` to update it")
+        } else {
+            format!("run `yarn install` in `{lock_dir}` to update it")
+        };
+        refusals.push(Refusal {
+            error: CliError::new(format!(
+                "`{shown}` has drifted from {} manifest entr{}; {fix}",
+                drift.drifted.len(),
+                plural(drift.drifted.len())
+            )),
+            lines: drift.drifted,
+        });
+    }
+    let mut lines = Vec::new();
+    if drift.skipped > 0 {
+        lines.push(format!(
+            "lockfiles: `{shown}` compared workspace dependencies; {} entr{} under a protocol oakum has not measured skipped",
+            drift.skipped,
+            plural(drift.skipped)
+        ));
+    }
+    Ok(LookReport {
+        lines,
+        ..LookReport::refusing(refusals)
+    })
 }
 
 struct PnpmLock<'a> {

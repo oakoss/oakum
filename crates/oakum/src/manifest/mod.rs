@@ -17,6 +17,7 @@ mod toml;
 mod version_edit;
 mod workspace_root;
 mod yaml_scalar;
+mod yarn_lock;
 
 #[cfg(test)]
 mod roundtrip;
@@ -58,4 +59,8 @@ pub use version_edit::VersionEditError;
 pub use workspace_root::{
     cargo_locked_versions, root_changes, RootChanges, RootFile, RootFileError, RootFiles,
     RootReason,
+};
+pub use yarn_lock::{
+    retarget_yarn_lock, yarn_lock_drift, YarnLockDrift, YarnManifest, YarnProjectChange,
+    YarnRetarget,
 };

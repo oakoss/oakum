@@ -1352,9 +1352,9 @@ fn pr_body_tail(prepared: &VersionWritePlan) -> String {
     let mut body = String::new();
     if !prepared.lockfile_left.is_empty() {
         body.push_str(
-            "\n### Lockfile entries left for `pnpm install`\n\n\
-             A frozen install fails on this branch until `pnpm install` updates these \
-             entries. Each `oakum ci version-pr` run replaces this branch, so fix an \
+            "\n### Lockfile entries left for the package manager\n\n\
+             A frozen install fails on this branch until the install each entry names \
+             updates it. Each `oakum ci version-pr` run replaces this branch, so fix an \
              entry that had already drifted on the default branch, and push any other \
              fix here after the last run.\n\n",
         );
@@ -1775,7 +1775,7 @@ mod tests {
         )];
         let body = pr_body(&prepared).expect("body");
         assert!(
-            body.contains("### Lockfile entries left for `pnpm install`"),
+            body.contains("### Lockfile entries left for the package manager"),
             "{body}"
         );
         assert!(

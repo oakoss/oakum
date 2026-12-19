@@ -293,7 +293,7 @@ Table form is the same pin:
 
 ## Lockfiles
 
-`version` and `ci version-pr` rewrite the lockfile entries a bump invalidates, so the version pull request passes a `--locked` build or a frozen install (`pnpm install --frozen-lockfile`, the default under `CI=true`). In `Cargo.lock` that is each bumped member's row. In `pnpm-lock.yaml` it is each importer specifier whose workspace range moved and each catalog entry whose range moved, where the entry links the workspace member. Nothing else in either file changes, and no package manager runs.
+`version` and `ci version-pr` rewrite the lockfile entries a bump invalidates, so the version pull request passes a `--locked` build or a frozen install (`pnpm install --frozen-lockfile`, the default under `CI=true`). In `Cargo.lock` that is each bumped member's row. In `pnpm-lock.yaml` it is each importer specifier whose workspace range moved and each catalog entry whose range moved, where the entry links the workspace member. In a Yarn 2+ `yarn.lock` it is each project's recorded dependency whose range moved, and the matching descriptor in the key of the workspace entry it resolves to, merged and sorted as Yarn writes them, so `yarn install --immutable` passes (measured on Yarn 3.8.7 and 4.5.0). Nothing else in these files changes, and no package manager runs. A Yarn 1 `yarn.lock` records no workspace project, so it needs nothing.
 
 A `pnpm-lock.yaml` entry oakum cannot rewrite is left as it was and named, and the run still exits 0:
 
@@ -308,6 +308,8 @@ A `pnpm-lock.yaml` entry oakum cannot rewrite is left as it was and named, and t
 A catalog pin that shares a YAML anchor with another entry is rewritten alone: an alias pin is written out as a quoted range, and the aliases of an anchored pin are written out with the old value. An entry that reaches the pin through an alias of a table holding it still moves with it. The rewrite names each of these entries the same way, on stderr and in the version pull request body.
 
 A workspace with `shared-workspace-lockfile=false` keeps a lockfile per package; oakum does not rewrite those.
+
+A `yarn.lock` entry oakum cannot rewrite is left the same way and named, with `yarn install` as the fix: a dependency that had already drifted from the manifest, a descriptor a project outside the bump still declares or a registry entry holds (only `yarn install`, with registry access, resolves it), or the whole lockfile when its `__metadata.version` is not 6 or 8, it has CRLF line endings, or it is a Yarn 1 lockfile beside a Yarn 2+ `packageManager`.
 
 ## Exit codes
 
