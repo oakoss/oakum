@@ -5,14 +5,15 @@ use std::path::Path;
 
 use cap_std::fs::Dir;
 use clap::Args;
-use oakum::discover::pnpm_version;
+use oakum::discover::{pnpm_version, JsManager};
 use semver::Version;
 
 use super::ci::{VERSION_BRANCH, VERSION_PR_AUTHOR};
 use super::fs::read_resolved_text;
 use super::github;
 use super::install_pin::{self, Owed, PinPolicy};
-use super::repository;
+use super::repository::{self, Repository};
+use super::workspace::select_js;
 use super::{binary_version, deliver_out, say_err, CliError};
 
 #[derive(Debug, Args)]
@@ -29,7 +30,7 @@ pub(super) fn run(args: &WorkflowArgs) -> Result<(), CliError> {
     // this binary's version, and printing it would contradict the pin.
     let owed = install_pin::gate(&repo, PinPolicy::Adopt)?;
     let path = repo.ambient_path()?;
-    let install = InstallFacts::read(repo.dir(), path, npm_workspace(path))?;
+    let install = InstallFacts::read(repo.dir(), path, js_manager(&repo)?)?;
     let binary = binary_version()?;
     let pins = WorkflowPins::lookup(install, args.token.token())?;
     let workflow = workflow_text(&binary, &pins);
@@ -151,15 +152,99 @@ fn secret_name(value: &str) -> Result<String, String> {
     Ok(value.to_owned())
 }
 
-/// How a job gets oakum onto `ubuntu-latest`, which ships npm but neither pnpm
-/// nor `cargo-binstall`.
+/// How a job gets oakum onto `ubuntu-latest`, which ships npm, corepack and
+/// Yarn 1 but neither pnpm nor `cargo-binstall`.
 enum Install {
-    /// An npm workspace runs the `@oakoss/oakum` its lockfile pins, after
-    /// `pnpm/action-setup`: discovery asks pnpm for the packages.
-    Npm(PnpmSetup),
+    /// A JavaScript workspace runs the `@oakoss/oakum` its lockfile pins,
+    /// installed with no lifecycle script run.
+    Js {
+        manager: Js<PnpmSetup, YarnDeclared>,
+        /// Whether the root `package.json` lists `@oakoss/oakum`, without
+        /// which the workflow's `oakum` finds no command.
+        has_oakum: bool,
+    },
     /// oakum is not in `taiki-e/install-action`'s own manifests, so the action
     /// installs `cargo-binstall` and falls back to it.
     Cargo,
+}
+
+/// The package manager a JavaScript workspace installs with, as discovery
+/// chooses it; pnpm's arm carries what `pnpm/action-setup` needs, and Yarn
+/// 2+'s whether corepack will run it. A Bun workspace is pnpm's, since
+/// discovery asks pnpm for its packages.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Js<P = (), B = ()> {
+    Pnpm(P),
+    Npm,
+    YarnBerry(B),
+    YarnClassic,
+}
+
+impl From<JsManager> for Js {
+    fn from(manager: JsManager) -> Self {
+        match manager {
+            JsManager::Pnpm | JsManager::Bun => Self::Pnpm(()),
+            JsManager::Npm => Self::Npm,
+            JsManager::YarnBerry => Self::YarnBerry(()),
+            JsManager::YarnClassic => Self::YarnClassic,
+        }
+    }
+}
+
+impl<P, B> Js<P, B> {
+    /// The command that runs the installed oakum. npm's `--offline` keeps a
+    /// missing dependency from fetching the unrelated `oakum` package.
+    pub(super) const fn exec(&self) -> &'static str {
+        match self {
+            Self::Pnpm(_) => "pnpm exec oakum",
+            Self::Npm => "npm exec --offline -- oakum",
+            Self::YarnBerry(_) | Self::YarnClassic => "yarn oakum",
+        }
+    }
+
+    /// The command that pins `spec` as an exact root devDependency: npm saves
+    /// a caret range without `-E`, and Yarn 1 refuses the root without `-W`.
+    pub(super) fn add(&self, spec: &str) -> String {
+        match self {
+            Self::Pnpm(_) => format!("pnpm add -D {spec}"),
+            Self::Npm => format!("npm install -D -E {spec}"),
+            Self::YarnBerry(_) => format!("yarn add -D {spec}"),
+            Self::YarnClassic => format!("yarn add -D -W {spec}"),
+        }
+    }
+
+    const fn lockfiles(&self) -> &'static str {
+        match self {
+            Self::Pnpm(_) => "`pnpm-lock.yaml`",
+            Self::Npm => "`package-lock.json` or `npm-shrinkwrap.json`",
+            Self::YarnBerry(_) | Self::YarnClassic => "`yarn.lock`",
+        }
+    }
+
+    const fn frozen_install(&self) -> &'static str {
+        match self {
+            Self::Pnpm(_) => "pnpm install --frozen-lockfile",
+            Self::Npm => "npm ci",
+            Self::YarnBerry(_) => "yarn install --immutable",
+            Self::YarnClassic => "yarn install --frozen-lockfile",
+        }
+    }
+}
+
+/// The root's JavaScript package manager, chosen as discovery chooses it;
+/// `None` outside a JavaScript workspace.
+pub(super) fn js_manager(repo: &Repository) -> Result<Option<Js>, CliError> {
+    let path = repo.ambient_path()?;
+    if !npm_workspace(path) {
+        return Ok(None);
+    }
+    match select_js(repo, path, path)? {
+        Ok(manager) => Ok(Some(manager.into())),
+        Err(err) if err.is_unverified() => Err(CliError::unverified(format!(
+            "unverified: package manager: {err}"
+        ))),
+        Err(err) => Err(CliError::new(format!("package manager: {err}"))),
+    }
 }
 
 /// A composite action, so an older release keeps running. Renovate bumps the
@@ -174,9 +259,6 @@ struct PnpmSetup {
     /// `version` input that disagrees with `packageManager`. Set only when the
     /// action reads no version from `package.json`.
     version: Option<String>,
-    /// Whether the root `package.json` lists `@oakoss/oakum`, without which
-    /// `pnpm exec oakum` finds no command.
-    has_oakum: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -217,25 +299,65 @@ fn action_pin(owner: &str, repo: &str) -> Result<String, CliError> {
 /// any prompt: a file swapped while the user answers must not change which
 /// workflow prints.
 pub(super) enum InstallFacts {
-    Npm {
-        /// `pnpm/action-setup`'s `version` input, when the action cannot read one.
-        version: Option<String>,
+    Js {
+        /// pnpm's arm holds `pnpm/action-setup`'s `version` input, when the
+        /// action cannot read one; Yarn 2+'s whether corepack runs it.
+        manager: Js<Option<String>, YarnDeclared>,
         has_oakum: bool,
     },
     Cargo,
 }
 
+/// Whether `packageManager` pins an exact Yarn, the only form corepack runs
+/// (measured on 0.36: it refuses `yarn@4` and `yarn@stable`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum YarnDeclared {
+    Declared,
+    Undeclared,
+}
+
 impl InstallFacts {
-    /// `npm` is the caller's discovery decision, so this takes no second look.
-    pub(super) fn read(dir: &Dir, repo: &Path, npm: bool) -> Result<Self, CliError> {
-        if !npm {
+    /// `js` is the caller's [`js_manager`], so this takes no second look.
+    pub(super) fn read(dir: &Dir, repo: &Path, js: Option<Js>) -> Result<Self, CliError> {
+        let Some(js) = js else {
             return Ok(Self::Cargo);
-        }
+        };
         let manifest = root_manifest(dir)?;
-        let declaration = manifest
-            .as_ref()
-            .map_or(PnpmDeclaration::Undeclared, pnpm_declaration);
-        let version = match declaration {
+        let manager = match js {
+            Js::Pnpm(()) => Js::Pnpm(pnpm_input(manifest.as_ref(), repo)?),
+            Js::Npm => Js::Npm,
+            Js::YarnBerry(()) => Js::YarnBerry(yarn_declared(manifest.as_ref())),
+            Js::YarnClassic => Js::YarnClassic,
+        };
+        Ok(Self::Js {
+            manager,
+            has_oakum: manifest.as_ref().is_some_and(lists_oakum),
+        })
+    }
+}
+
+/// Discovery chose Yarn 2+, so an exact `packageManager` Yarn is 2 or later.
+fn yarn_declared(manifest: Option<&serde_json::Value>) -> YarnDeclared {
+    let declared = manifest
+        .and_then(|manifest| manifest.get("packageManager"))
+        .and_then(serde_json::Value::as_str)
+        .and_then(|spec| spec.strip_prefix("yarn@"))
+        .is_some_and(|version| Version::parse(version.split('+').next().unwrap_or("")).is_ok());
+    if declared {
+        YarnDeclared::Declared
+    } else {
+        YarnDeclared::Undeclared
+    }
+}
+
+/// `pnpm/action-setup`'s `version` input, or `None` when the action reads the
+/// version from `package.json` itself.
+fn pnpm_input(
+    manifest: Option<&serde_json::Value>,
+    repo: &Path,
+) -> Result<Option<String>, CliError> {
+    let declaration = manifest.map_or(PnpmDeclaration::Undeclared, pnpm_declaration);
+    Ok(match declaration {
             PnpmDeclaration::ReadByAction => None,
             PnpmDeclaration::Input(version) => Some(version),
             PnpmDeclaration::Empty => {
@@ -253,26 +375,25 @@ impl InstallFacts {
                     "unverified: pnpm version for the workflow: {err}; declare `packageManager` (`pnpm@<version>`) in package.json so the workflow needs no version input, or fix pnpm on PATH"
                 ))
             })?),
-        };
-        Ok(Self::Npm {
-            version,
-            has_oakum: manifest.as_ref().is_some_and(lists_oakum),
-        })
-    }
+    })
 }
 
 impl WorkflowPins {
     pub(super) fn lookup(facts: InstallFacts, token: Token) -> Result<Self, CliError> {
         let checkout = action_pin("actions", "checkout")?;
         let install = match facts {
-            InstallFacts::Npm { version, has_oakum } => {
-                let pin = action_pin("pnpm", "action-setup")?;
-                Install::Npm(PnpmSetup {
-                    pin,
-                    version,
-                    has_oakum,
-                })
-            }
+            InstallFacts::Js { manager, has_oakum } => Install::Js {
+                manager: match manager {
+                    Js::Pnpm(version) => Js::Pnpm(PnpmSetup {
+                        pin: action_pin("pnpm", "action-setup")?,
+                        version,
+                    }),
+                    Js::Npm => Js::Npm,
+                    Js::YarnBerry(declared) => Js::YarnBerry(declared),
+                    Js::YarnClassic => Js::YarnClassic,
+                },
+                has_oakum,
+            },
             InstallFacts::Cargo => Install::Cargo,
         };
         let upload = action_pin("actions", "upload-artifact")?;
@@ -420,12 +541,17 @@ impl WorkflowPins {
         }
     }
 
-    /// The Cargo step is an install pin `check` reads; the npm workflow's pin is
-    /// the `package.json` entry, installed with no lifecycle script run.
+    /// The Cargo step is an install pin `check` reads; a JavaScript workflow's
+    /// pin is the `package.json` entry, installed with no lifecycle script run.
     fn install_step(&self, binary: &Version) -> String {
         match &self.install {
-            Install::Npm(_) => {
-                String::from("      - run: pnpm install --frozen-lockfile --ignore-scripts\n")
+            Install::Js { manager, .. } => {
+                // Measured: Yarn 2.4.3 rejects `--mode=skip-build`; 3.0.0 takes it.
+                let skip_scripts = match manager {
+                    Js::YarnBerry(_) => "--mode=skip-build",
+                    Js::Pnpm(_) | Js::Npm | Js::YarnClassic => "--ignore-scripts",
+                };
+                format!("      - run: {} {skip_scripts}\n", manager.frozen_install())
             }
             Install::Cargo => format!(
                 "      - uses: taiki-e/install-action@{INSTALL_ACTION_PIN}\n        with:\n          tool: oakum@{binary}\n"
@@ -434,47 +560,89 @@ impl WorkflowPins {
     }
 
     const fn oakum(&self) -> &'static str {
-        match self.install {
-            Install::Npm(_) => "pnpm exec oakum",
+        match &self.install {
+            Install::Js { manager, .. } => manager.exec(),
             Install::Cargo => "oakum",
         }
     }
 
+    /// Corepack runs the Yarn that `packageManager` declares, where the
+    /// runner's own Yarn is 1.
     fn setup_steps(&self) -> String {
         match &self.install {
-            Install::Npm(PnpmSetup {
-                pin, version: None, ..
-            }) => {
-                format!("      - uses: pnpm/action-setup@{pin}\n")
-            }
-            Install::Npm(PnpmSetup {
-                pin,
-                version: Some(version),
+            Install::Js {
+                manager: Js::Pnpm(PnpmSetup { pin, version: None }),
                 ..
-            }) => format!(
+            } => format!("      - uses: pnpm/action-setup@{pin}\n"),
+            Install::Js {
+                manager:
+                    Js::Pnpm(PnpmSetup {
+                        pin,
+                        version: Some(version),
+                    }),
+                ..
+            } => format!(
                 "      - uses: pnpm/action-setup@{pin}\n        with:\n          version: {}\n",
                 yaml_version(version)
             ),
-            Install::Cargo => String::new(),
+            Install::Js {
+                manager: Js::YarnBerry(_) | Js::YarnClassic,
+                ..
+            } => String::from("      - run: corepack enable\n"),
+            Install::Js {
+                manager: Js::Npm, ..
+            }
+            | Install::Cargo => String::new(),
         }
     }
 
-    /// The step an npm repository owes before the printed workflow can run,
-    /// whatever else pins oakum: no step of it puts oakum on `PATH`.
+    /// The step a JavaScript repository owes before the printed workflow can
+    /// run, whatever else pins oakum: no step of it puts oakum on `PATH`.
     pub(super) fn dependency_step(&self, binary: &Version) -> Option<String> {
-        match &self.install {
-            Install::Npm(PnpmSetup {
-                has_oakum: false, ..
-            }) => Some(format!(
-                "the printed workflow runs `pnpm exec oakum`, which needs `{NPM_PACKAGE}` in `package.json`: \
-                 run `pnpm add -D {NPM_PACKAGE}@{binary}` and commit what it changes \
-                 (`package.json` and `pnpm-lock.yaml`); \
-                 the workflow's `pnpm install --frozen-lockfile` fails without a committed `pnpm-lock.yaml`. \
-                 Committed with the workflow, the pull request that adds them fails its `post` job once, which \
-                 installs from the base branch; its plan is still in the `check` job's summary"
-            )),
-            Install::Npm(_) | Install::Cargo => None,
-        }
+        let Install::Js {
+            manager,
+            has_oakum: false,
+        } = &self.install
+        else {
+            return None;
+        };
+        let lockfile = manager.lockfiles();
+        // Measured: Yarn 1.22.22's `--frozen-lockfile` installs with no lockfile.
+        let fails = match manager {
+            Js::YarnClassic => String::new(),
+            Js::Pnpm(_) | Js::Npm | Js::YarnBerry(_) => format!(
+                "; the workflow's `{}` fails without a committed {lockfile}",
+                manager.frozen_install()
+            ),
+        };
+        Some(format!(
+            "the printed workflow runs `{}`, which needs `{NPM_PACKAGE}` in `package.json`: \
+             run `{}` and commit what it changes (`package.json` and {lockfile}){fails}. \
+             Committed with the workflow, the pull request that adds them fails its `post` job once, which \
+             installs from the base branch; its plan is still in the `check` job's summary",
+            manager.exec(),
+            manager.add(&format!("{NPM_PACKAGE}@{binary}")),
+        ))
+    }
+
+    /// The step a Yarn 2+ repository owes when corepack would run Yarn 1.
+    fn yarn_step(&self) -> Option<String> {
+        matches!(
+            self.install,
+            Install::Js {
+                manager: Js::YarnBerry(YarnDeclared::Undeclared),
+                ..
+            }
+        )
+        .then(|| {
+            String::from(
+                "the printed workflow's `corepack enable` runs the Yarn `packageManager` pins to an exact \
+                 version, and `package.json` pins none: corepack may then run Yarn 1, which installs this \
+                 Yarn 2+ repository only through a `.yarnrc.yml` `yarnPath` and otherwise rewrites \
+                 `yarn.lock` and runs install scripts. Before any other `yarn` command, run \
+                 `corepack use yarn@<version>` with the Yarn that wrote `yarn.lock`, and commit `package.json`",
+            )
+        })
     }
 
     /// The steps printed beside `workflow`. With nothing else
@@ -489,7 +657,9 @@ impl WorkflowPins {
         let pin = owed
             .filter(|owed| dependency.is_none() || owed.refusal().is_some())
             .map(|owed| owed.step(Some(workflow)));
+        // The Yarn declaration first: the dependency step runs `yarn add`.
         pin.into_iter()
+            .chain(self.yarn_step())
             .chain(dependency)
             .chain(self.token_step())
             .collect()
@@ -716,15 +886,17 @@ fn default_branch_jobs(binary: &Version, pins: &WorkflowPins) -> String {
 mod printed_pin {
     use semver::Version;
 
-    use super::{workflow_text, Install, PnpmSetup, Token, WorkflowPins};
+    use super::{workflow_text, Install, Js, PnpmSetup, Token, WorkflowPins, YarnDeclared};
     use crate::cli::install_pin::versions_in_workflow;
 
     fn npm(version: Option<&str>, has_oakum: bool) -> Install {
-        Install::Npm(PnpmSetup {
-            pin: String::from("v8.8.8"),
-            version: version.map(String::from),
+        Install::Js {
+            manager: Js::Pnpm(PnpmSetup {
+                pin: String::from("v8.8.8"),
+                version: version.map(String::from),
+            }),
             has_oakum,
-        })
+        }
     }
 
     pub(super) fn pins(install: Install) -> WorkflowPins {
@@ -894,6 +1066,115 @@ mod printed_pin {
             assert!(!workflow.contains(" npm i"), "{workflow}");
             // The platform package carries the binary; nothing fetches it on first run.
             assert!(!workflow.contains("oakum --version"), "{workflow}");
+        }
+    }
+
+    /// npm and Yarn install with their own frozen install and run their own
+    /// oakum, and set up no pnpm; their workflows name no version either.
+    #[test]
+    fn npm_and_yarn_workflows_install_and_run_with_their_own_manager() {
+        let binary = Version::new(1, 2, 3);
+        for (manager, setup, install, exec) in [
+            (
+                Js::Npm,
+                None,
+                "npm ci --ignore-scripts",
+                "npm exec --offline -- oakum",
+            ),
+            (
+                Js::YarnBerry(YarnDeclared::Declared),
+                Some("corepack enable"),
+                "yarn install --immutable --mode=skip-build",
+                "yarn oakum",
+            ),
+            (
+                Js::YarnClassic,
+                Some("corepack enable"),
+                "yarn install --frozen-lockfile --ignore-scripts",
+                "yarn oakum",
+            ),
+        ] {
+            let workflow = workflow_text(
+                &binary,
+                &pins(Install::Js {
+                    manager,
+                    has_oakum: true,
+                }),
+            );
+            assert_eq!(versions_in_workflow(&workflow), Ok(vec![]), "{workflow}");
+            let steps = format!(
+                "{}      - run: {install}\n",
+                setup.map_or_else(String::new, |setup| format!("      - run: {setup}\n"))
+            );
+            assert_eq!(workflow.matches(&steps).count(), 4, "{workflow}");
+            for command in ["check --strict", "ci version-pr", "release"] {
+                assert!(
+                    workflow.contains(&format!("      - run: {exec} {command}\n")),
+                    "{command}: {workflow}"
+                );
+            }
+            assert!(!workflow.contains("pnpm"), "{workflow}");
+        }
+    }
+
+    /// Each manager's dependency step names its own exact add and lockfile;
+    /// only Yarn 1's omits the frozen install's failure, since it installs
+    /// without a lockfile, and only an undeclared Yarn 2+ owes `corepack use`.
+    #[test]
+    fn each_manager_owes_its_own_steps() {
+        let binary = Version::new(1, 2, 3);
+        for (manager, add, lockfile, fails, corepack_use) in [
+            (
+                Js::Npm,
+                "npm install -D -E @oakoss/oakum@1.2.3",
+                "`package-lock.json` or `npm-shrinkwrap.json`",
+                true,
+                false,
+            ),
+            (
+                Js::YarnBerry(YarnDeclared::Declared),
+                "yarn add -D @oakoss/oakum@1.2.3",
+                "`yarn.lock`",
+                true,
+                false,
+            ),
+            (
+                Js::YarnBerry(YarnDeclared::Undeclared),
+                "yarn add -D @oakoss/oakum@1.2.3",
+                "`yarn.lock`",
+                true,
+                true,
+            ),
+            (
+                Js::YarnClassic,
+                "yarn add -D -W @oakoss/oakum@1.2.3",
+                "`yarn.lock`",
+                false,
+                false,
+            ),
+        ] {
+            let steps = pins(Install::Js {
+                manager,
+                has_oakum: false,
+            })
+            .owed_steps(None, &binary, "");
+            let dependency = steps.last().expect("dependency step");
+            assert!(dependency.contains(&format!("run `{add}`")), "{dependency}");
+            assert!(
+                dependency.contains(&format!("(`package.json` and {lockfile})")),
+                "{dependency}"
+            );
+            assert_eq!(
+                dependency.contains("fails without a committed"),
+                fails,
+                "{dependency}"
+            );
+            assert_eq!(
+                steps[0].contains("corepack use yarn@"),
+                corepack_use,
+                "{steps:?}"
+            );
+            assert_eq!(steps.len(), 1 + usize::from(corepack_use), "{steps:?}");
         }
     }
 

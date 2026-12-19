@@ -477,7 +477,7 @@ fn binary_older_than_pin_names_install() {
 }
 
 #[test]
-fn binary_older_than_a_package_json_pin_names_pnpm_exec() {
+fn binary_older_than_a_package_json_pin_names_the_managers_run() {
     let root = temp_repo("toolver-npm");
     cargo_package(&root, "demo", "0.1.0");
     fs::remove_dir_all(root.join(".github")).expect("drop the workflow pin");
@@ -492,7 +492,7 @@ fn binary_older_than_a_package_json_pin_names_pnpm_exec() {
     assert_eq!(output.status.code(), Some(1), "stderr: {err}");
     assert!(
         err.contains(
-            "(package.json); install oakum `9.9.9`, or run the pinned one with `pnpm exec oakum`"
+            "(package.json); install oakum `9.9.9`, or run the pinned one with `npm exec --offline -- oakum`"
         ),
         "stderr: {err}"
     );

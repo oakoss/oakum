@@ -305,7 +305,7 @@ pub(super) fn run(args: &ReleaseArgs) -> Result<(), CliError> {
     let config = load_config(&repo)?;
     require_config(&config)?;
     let pins = install_pin::read_pin(&repo);
-    install_pin::refuse_mismatch(&pins)?;
+    install_pin::refuse_mismatch(&pins, &repo)?;
     let git = Git::at_repository(&repo)?;
     let invocation = Invocation::open(&repo, &config, &git, args.from.as_deref())?;
     let evaluation = preconditions::evaluate(&invocation, pins)?;

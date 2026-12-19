@@ -52,7 +52,7 @@ use super::repository;
 use super::tag_name::default_tag_template;
 use super::tag_shape::{self, ReadableTemplate, TagShape};
 use super::tags::all_tag_objects;
-use super::workflow::{npm_workspace, InstallFacts, TokenArgs, WorkflowPins};
+use super::workflow::{js_manager, InstallFacts, TokenArgs, WorkflowPins};
 use super::CliError;
 use super::{ask, say_err, say_out};
 
@@ -153,7 +153,7 @@ pub(super) fn run(args: &MigrateArgs) -> Result<(), CliError> {
     let (sources, unreadable_sources) = read_and_report_source_configs(repo.dir());
     let workspace = optional_workspace(&repo)?;
     let path = repo.ambient_path()?;
-    let install = InstallFacts::read(repo.dir(), path, npm_workspace(path))?;
+    let install = InstallFacts::read(repo.dir(), path, js_manager(&repo)?)?;
     let foreign = foreign_changelog_reports(&repo, workspace.as_ref())?;
     let prepared = prepare_migration(
         repo.dir(),

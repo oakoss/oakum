@@ -17,7 +17,7 @@ use semver::Version;
 use super::fs::{read_resolved_text, repo_path_display};
 use super::git::Git;
 use super::repository::Repository;
-use super::workflow::npm_workspace;
+use super::workflow::{js_manager, Js};
 use super::CliError;
 
 mod package_json_pin;
@@ -38,7 +38,7 @@ const MISE_GITHUB_KEY: &str = "github:oakoss/oakum";
 /// read, so `check` reads the pins once for every look that needs them.
 pub(super) fn agreement(
     read: &Result<Option<Pins>, CliError>,
-    npm_workspace: bool,
+    js: Advised,
 ) -> Result<(), CliError> {
     match read {
         Ok(Some(Pins::Agreed(AgreedPin {
@@ -50,7 +50,26 @@ pub(super) fn agreement(
         })))
         | Err(err) => Err(err.clone()),
         Ok(Some(Pins::Disagree(pins))) => Err(CliError::unverified(disagreement(pins))),
-        Ok(None) => Err(CliError::unverified(no_pin(npm_workspace))),
+        Ok(None) => Err(CliError::unverified(no_pin(js))),
+    }
+}
+
+/// The package manager the pin advice names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Advised {
+    Js(Js),
+    /// No JavaScript workspace: the advice is the mise pin.
+    NotJs,
+    /// A JavaScript workspace whose manager could not be chosen; the advice
+    /// names no manager's command rather than guess one.
+    Undecided,
+}
+
+pub(super) fn advised_js(repo: &Repository) -> Advised {
+    match js_manager(repo) {
+        Ok(Some(js)) => Advised::Js(js),
+        Ok(None) => Advised::NotJs,
+        Err(_) => Advised::Undecided,
     }
 }
 
@@ -154,15 +173,17 @@ pub(super) fn gate(repo: &Repository, policy: PinPolicy) -> Result<Option<Owed>,
     let binary = binary_version();
     let owed = match read_pin(repo) {
         // A mismatch decides even when the Cargo source could not be read.
-        Ok(Some(Pins::Agreed(pin))) => match (mismatch(&pin, &binary), pin.cargo_unread) {
-            (Some(message), _) => return Err(CliError::new(message)),
-            (None, None) => return Ok(None),
-            (None, Some(err)) => Owed::Unsettled(err),
-        },
+        Ok(Some(Pins::Agreed(pin))) => {
+            match (mismatch(&pin, &binary, advised_js(repo)), pin.cargo_unread) {
+                (Some(message), _) => return Err(CliError::new(message)),
+                (None, None) => return Ok(None),
+                (None, Some(err)) => Owed::Unsettled(err),
+            }
+        }
         Ok(Some(Pins::Disagree(pins))) => {
             Owed::Unsettled(CliError::unverified(disagreement(&pins)))
         }
-        Ok(None) => Owed::Missing(CliError::unverified(no_pin(npm_workspace(repo.path())))),
+        Ok(None) => Owed::Missing(CliError::unverified(no_pin(advised_js(repo)))),
         Err(err) => Owed::Unsettled(err),
     };
     match (policy, owed) {
@@ -173,9 +194,12 @@ pub(super) fn gate(repo: &Repository, policy: PinPolicy) -> Result<Option<Owed>,
 }
 
 /// `release`'s gate: a missing or unsettled pin is the install-pin look's to report.
-pub(super) fn refuse_mismatch(read: &Result<Option<Pins>, CliError>) -> Result<(), CliError> {
+pub(super) fn refuse_mismatch(
+    read: &Result<Option<Pins>, CliError>,
+    repo: &Repository,
+) -> Result<(), CliError> {
     match read {
-        Ok(Some(Pins::Agreed(pin))) => match mismatch(pin, &binary_version()) {
+        Ok(Some(Pins::Agreed(pin))) => match mismatch(pin, &binary_version(), advised_js(repo)) {
             Some(message) => Err(CliError::new(message)),
             None => Ok(()),
         },
@@ -185,7 +209,7 @@ pub(super) fn refuse_mismatch(read: &Result<Option<Pins>, CliError>) -> Result<(
 
 /// The fix follows the direction: an older binary is the stale side, a newer
 /// one means the pin is.
-fn mismatch(pin: &AgreedPin, binary: &Version) -> Option<String> {
+fn mismatch(pin: &AgreedPin, binary: &Version, js: Advised) -> Option<String> {
     let mut sources: Vec<&Path> = Vec::new();
     for source in &pin.sources {
         if !sources.contains(&source.as_path()) {
@@ -201,12 +225,13 @@ fn mismatch(pin: &AgreedPin, binary: &Version) -> Option<String> {
     let fix = match binary.cmp(pinned) {
         std::cmp::Ordering::Equal => return None,
         std::cmp::Ordering::Less => {
-            let pnpm_exec = if sources.contains(&Path::new("package.json")) {
-                ", or run the pinned one with `pnpm exec oakum`"
-            } else {
-                ""
+            let exec = match js {
+                Advised::Js(js) if sources.contains(&Path::new("package.json")) => {
+                    format!(", or run the pinned one with `{}`", js.exec())
+                }
+                _ => String::new(),
             };
-            format!("install oakum `{pinned}`{pnpm_exec}")
+            format!("install oakum `{pinned}`{exec}")
         }
         std::cmp::Ordering::Greater => format!("raise the pin in {listed} to `{binary}`"),
     };
@@ -233,12 +258,16 @@ fn disagreement(pins: &[FoundPin]) -> String {
     format!("unverified: install pins disagree: {listed}; keep one exact version")
 }
 
-fn no_pin(npm_workspace: bool) -> String {
+fn no_pin(js: Advised) -> String {
     let binary = env!("CARGO_PKG_VERSION");
-    let pin = if npm_workspace {
-        format!("`pnpm add -D {NPM_PACKAGE}@{binary}`")
-    } else {
-        format!("add `\"{MISE_GITHUB_KEY}\" = \"{binary}\"` under `[tools]` in `.mise.toml`")
+    let pin = match js {
+        Advised::Js(js) => format!("`{}`", js.add(&format!("{NPM_PACKAGE}@{binary}"))),
+        Advised::NotJs => {
+            format!("add `\"{MISE_GITHUB_KEY}\" = \"{binary}\"` under `[tools]` in `.mise.toml`")
+        }
+        Advised::Undecided => format!(
+            "add `\"{NPM_PACKAGE}\": \"{binary}\"` to the root `package.json`'s `devDependencies`"
+        ),
     };
     format!(
         "unverified: no oakum install pin in `.github/workflows`, `.github/actions`, \
@@ -373,15 +402,53 @@ mod owed_step {
 mod mismatch_text {
     use std::path::PathBuf;
 
-    use super::{mismatch, AgreedPin};
+    use super::{mismatch, no_pin, Advised, AgreedPin, Js};
 
     fn text(pinned: &str, sources: &[&str], binary: &str) -> Option<String> {
+        text_for(pinned, sources, binary, Advised::Js(Js::Pnpm(())))
+    }
+
+    fn text_for(pinned: &str, sources: &[&str], binary: &str, js: Advised) -> Option<String> {
         let pin = AgreedPin {
             version: pinned.parse().expect("pinned"),
             sources: sources.iter().map(PathBuf::from).collect(),
             cargo_unread: None,
         };
-        mismatch(&pin, &binary.parse().expect("binary"))
+        mismatch(&pin, &binary.parse().expect("binary"), js)
+    }
+
+    #[test]
+    fn a_package_json_pin_names_the_managers_own_run() {
+        for (js, exec) in [
+            (Js::Npm, "npm exec --offline -- oakum"),
+            (Js::YarnBerry(()), "yarn oakum"),
+            (Js::YarnClassic, "yarn oakum"),
+        ] {
+            let text =
+                text_for("0.6.0", &["package.json"], "0.5.1", Advised::Js(js)).expect("mismatch");
+            assert!(
+                text.ends_with(&format!("or run the pinned one with `{exec}`")),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_undecided_manager_names_no_command() {
+        let text =
+            text_for("0.6.0", &["package.json"], "0.5.1", Advised::Undecided).expect("mismatch");
+        assert!(text.ends_with("install oakum `0.6.0`"), "{text}");
+        let message = no_pin(Advised::Undecided);
+        let (_, advice) = message
+            .split_once("pin this binary's version: ")
+            .expect("advice");
+        assert!(
+            advice.ends_with("to the root `package.json`'s `devDependencies`"),
+            "{advice}"
+        );
+        for command in ["pnpm", "npm install", "yarn", ".mise.toml"] {
+            assert!(!advice.contains(command), "{command}: {advice}");
+        }
     }
 
     #[test]
@@ -541,7 +608,8 @@ mod pin_reading {
         .unwrap();
         package_json_pin(&root, "0.4.0");
         let dir = Dir::open_ambient_dir(&root, cap_std::ambient_authority()).unwrap();
-        let err = super::agreement(&read_files(&dir), false).expect_err("two versions");
+        let err =
+            super::agreement(&read_files(&dir), super::Advised::NotJs).expect_err("two versions");
         assert_eq!(
             err.to_string(),
             "unverified: install pins disagree: `0.3.0` (.github/workflows/release.yml), \
@@ -575,7 +643,8 @@ mod pin_reading {
             workflow_pin(&root, name, version);
         }
         let dir = Dir::open_ambient_dir(&root, cap_std::ambient_authority()).unwrap();
-        let err = super::agreement(&read_files(&dir), false).expect_err("three versions");
+        let err =
+            super::agreement(&read_files(&dir), super::Advised::NotJs).expect_err("three versions");
         assert_eq!(
             err.to_string(),
             "unverified: install pins disagree: `0.3.0` (.github/workflows/a.yml), \
@@ -1346,7 +1415,7 @@ mod tests {
                 }]),
                 unread(),
             ),
-            false,
+            super::Advised::NotJs,
         )
         .expect_err("check does not pass an unread source");
         assert_eq!(pin_err.to_string(), "unverified: cargo");

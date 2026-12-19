@@ -44,25 +44,37 @@ pub(super) fn discover_js(
     start: &Path,
     path: &Path,
 ) -> Result<(&'static str, Result<Workspace, DiscoverError>), CliError> {
-    const CHOOSES: &str = "oakum reads it to choose the package manager";
-    let root = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    // Only a link out of the repository is refused: the walk skips one to
-    // nothing, as npm and Yarn skip it.
-    let judge = |link: &Path, reads: &str| -> Result<(), JsFault> {
-        let fault = link.strip_prefix(&root).ok().and_then(|relative| {
-            walked_fault(repo.dir(), relative, Absolute::FollowedInside(repo.path()))
-        });
-        match fault {
-            Some(fault @ LinkFault::Unfollowed(_)) => Err(JsFault::Refused(fault.refuse(reads))),
-            _ => Ok(()),
-        }
-    };
-    let selected = select_package_manager(start, path, &mut |link: &Path| judge(link, CHOOSES));
-    let manager = match selected {
+    discover_js_by(repo, start, path).map(|(label, _, found)| (label, found))
+}
+
+/// What [`discover_js_by`] found: the label, the manager it chose (`None`
+/// where it could not), and the workspace.
+type JsDiscovery = (
+    &'static str,
+    Option<JsManager>,
+    Result<Workspace, DiscoverError>,
+);
+
+/// [`discover_js`] with the manager it chose.
+pub(super) fn discover_js_by(
+    repo: &Repository,
+    start: &Path,
+    path: &Path,
+) -> Result<JsDiscovery, CliError> {
+    let manager = match select_js(repo, start, path)? {
         Ok(manager) => manager,
-        Err(JsFault::Refused(refusal)) => return Err(refusal),
-        Err(JsFault::Discover(err)) => return Ok(("package manager", Err(err))),
+        Err(err) => return Ok(("package manager", None, Err(err))),
     };
+    let (label, found) = discover_with(repo, start, path, manager)?;
+    Ok((label, Some(manager), found))
+}
+
+fn discover_with(
+    repo: &Repository,
+    start: &Path,
+    path: &Path,
+    manager: JsManager,
+) -> Result<(&'static str, Result<Workspace, DiscoverError>), CliError> {
     let (label, dialect) = match (manager, manager.dialect()) {
         (_, None) => return Ok(("pnpm", discover_pnpm(start, path))),
         (JsManager::Npm, Some(dialect)) => ("npm", dialect),
@@ -73,10 +85,44 @@ pub(super) fn discover_js(
     } else {
         "Yarn reads the workspace's packages"
     };
-    match discover_npm(start, path, dialect, &mut |link: &Path| judge(link, reads)) {
+    match discover_npm(start, path, dialect, &mut link_judge(repo, path, reads)) {
         Ok(workspace) => Ok((label, Ok(workspace))),
         Err(JsFault::Discover(err)) => Ok((label, Err(err))),
         Err(JsFault::Refused(refusal)) => Err(refusal),
+    }
+}
+
+/// The manager that reads the JavaScript package at `start`, as discovery
+/// chooses it; `Err` is a link out of the repository.
+pub(super) fn select_js(
+    repo: &Repository,
+    start: &Path,
+    path: &Path,
+) -> Result<Result<JsManager, DiscoverError>, CliError> {
+    let mut judge = link_judge(repo, path, "oakum reads it to choose the package manager");
+    match select_package_manager(start, path, &mut judge) {
+        Ok(manager) => Ok(Ok(manager)),
+        Err(JsFault::Discover(err)) => Ok(Err(err)),
+        Err(JsFault::Refused(refusal)) => Err(refusal),
+    }
+}
+
+/// Refuses only a link out of the repository: the walk skips one to nothing,
+/// as npm and Yarn skip it.
+fn link_judge<'a>(
+    repo: &'a Repository,
+    path: &Path,
+    reads: &'a str,
+) -> impl FnMut(&Path) -> Result<(), JsFault> + 'a {
+    let root = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    move |link: &Path| {
+        let fault = link.strip_prefix(&root).ok().and_then(|relative| {
+            walked_fault(repo.dir(), relative, Absolute::FollowedInside(repo.path()))
+        });
+        match fault {
+            Some(fault @ LinkFault::Unfollowed(_)) => Err(JsFault::Refused(fault.refuse(reads))),
+            _ => Ok(()),
+        }
     }
 }
 

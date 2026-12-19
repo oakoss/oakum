@@ -975,8 +975,8 @@ fn an_npm_workspace_is_told_to_pin_with_the_npm_command() {
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
         stdout.contains(&format!(
-            "- the printed workflow runs `pnpm exec oakum`, which needs `@oakoss/oakum` in \
-             `package.json`: run `pnpm add -D @oakoss/oakum@{BINARY_VERSION}`"
+            "- the printed workflow runs `npm exec --offline -- oakum`, which needs `@oakoss/oakum` in \
+             `package.json`: run `npm install -D -E @oakoss/oakum@{BINARY_VERSION}`"
         )),
         "quoting the npm command: {stdout}"
     );
@@ -4571,6 +4571,8 @@ fn npm_workspace_template_provisions_pnpm_before_every_oakum_step() {
         "{\"name\": \"demo\", \"version\": \"0.1.0\"}\n",
     )
     .expect("package.json");
+    // Lockfile-free, the root is npm's unless this says pnpm.
+    fs::write(root.join("pnpm-workspace.yaml"), "packages: []\n").expect("pnpm-workspace.yaml");
     fs::create_dir(root.join(".changeset")).expect("dir");
     fs::write(
         root.join(".changeset/config.json"),

@@ -36,7 +36,6 @@ use super::repository::{self, Repository};
 use super::tags::{self, CommitTags};
 use super::verdict::{carry, first_line, named, LookReport, Refusal, Verdict};
 use super::version::extra_file_repo_path;
-use super::workflow::npm_workspace;
 use super::CliError;
 
 /// `pending` is drift ∪ untagged-pending; `current` matches a reachable tag.
@@ -1585,7 +1584,7 @@ fn evaluate_install_pin(context: &LookContext<'_>) -> Result<(), CliError> {
     }
     install_pin::agreement(
         context.pins(),
-        npm_workspace(context.invocation.repo.path()),
+        install_pin::advised_js(context.invocation.repo),
     )
 }
 
