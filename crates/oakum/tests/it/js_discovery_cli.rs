@@ -1,13 +1,18 @@
 //! npm and Yarn workspaces read from their `workspaces` globs, without pnpm.
 
 use std::fs;
+#[cfg(unix)]
 use std::path::Path;
 
+#[cfg(unix)]
 use serde_json::Value;
 
 use crate::support;
-use support::fixture::{commit, oakum, oakum_exit, Fixture};
+use support::fixture::{commit, oakum_exit};
+#[cfg(unix)]
+use support::fixture::{oakum, Fixture};
 
+#[cfg(unix)]
 fn manifest(dir: &Path, body: &str) {
     fs::create_dir_all(dir).expect("mkdir");
     fs::write(dir.join("package.json"), body).expect("package.json");
@@ -15,6 +20,7 @@ fn manifest(dir: &Path, body: &str) {
 
 /// A bump file naming each of `names`, which `status --json` then lists as
 /// planned: a name discovery did not find is refused.
+#[cfg(unix)]
 fn bump(root: &Path, file: &str, names: &[&str]) {
     let entries = names.join(": patch\n") + ": patch\n";
     fs::create_dir_all(root.join(".changeset")).expect("changeset dir");
@@ -27,6 +33,7 @@ fn bump(root: &Path, file: &str, names: &[&str]) {
 
 /// Two members under `packages/`, the second depending on the first, with
 /// `extra` added to the root's `package.json`, and a bump file naming both.
+#[cfg(unix)]
 fn workspace(label: &str, extra: &str) -> Fixture {
     let root = support::fixture::git_repo("js-discovery", label);
     manifest(
@@ -45,6 +52,7 @@ fn workspace(label: &str, extra: &str) -> Fixture {
     root
 }
 
+#[cfg(unix)]
 fn package_names(stdout: &str) -> Vec<String> {
     let status: Value = serde_json::from_str(stdout).expect("status --json");
     let mut names: Vec<String> = status["packages"]
