@@ -3,15 +3,14 @@
 //! link is no member, as all three managers resolve the real directory
 //! (measured).
 
-use std::fs;
-use std::io;
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
 use super::globs::{Dialect, RootChoice};
 use super::workspaces::{
-    canonical, holds_manifest, list_members, read_manifest, root_workspaces, spelled,
+    canonical, holds_manifest, judged_metadata, list_members, read_manifest, root_workspaces,
+    spelled,
 };
 use crate::discover::DiscoverError;
 
@@ -94,7 +93,7 @@ fn project<E: From<DiscoverError>>(
         if has_manifest {
             project = Some(dir.to_path_buf());
         }
-        if lockfile_in(dir)? {
+        if lockfile_in(dir, follow)? {
             project = Some(dir.to_path_buf());
             break;
         }
@@ -149,14 +148,13 @@ fn not_a_workspace(start: &Path, root: &Path) -> DiscoverError {
     }
 }
 
-/// Whether `dir` holds a `yarn.lock`, which marks Berry's project root.
-fn lockfile_in(dir: &Path) -> Result<bool, DiscoverError> {
-    let lock = dir.join("yarn.lock");
-    match fs::symlink_metadata(&lock) {
-        Ok(_) => Ok(true),
-        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(source) => Err(DiscoverError::Unread { path: lock, source }),
-    }
+/// Whether `dir` holds a `yarn.lock`, which marks Berry's project root; one
+/// that links to nothing does not (measured: Yarn 4.5.0 looks past it).
+fn lockfile_in<E: From<DiscoverError>>(
+    dir: &Path,
+    follow: &mut impl FnMut(&Path) -> Result<(), E>,
+) -> Result<bool, E> {
+    Ok(judged_metadata(&dir.join("yarn.lock"), follow)?.is_some())
 }
 
 /// `dir`'s members when it is `start` or lists `start` through no link.

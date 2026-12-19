@@ -19,6 +19,7 @@ mod generate_cli;
 mod git_boundary;
 mod init_cli;
 mod io_boundary;
+mod js_discovery_cli;
 mod layout;
 mod link_matrix;
 mod migrate_cli;

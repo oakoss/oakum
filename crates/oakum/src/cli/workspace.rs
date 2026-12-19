@@ -3,7 +3,9 @@
 
 use std::path::{Component, Path, PathBuf};
 
-use oakum::discover::{discover_cargo, discover_pnpm, DiscoverError};
+use oakum::discover::{
+    discover_cargo, discover_npm, discover_pnpm, select_package_manager, DiscoverError, JsManager,
+};
 use oakum::plan::{CargoRoot, Package, PnpmRoot, Reading, Workspace};
 
 use super::config::LoadedConfig;
@@ -32,6 +34,63 @@ fn bun_note(start: &Path, err: &DiscoverError) -> Option<String> {
         _ => return None,
     };
     Some(format!("; this is a Bun workspace (`{lock}`): {what}"))
+}
+
+/// The JavaScript workspace at `start`, read by the manager the repository
+/// declares, with the label its errors carry; `Err` is a link npm or Yarn
+/// would read outside the repository.
+pub(super) fn discover_js(
+    repo: &Repository,
+    start: &Path,
+    path: &Path,
+) -> Result<(&'static str, Result<Workspace, DiscoverError>), CliError> {
+    const CHOOSES: &str = "oakum reads it to choose the package manager";
+    let root = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    // Only a link out of the repository is refused: the walk skips one to
+    // nothing, as npm and Yarn skip it.
+    let judge = |link: &Path, reads: &str| -> Result<(), JsFault> {
+        let fault = link.strip_prefix(&root).ok().and_then(|relative| {
+            walked_fault(repo.dir(), relative, Absolute::FollowedInside(repo.path()))
+        });
+        match fault {
+            Some(fault @ LinkFault::Unfollowed(_)) => Err(JsFault::Refused(fault.refuse(reads))),
+            _ => Ok(()),
+        }
+    };
+    let selected = select_package_manager(start, path, &mut |link: &Path| judge(link, CHOOSES));
+    let manager = match selected {
+        Ok(manager) => manager,
+        Err(JsFault::Refused(refusal)) => return Err(refusal),
+        Err(JsFault::Discover(err)) => return Ok(("package manager", Err(err))),
+    };
+    let (label, dialect) = match (manager, manager.dialect()) {
+        (_, None) => return Ok(("pnpm", discover_pnpm(start, path))),
+        (JsManager::Npm, Some(dialect)) => ("npm", dialect),
+        (_, Some(dialect)) => ("yarn", dialect),
+    };
+    let reads = if label == "npm" {
+        "npm reads the workspace's packages"
+    } else {
+        "Yarn reads the workspace's packages"
+    };
+    match discover_npm(start, path, dialect, &mut |link: &Path| judge(link, reads)) {
+        Ok(workspace) => Ok((label, Ok(workspace))),
+        Err(JsFault::Discover(err)) => Ok((label, Err(err))),
+        Err(JsFault::Refused(refusal)) => Err(refusal),
+    }
+}
+
+/// What a JavaScript discovery stopped on: its own error, or a link the CLI
+/// refused before it was read.
+enum JsFault {
+    Discover(DiscoverError),
+    Refused(CliError),
+}
+
+impl From<DiscoverError> for JsFault {
+    fn from(err: DiscoverError) -> Self {
+        Self::Discover(err)
+    }
 }
 
 /// The workspace with the config's `resolves-dependencies-at` applied,
@@ -92,20 +151,22 @@ pub(super) fn try_discover_workspace(
         }
     }
 
-    let pnpm_marker = path.join("pnpm-workspace.yaml").is_file()
-        || path.join("package.json").is_file()
-        || find_manifest_dir(&cwd, path, "package.json").is_some();
+    let pnpm_marker = js_marker(path) || find_manifest_dir(&cwd, path, "package.json").is_some();
     if pnpm_marker {
         let path = repo.ambient_path()?;
         let start = find_manifest_dir(&cwd, path, "package.json")
             .or_else(|| find_manifest_dir(&cwd, path, "pnpm-workspace.yaml"))
             .unwrap_or_else(|| path.to_path_buf());
-        match discover_pnpm(&start, path) {
-            Ok(ws) => {
+        match discover_js(repo, &start, path)? {
+            (_, Ok(ws)) => {
                 pnpm_root = ws.pnpm_root().clone();
                 packages.extend(ws.packages().cloned());
             }
-            Err(err) => {
+            (label, Err(err)) if label != "pnpm" => {
+                unanswered &= err.is_unverified();
+                errors.push(format!("{label}: {err}"));
+            }
+            (_, Err(err)) => {
                 if let Some(refusal) = unreadable_pnpm_manifest(repo, &start, &err) {
                     return Err(Box::new(refusal));
                 }
@@ -586,6 +647,14 @@ pub(super) fn unreadable_member_manifest(
             relative.display()
         )))
     })
+}
+
+/// Whether `root` holds a JavaScript workspace's marker. A `package.json`
+/// that is a directory counts, so discovery refuses it as npm does rather
+/// than finding nothing to read; a FIFO is left to the install-pin look.
+fn js_marker(root: &Path) -> bool {
+    let manifest = root.join("package.json");
+    root.join("pnpm-workspace.yaml").is_file() || manifest.is_file() || manifest.is_dir()
 }
 
 fn find_manifest_dir(start: &Path, stop: &Path, file_name: &str) -> Option<PathBuf> {

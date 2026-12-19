@@ -231,6 +231,20 @@ fn names_the_member(range: &DeclaredRange, member: &Version) -> bool {
     }
 }
 
+/// `private` as a boolean, `null` reading as absent; any other value is
+/// refused. npm publish reads it by JavaScript truthiness (its source) and
+/// pnpm's listing counts only `true` (measured), so `1` or `"false"` would
+/// be guessed.
+fn private_flag<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
+    match serde_json::Value::deserialize(deserializer)? {
+        serde_json::Value::Bool(flag) => Ok(flag),
+        serde_json::Value::Null => Ok(false),
+        other => Err(serde::de::Error::custom(format!(
+            "`private` is `{other}`; write `true` or `false`"
+        ))),
+    }
+}
+
 fn npm_is_publishable(private: bool) -> bool {
     !private
 }
@@ -526,7 +540,7 @@ enum PackageBin {
 
 #[derive(Clone, Debug, Deserialize)]
 pub(in crate::discover) struct PackageManifest {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "private_flag")]
     private: bool,
     #[serde(default)]
     main: Option<serde_json::Value>,

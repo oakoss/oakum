@@ -128,6 +128,33 @@ pub enum DiscoverError {
         first: PathBuf,
         second: PathBuf,
     },
+    UnsupportedPackageManager {
+        declared: String,
+    },
+    SeveralLockfiles {
+        dir: PathBuf,
+        names: Vec<String>,
+    },
+    /// A `yarn.lock` naming neither Yarn Berry nor Classic, with no
+    /// `packageManager` to tell them apart.
+    UnknownYarn {
+        lock: PathBuf,
+    },
+    /// `packageManager` names Yarn with no major version, and the nearest
+    /// lockfiles, if any, hold no `yarn.lock` to tell Berry from Classic.
+    UndecidedYarn {
+        manifest: PathBuf,
+        declared: String,
+        lock_dir: Option<PathBuf>,
+    },
+    /// A `workspace:` range the workspace's manager fails to install.
+    WorkspaceProtocol {
+        manifest: PathBuf,
+        field: &'static str,
+        dependency: String,
+        range: String,
+        manager: &'static str,
+    },
 }
 
 impl fmt::Display for DiscoverError {
@@ -220,7 +247,12 @@ impl fmt::Display for DiscoverError {
             | Self::WorkspacesLinkLoop { .. }
             | Self::Unread { .. }
             | Self::NotAWorkspace { .. }
-            | Self::DuplicateWorkspaceName { .. } => self.fmt_workspaces(f),
+            | Self::DuplicateWorkspaceName { .. }
+            | Self::UnsupportedPackageManager { .. }
+            | Self::SeveralLockfiles { .. }
+            | Self::UnknownYarn { .. }
+            | Self::UndecidedYarn { .. }
+            | Self::WorkspaceProtocol { .. } => self.fmt_workspaces(f),
         }
     }
 }
@@ -258,6 +290,47 @@ impl DiscoverError {
                 "{} and {} are both named `{name}`, which npm and Yarn refuse in one workspace; rename one",
                 first.display(),
                 second.display()
+            ),
+            Self::UnsupportedPackageManager { declared } => write!(
+                f,
+                "`packageManager` is `{declared}`, and oakum reads only pnpm, npm, Yarn and Bun workspaces; declare one of `pnpm@`, `npm@`, `yarn@` or `bun@` with a version"
+            ),
+            Self::SeveralLockfiles { dir, names } => write!(
+                f,
+                "{} holds the lockfiles of more than one package manager ({}), so oakum cannot tell which one installs the workspace; remove the stale ones, or declare `packageManager` in package.json",
+                dir.display(),
+                names.join(", ")
+            ),
+            Self::UnknownYarn { lock } => write!(
+                f,
+                "{} is neither a Yarn Berry lockfile (`__metadata`) nor a Yarn Classic one (`# yarn lockfile v1`); declare `packageManager` (`yarn@<version>`) in package.json",
+                lock.display()
+            ),
+            Self::UndecidedYarn {
+                manifest,
+                declared,
+                lock_dir,
+            } => {
+                let lockfiles = lock_dir.as_ref().map_or_else(
+                    || String::from("no lockfile was found"),
+                    |dir| format!("the lockfiles in {} include no `yarn.lock`", dir.display()),
+                );
+                write!(
+                    f,
+                    "{} declares `packageManager` as `{declared}`, which names no Yarn major version, and {lockfiles} to tell Yarn Berry from Classic; declare `yarn@<version>`",
+                    manifest.display()
+                )
+            }
+            Self::WorkspaceProtocol {
+                manifest,
+                field,
+                dependency,
+                range,
+                manager,
+            } => write!(
+                f,
+                "{} declares `{dependency}` in `{field}` as `{range}`, and {manager} does not install the `workspace:` protocol; write a version range such as `^1.0.0`, or use Yarn Berry or pnpm",
+                manifest.display()
             ),
             _ => unreachable!("Display::fmt routes only the `workspaces` variants here"),
         }

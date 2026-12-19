@@ -15,10 +15,6 @@ use crate::plan::{Ecosystem, PackageId, PassThrough, Workspace};
 
 mod globs;
 pub(in crate::discover) mod map;
-#[expect(
-    clippy::disallowed_methods,
-    reason = "stats each directory above a package for a yarn.lock"
-)]
 mod root;
 #[expect(
     clippy::disallowed_methods,
@@ -28,6 +24,7 @@ mod workspaces;
 
 pub use globs::Dialect;
 use map::{CatalogTable, PackageManifest};
+pub(in crate::discover) use workspaces::{judged_metadata, read_manifest};
 pub use workspaces::{root_workspaces, workspace_members};
 
 /// The workspace a project list describes, whoever listed it: `workspace_dir`
@@ -290,14 +287,29 @@ impl ListEntry {
         name: Option<String>,
         version: Option<String>,
         manifest: Option<PackageManifest>,
-    ) -> Self {
-        Self {
+    ) -> Result<Self, DiscoverError> {
+        let path = dir.to_str().ok_or_else(|| DiscoverError::InvalidMetadata {
+            message: format!("package directory {} is not valid UTF-8", dir.display()),
+        })?;
+        Ok(Self {
             name,
             version,
-            path: Some(dir.to_string_lossy().into_owned()),
+            path: Some(path.to_owned()),
             manifest,
-        }
+        })
     }
+}
+
+/// `package_dir` and `repository_root` canonical, refused when the directory
+/// lies outside the repository.
+pub(in crate::discover) fn contained(
+    package_dir: &Path,
+    repository_root: &Path,
+) -> Result<(PathBuf, PathBuf), DiscoverError> {
+    let repository_root = workspaces::canonical(repository_root)?;
+    let below = workspaces::canonical(package_dir)?;
+    ensure_contained(&below, &repository_root)?;
+    Ok((below, repository_root))
 }
 
 /// The npm ecosystem's workspace as npm or Yarn reads it from `package.json`
@@ -315,9 +327,7 @@ pub fn discover_npm<E: From<DiscoverError>>(
     dialect: Dialect,
     follow: &mut impl FnMut(&Path) -> Result<(), E>,
 ) -> Result<Workspace, E> {
-    let repository_root = normalize_for_containment(repository_root)?;
-    let below = workspaces::canonical(package_dir)?;
-    ensure_contained(&below, &repository_root)?;
+    let (below, repository_root) = contained(package_dir, repository_root)?;
     let Some(start) = root::nearest_package(&below, &repository_root, follow)? else {
         return Err(DiscoverError::InvalidMetadata {
             message: format!(
@@ -355,6 +365,7 @@ pub fn discover_npm<E: From<DiscoverError>>(
             None => serde_json::Value::Null,
         };
         let (name, version) = project_fields(&manifest, &dir)?;
+        refuse_workspace_protocol(&manifest, &dir, dialect)?;
         if let Some(name) = &name {
             if let Some(first) = named.insert(name.clone(), dir.clone()) {
                 return Err(DiscoverError::DuplicateWorkspaceName {
@@ -365,10 +376,17 @@ pub fn discover_npm<E: From<DiscoverError>>(
                 .into());
             }
         }
-        // Typed from the bytes, as the builder's own read types them, so a
-        // repeated key is refused there too; one that fails is read again.
-        let typed = bytes.and_then(|bytes| serde_json::from_slice(&bytes).ok());
-        entries.push(ListEntry::read(&dir, name, version, typed));
+        // Refused here: an unversioned member's builder read drops a failure
+        // as no edges. An unversioned root is in no edge and is left untyped,
+        // since Classic reads its `private` by truthiness.
+        let typed = bytes
+            .filter(|_| at > 0 || version.is_some())
+            .map(|bytes| serde_json::from_slice(&bytes))
+            .transpose()
+            .map_err(|err| DiscoverError::InvalidMetadata {
+                message: format!("{}: {err}", dir.join("package.json").display()),
+            })?;
+        entries.push(ListEntry::read(&dir, name, version, typed)?);
     }
     if entries.iter().all(|entry| entry.version.is_none()) {
         return Err(DiscoverError::InvalidMetadata {
@@ -386,6 +404,52 @@ pub fn discover_npm<E: From<DiscoverError>>(
         &CatalogTable::empty(),
         &repository_root,
     )?)
+}
+
+/// Refuses a `workspace:` range in a field the manager installs. Measured:
+/// npm fails `EUNSUPPORTEDPROTOCOL` in all four fields; Classic fails in
+/// all but `peerDependencies`, which it does not install; Berry installs it.
+fn refuse_workspace_protocol(
+    manifest: &serde_json::Value,
+    dir: &Path,
+    dialect: Dialect,
+) -> Result<(), DiscoverError> {
+    let (manager, fields): (_, &[&'static str]) = match dialect {
+        Dialect::YarnBerry => return Ok(()),
+        Dialect::Npm => (
+            "npm",
+            &[
+                "dependencies",
+                "devDependencies",
+                "optionalDependencies",
+                "peerDependencies",
+            ],
+        ),
+        Dialect::YarnClassic => (
+            "Yarn Classic",
+            &["dependencies", "devDependencies", "optionalDependencies"],
+        ),
+    };
+    for &field in fields {
+        let Some(declared) = manifest.get(field).and_then(serde_json::Value::as_object) else {
+            continue;
+        };
+        for (dependency, range) in declared {
+            if let Some(range) = range
+                .as_str()
+                .filter(|range| range.trim().starts_with("workspace:"))
+            {
+                return Err(DiscoverError::WorkspaceProtocol {
+                    manifest: dir.join("package.json"),
+                    field,
+                    dependency: dependency.clone(),
+                    range: range.to_owned(),
+                    manager,
+                });
+            }
+        }
+    }
+    Ok(())
 }
 
 /// A project's `name` and `version`, `None` when absent or `null`. Classic
@@ -669,6 +733,38 @@ mod tests {
         }
     }
 
+    /// Measured with npm 11.21.3, Yarn 1.22.22 and 4.5.0.
+    #[test]
+    fn a_workspace_range_is_refused_where_its_manager_cannot_install_it() {
+        for (field, refused) in [
+            ("dependencies", [true, true, false]),
+            ("devDependencies", [true, true, false]),
+            ("optionalDependencies", [true, true, false]),
+            ("peerDependencies", [true, false, false]),
+        ] {
+            let root = m2(&format!("protocol-{field}"));
+            write(
+                &root.join("packages/app"),
+                &format!(
+                    r#"{{ "name": "@x/app", "version": "1.0.0", "{field}": {{ "@x/core": "workspace:^" }} }}"#
+                ),
+            );
+            for (dialect, refused) in [Dialect::Npm, Dialect::YarnClassic, Dialect::YarnBerry]
+                .into_iter()
+                .zip(refused)
+            {
+                match discover(&root, &root, dialect) {
+                    Err(DiscoverError::WorkspaceProtocol { dependency, .. }) => {
+                        assert!(refused, "{field} {dialect:?}: refused");
+                        assert_eq!(dependency, "@x/core");
+                    }
+                    Ok(_) => assert!(!refused, "{field} {dialect:?}: accepted"),
+                    Err(err) => panic!("{field} {dialect:?}: {err}"),
+                }
+            }
+        }
+    }
+
     #[test]
     fn project_fields_read_strings_and_refuse_every_other_value() {
         let dir = Path::new("pkg");
@@ -916,6 +1012,144 @@ mod tests {
                 .map(|lock| lock.dir().to_owned()),
             Some(String::from("sub"))
         );
+    }
+
+    /// Measured on Yarn 4.5.0: a member's `yarn.lock` that links to nothing
+    /// is no project boundary, where a real one makes the member its own.
+    #[cfg(unix)]
+    #[test]
+    fn berry_looks_past_a_yarn_lock_linking_to_nothing() {
+        let root = m2("berry-dangling-lock");
+        fs::write(root.join("yarn.lock"), "__metadata:\n  version: 8\n").expect("lock");
+        std::os::unix::fs::symlink("nowhere", root.join("packages/app/yarn.lock")).expect("link");
+        let found = discover(&root.join("packages/app"), &root, Dialect::YarnBerry)
+            .expect("the whole workspace");
+        let whole = discover(&root, &root, Dialect::YarnBerry).expect("from the root");
+        assert_eq!(found, whole);
+        fs::remove_file(root.join("packages/app/yarn.lock")).expect("unlink");
+        std::os::unix::fs::symlink("nowhere", root.join("packages/yarn.lock")).expect("link");
+        let above = discover(&root.join("packages/app"), &root, Dialect::YarnBerry)
+            .expect("past a dangling lock above the start");
+        assert_eq!(above, whole);
+    }
+
+    /// Berry's search for its project root judges a linked `yarn.lock`
+    /// before it follows it.
+    #[cfg(unix)]
+    #[test]
+    fn berry_judges_a_linked_yarn_lock() {
+        let root = m2("berry-linked-lock");
+        fs::write(root.join("away.lock"), "__metadata:\n  version: 8\n").expect("lock");
+        std::os::unix::fs::symlink("../../away.lock", root.join("packages/app/yarn.lock"))
+            .expect("link");
+        let real = fs::canonicalize(&root).expect("real");
+        let mut judged = Vec::new();
+        let err = discover_npm(
+            &root.join("packages/app"),
+            &root,
+            Dialect::YarnBerry,
+            &mut |link: &Path| {
+                judged.push(link.to_path_buf());
+                Err(DiscoverError::InvalidMetadata {
+                    message: String::from("refused"),
+                })
+            },
+        )
+        .expect_err("refused");
+        assert!(
+            matches!(&err, DiscoverError::InvalidMetadata { message } if message == "refused"),
+            "{err}"
+        );
+        assert_eq!(judged, [real.join("packages/app/yarn.lock")]);
+    }
+
+    /// A repository root that cannot be resolved is a look that did not
+    /// finish, not a start outside it.
+    #[test]
+    fn an_unresolvable_repository_root_is_unverified() {
+        let root = m2("missing-root");
+        let err = discover(&root.join("packages/app"), &root.join("gone"), Dialect::Npm)
+            .expect_err("missing root");
+        assert!(err.is_unverified(), "{err}");
+    }
+
+    /// A member's `private` must be a boolean or `null`: npm publish reads
+    /// other values by JavaScript truthiness and pnpm's listing counts only
+    /// `true` (measured), so oakum refuses rather than picking one.
+    #[test]
+    fn a_private_npm_and_pnpm_read_differently_is_refused() {
+        for (private, refused) in [
+            ("true", false),
+            ("false", false),
+            ("null", false),
+            ("1", true),
+            (r#""true""#, true),
+            (r#""""#, true),
+        ] {
+            let root = m2(&format!("private-{}", private.replace('"', "q")));
+            write(
+                &root.join("packages/core"),
+                &format!(r#"{{ "name": "@x/core", "version": "1.0.0", "private": {private} }}"#),
+            );
+            let found = discover(&root, &root, Dialect::Npm);
+            match (found, refused) {
+                (Ok(_), false) => {}
+                (Err(DiscoverError::InvalidMetadata { message }), true) => assert!(
+                    message.contains(&format!("`private` is `{private}`"))
+                        && message.contains("write `true` or `false`"),
+                    "{private}: {message}"
+                ),
+                (other, _) => panic!("{private}: {other:?}"),
+            }
+        }
+    }
+
+    /// An unversioned member is refused on the same `private` a versioned one
+    /// is, not kept with its edges dropped.
+    #[test]
+    fn an_unversioned_member_with_an_unread_private_is_refused() {
+        let root = m2("private-unversioned");
+        write(
+            &root.join("packages/glue"),
+            r#"{ "name": "glue", "private": "false", "dependencies": { "@x/core": "1.0.0" } }"#,
+        );
+        let found = discover(&root, &root, Dialect::Npm);
+        assert!(
+            matches!(&found, Err(DiscoverError::InvalidMetadata { message }) if message.contains("`private` is `\"false\"`")),
+            "{found:?}"
+        );
+    }
+
+    /// A member linked to a directory whose real path is not UTF-8 is refused,
+    /// not recorded under a path with the bytes replaced. Linux only: APFS
+    /// cannot name such a directory.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_member_whose_real_path_is_not_utf8_is_refused() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let root = m2("not-utf8");
+        let real = root.join(std::ffi::OsStr::from_bytes(b"real-\xff"));
+        write(&real, r#"{ "name": "odd", "version": "1.0.0" }"#);
+        std::os::unix::fs::symlink(&real, root.join("tools/odd")).expect("link");
+        let found = discover(&root, &root, Dialect::Npm);
+        assert!(
+            matches!(&found, Err(DiscoverError::InvalidMetadata { message }) if message.contains("not valid UTF-8")),
+            "{found:?}"
+        );
+    }
+
+    /// An unversioned root is in no edge, so a `private` Classic accepts by
+    /// truthiness is not typed and refused.
+    #[test]
+    fn an_unversioned_root_is_left_untyped() {
+        let root = m2("private-root");
+        write(
+            &root,
+            r#"{ "name": "root", "private": "false", "workspaces": ["packages/*", "tools/*"] }"#,
+        );
+        let found = discover(&root, &root, Dialect::YarnClassic);
+        assert!(found.is_ok(), "{found:?}");
     }
 
     /// Measured: Classic reads `private` as JavaScript does.

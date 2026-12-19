@@ -149,7 +149,7 @@ pub fn root_workspaces(dir: &Path) -> Result<Option<Vec<String>>, DiscoverError>
 
 /// The `package.json` in `dir`, `None` when there is none. npm and Yarn fail
 /// on one that is not a file or not JSON.
-pub(super) fn read_manifest(dir: &Path) -> Result<Option<Value>, DiscoverError> {
+pub(in crate::discover) fn read_manifest(dir: &Path) -> Result<Option<Value>, DiscoverError> {
     read_manifest_bytes(dir)?
         .map(|bytes| parse_manifest(dir, &bytes))
         .transpose()
@@ -372,24 +372,36 @@ pub(super) fn holds_manifest<E: From<DiscoverError>>(
     follow: &mut impl FnMut(&Path) -> Result<(), E>,
 ) -> Result<bool, E> {
     let manifest = dir.join("package.json");
-    let unread = |source| DiscoverError::Unread {
-        path: manifest.clone(),
-        source,
-    };
-    match fs::symlink_metadata(&manifest) {
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),
-        Err(source) => return Err(unread(source).into()),
-        Ok(meta) if meta.is_symlink() => follow(&manifest)?,
-        Ok(_) => {}
-    }
-    match fs::metadata(&manifest) {
-        Ok(meta) if meta.is_file() => Ok(true),
+    match judged_metadata(&manifest, follow)? {
+        Some(meta) if meta.is_file() => Ok(true),
         // npm and Yarn fail reading one.
-        Ok(_) => Err(DiscoverError::InvalidMetadata {
+        Some(_) => Err(DiscoverError::InvalidMetadata {
             message: format!("{} is not a regular file", manifest.display()),
         }
         .into()),
-        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
+        None => Ok(false),
+    }
+}
+
+/// What `path` names, `None` when nothing; a link is judged by `follow`
+/// before it is followed.
+pub(in crate::discover) fn judged_metadata<E: From<DiscoverError>>(
+    path: &Path,
+    follow: &mut impl FnMut(&Path) -> Result<(), E>,
+) -> Result<Option<fs::Metadata>, E> {
+    let unread = |source| DiscoverError::Unread {
+        path: path.to_path_buf(),
+        source,
+    };
+    match fs::symlink_metadata(path) {
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(source) => return Err(unread(source).into()),
+        Ok(meta) if meta.is_symlink() => follow(path)?,
+        Ok(meta) => return Ok(Some(meta)),
+    }
+    match fs::metadata(path) {
+        Ok(meta) => Ok(Some(meta)),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(source) => Err(unread(source).into()),
     }
 }

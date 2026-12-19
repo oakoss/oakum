@@ -49,5 +49,11 @@ pub use cargo::{
 pub use error::DiscoverError;
 pub use npm::{discover_npm, root_workspaces, workspace_members, Dialect};
 pub use pnpm::{discover_pnpm, pnpm_version};
+pub use select::{select_package_manager, JsManager};
 
 mod npm;
+#[expect(
+    clippy::disallowed_methods,
+    reason = "reads packageManager, lockfiles and pnpm-workspace.yaml above a package"
+)]
+mod select;
