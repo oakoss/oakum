@@ -19,6 +19,7 @@ use jsonc_parser::cst::CstRootNode;
 use serde_json::{Map, Value};
 
 use super::json::{jsonc_options, replace_in};
+use super::Installed;
 
 /// The `lockfileVersion`s measured: 1 and 2 written on request, 3 by default.
 const MEASURED: [u64; 3] = [1, 2, 3];
@@ -318,6 +319,117 @@ fn shown(path: &[&str]) -> String {
     }
     out.push('`');
     out
+}
+
+fn read_packages(text: &str) -> Result<Lockfile, String> {
+    let lock = read(text)?;
+    if lock.version < 2 {
+        return Err(format!(
+            "its `lockfileVersion` is {}, which records no `packages`",
+            lock.version
+        ));
+    }
+    Ok(lock)
+}
+
+/// Whether every `(dir, package.json)` project's `packages` entry is the one
+/// npm writes from it: the same `name`, `version` and dependency blocks,
+/// a key `optionalDependencies` declares recorded only there (measured on npm
+/// 10.9.2 and 11.19.1). Only then does the lockfile [`npm_installed`] reads
+/// say what an install from these manifests gets.
+///
+/// # Errors
+///
+/// As [`npm_installed`], or a `package.json` that is not JSON.
+pub fn npm_lock_agrees(text: &str, projects: &[(&str, &str)]) -> Result<bool, String> {
+    let lock = read_packages(text)?;
+    for &(dir, manifest) in projects {
+        let manifest: Value = serde_json::from_str(manifest)
+            .map_err(|_| format!("the `package.json` at `{dir}` is not JSON"))?;
+        let dir = if dir == "." { "" } else { dir };
+        let Some(entry) = lookup(&lock.value, &["packages", dir]) else {
+            return Ok(false);
+        };
+        let field = |value: &Value, key: &str| value.get(key).filter(|v| !v.is_null()).cloned();
+        if field(&manifest, "version") != field(entry, "version") {
+            return Ok(false);
+        }
+        // npm leaves out a member's `name` that is its directory's own
+        // (measured on npm 11.19.1); the root's it always records.
+        let recorded = field(entry, "name").or_else(|| {
+            dir.rsplit('/')
+                .next()
+                .filter(|base| !base.is_empty())
+                .map(|base| Value::String(base.to_owned()))
+        });
+        if (!dir.is_empty() || recorded.is_some()) && field(&manifest, "name") != recorded {
+            return Ok(false);
+        }
+        let optional = object(&manifest, "optionalDependencies");
+        for block in BLOCKS {
+            let declared: Map<String, Value> = object(&manifest, block)
+                .into_iter()
+                .flatten()
+                .filter(|(key, _)| {
+                    block != "dependencies"
+                        || !optional.is_some_and(|optional| optional.contains_key(*key))
+                })
+                .map(|(key, range)| (key.clone(), range.clone()))
+                .collect();
+            let recorded = object(entry, block).cloned().unwrap_or_default();
+            if declared != recorded {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
+/// How the lockfile resolves each `(dir, key)`, `dir` relative to the
+/// lockfile's (`.` for the same directory) and `key` as the manifest declares
+/// it: Node's lookup from the project up through `node_modules` finds a
+/// `link` to a workspace project, or a fetched version (measured on npm
+/// 11.19.1).
+///
+/// # Errors
+///
+/// A lockfile [`retarget_npm_lock`] could not read, one before
+/// `lockfileVersion` 2 (no `packages`), or one recording no such project.
+pub fn npm_installed(text: &str, wanted: &[(&str, &str)]) -> Result<Vec<Installed>, String> {
+    let lock = read_packages(text)?;
+    wanted
+        .iter()
+        .map(|&(dir, key)| {
+            let dir = if dir == "." { "" } else { dir };
+            let project = lookup(&lock.value, &["packages", dir])
+                .ok_or_else(|| format!("it records no project at `{dir}`"))?;
+            let declared = BLOCKS
+                .iter()
+                .filter(|block| **block != "peerDependencies")
+                .any(|block| object(project, block).is_some_and(|deps| deps.contains_key(key)));
+            if !declared {
+                return Ok(Installed::Nothing);
+            }
+            let mut from = Some(dir);
+            while let Some(at) = from {
+                let path = if at.is_empty() {
+                    format!("node_modules/{key}")
+                } else {
+                    format!("{at}/node_modules/{key}")
+                };
+                if let Some(entry) = lookup(&lock.value, &["packages", &path]) {
+                    let link = entry.get("link").and_then(Value::as_bool) == Some(true);
+                    return Ok(if link {
+                        Installed::Local
+                    } else {
+                        Installed::Fetched
+                    });
+                }
+                from = (!at.is_empty()).then(|| at.rsplit_once('/').map_or("", |(up, _)| up));
+            }
+            Ok(Installed::Nothing)
+        })
+        .collect()
 }
 
 #[cfg(test)]

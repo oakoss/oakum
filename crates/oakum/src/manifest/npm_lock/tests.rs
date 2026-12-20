@@ -1,4 +1,39 @@
-use super::{retarget_npm_lock, NpmProjectChange};
+use super::{npm_installed, npm_lock_agrees, retarget_npm_lock, NpmProjectChange};
+use crate::manifest::Installed;
+
+/// A sibling named `is-number` at 99.0.0: `@x/app` asks `^7.0.0`, which npm
+/// nests from the registry, and `@x/tool` asks `^99.0.0`, linked to the
+/// sibling.
+#[test]
+fn a_dependency_resolves_to_the_workspace_or_the_registry_as_recorded() {
+    let lock = include_str!("../fixtures/npm-lock/linkage.json");
+    assert_eq!(
+        npm_installed(
+            lock,
+            &[
+                ("packages/app", "is-number"),
+                ("packages/tool", "is-number"),
+                ("packages/app", "left-pad"),
+            ]
+        ),
+        Ok(vec![
+            Installed::Fetched,
+            Installed::Local,
+            Installed::Nothing
+        ])
+    );
+    assert_eq!(
+        npm_installed(lock, &[("packages/gone", "is-number")]),
+        Err(String::from("it records no project at `packages/gone`"))
+    );
+    let v1 = include_str!("../fixtures/npm-lock/v1.before.json");
+    assert_eq!(
+        npm_installed(v1, &[("packages/app", "@x/core")]),
+        Err(String::from(
+            "its `lockfileVersion` is 1, which records no `packages`"
+        ))
+    );
+}
 
 /// Each pair is what npm wrote before and after `@x/core`'s major bump, with
 /// the manifests `version` wrote; see `fixtures/npm-lock`.
@@ -13,6 +48,9 @@ macro_rules! fixture {
 
 /// A project's directory, then its `package.json` before and after.
 type Project<'a> = (&'a str, &'a str, &'a str);
+
+/// Each project's directory and `package.json`.
+type Manifests<'a> = Vec<(&'a str, &'a str)>;
 
 const CORE: (&str, &str, &str) = (
     "packages/core",
@@ -45,6 +83,160 @@ fn rewrites(before: &str, after: &str, projects: &[(&str, &str, &str)]) {
     let retarget = retarget_npm_lock(before, &changes(projects));
     assert_eq!(retarget.left, Vec::<String>::new());
     assert_eq!(retarget.text, after);
+}
+
+/// Every lockfile npm wrote agrees with the manifests it wrote it from, and
+/// none agrees with the manifests from before or after it, or with one
+/// declaration dropped, a version moved, or one range changed in any block.
+#[test]
+fn a_lockfile_agrees_only_with_the_manifests_npm_wrote_it_from() {
+    const ROOT: &str = r#"{"name":"root","private":true,"workspaces":["packages/*"]}"#;
+    let app = |deps: &str| format!(r#"{{"name":"@x/app","version":"1.0.1",{deps}}}"#);
+    let three = app(
+        r#""dependencies":{"@x/core":"^2.0.0"},"optionalDependencies":{"@x/core":"~2.0.0"},"devDependencies":{"@x/core":"2.0.0"}"#,
+    );
+    let optional =
+        app(r#""dependencies":{"@x/core":"^2.0.0"},"optionalDependencies":{"@x/core":"~2.0.0"}"#);
+    let peers = app(
+        r#""peerDependencies":{"@x/core":"^2.0.0"},"optionalDependencies":{"@x/tool":"^1.0.1"}"#,
+    );
+    let tool = r#"{"name":"@x/tool","version":"1.0.1","dependencies":{"@x/core":"~2.0.0"}}"#;
+    let versioned = r#"{"name":"root","version":"1.0.1","workspaces":["packages/*"],"dependencies":{"@x/core":"^2.0.0"}}"#;
+    let lone = r#"{"name":"@x/core","version":"2.0.0","dependencies":{"is-number":"^7.0.0"}}"#;
+    let cases: [(&str, (&str, &str), Manifests<'_>); 7] = [
+        (
+            "basic",
+            fixture!("basic"),
+            vec![
+                (".", ROOT),
+                (CORE.0, CORE.2),
+                (APP.0, APP.2),
+                (TOOL.0, TOOL.2),
+            ],
+        ),
+        (
+            "blocks",
+            fixture!("blocks"),
+            vec![
+                (".", ROOT),
+                (CORE.0, CORE.2),
+                (APP.0, &peers),
+                (TOOL.0, tool),
+            ],
+        ),
+        (
+            "folded",
+            fixture!("folded"),
+            vec![(".", ROOT), (CORE.0, CORE.2), (APP.0, &three)],
+        ),
+        (
+            "folded-v3",
+            fixture!("folded-v3"),
+            vec![(".", ROOT), (CORE.0, CORE.2), (APP.0, &three)],
+        ),
+        (
+            "folded-optional",
+            fixture!("folded-optional"),
+            vec![(".", ROOT), (CORE.0, CORE.2), (APP.0, &optional)],
+        ),
+        (
+            "versioned-root",
+            fixture!("versioned-root"),
+            vec![
+                (".", versioned),
+                (CORE.0, CORE.2),
+                (APP.0, APP.2),
+                (TOOL.0, TOOL.2),
+            ],
+        ),
+        ("lone", fixture!("lone"), vec![(".", lone)]),
+    ];
+    for (case, (before, after), projects) in cases {
+        assert_eq!(npm_lock_agrees(after, &projects), Ok(true), "{case}");
+        assert_eq!(
+            npm_lock_agrees(before, &projects),
+            Ok(false),
+            "{case} before"
+        );
+    }
+
+    let (_, after) = fixture!("basic");
+    let agrees = |tool: &str| {
+        npm_lock_agrees(
+            after,
+            &[
+                (".", ROOT),
+                (CORE.0, CORE.2),
+                (APP.0, APP.2),
+                (TOOL.0, tool),
+            ],
+        )
+    };
+    for (case, tool) in [
+        (
+            "a declaration dropped",
+            r#"{"name":"@x/tool","version":"1.0.0","devDependencies":{"@x/core":"2.0.0"}}"#,
+        ),
+        (
+            "a version moved",
+            r#"{"name":"@x/tool","version":"1.0.1","devDependencies":{"@x/core":"2.0.0","@x/app":"*"}}"#,
+        ),
+        (
+            "a range changed",
+            r#"{"name":"@x/tool","version":"1.0.0","devDependencies":{"@x/core":"2.0.1","@x/app":"*"}}"#,
+        ),
+        (
+            "a block moved",
+            r#"{"name":"@x/tool","version":"1.0.0","dependencies":{"@x/core":"2.0.0"},"devDependencies":{"@x/app":"*"}}"#,
+        ),
+        (
+            "a name changed",
+            r#"{"name":"@x/tool2","version":"1.0.0","devDependencies":{"@x/core":"2.0.0","@x/app":"*"}}"#,
+        ),
+    ] {
+        assert_eq!(agrees(tool), Ok(false), "{case}");
+    }
+    assert_eq!(agrees(TOOL.2), Ok(true));
+    assert_eq!(
+        npm_lock_agrees(after, &[("packages/gone", CORE.2)]),
+        Ok(false),
+        "a project it does not record"
+    );
+
+    // `packages/is-number` records no `name`: it is the directory's own.
+    let linkage = include_str!("../fixtures/npm-lock/linkage.json");
+    let named = |name: &str| format!(r#"{{"name":"{name}","version":"99.0.0"}}"#);
+    let projects = |sibling: &str| {
+        npm_lock_agrees(
+            linkage,
+            &[
+                (".", ROOT),
+                ("packages/is-number", sibling),
+                (
+                    "packages/app",
+                    r#"{"name":"@x/app","version":"1.0.0","dependencies":{"is-number":"^7.0.0"}}"#,
+                ),
+                (
+                    "packages/tool",
+                    r#"{"name":"@x/tool","version":"1.0.0","devDependencies":{"is-number":"^99.0.0"}}"#,
+                ),
+            ],
+        )
+    };
+    assert_eq!(projects(&named("is-number")), Ok(true));
+    assert_eq!(
+        projects(&named("is-odd")),
+        Ok(false),
+        "a name taken from the directory"
+    );
+
+    let unversioned =
+        r#"{"name":"root","version":null,"private":true,"workspaces":["packages/*"]}"#;
+    assert_eq!(
+        npm_lock_agrees(after, &[(".", unversioned)]),
+        Ok(true),
+        "a root whose `version` is null"
+    );
 }
 
 #[test]

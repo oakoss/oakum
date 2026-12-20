@@ -1,4 +1,31 @@
-use super::{retarget_yarn_lock, yarn_lock_drift, YarnManifest, YarnProjectChange};
+use super::{retarget_yarn_lock, yarn_installed, yarn_lock_drift, YarnManifest, YarnProjectChange};
+use crate::manifest::Installed;
+
+/// A sibling named `is-number` at 99.0.0: `@x/app` asks `^7.0.0`, which only
+/// the registry has, and `@x/tool` asks `^99.0.0`, which the sibling meets.
+#[test]
+fn a_dependency_resolves_to_the_workspace_or_the_registry_as_recorded() {
+    let lock = include_str!("../fixtures/yarn-lock/linkage.lock");
+    assert_eq!(
+        yarn_installed(
+            lock,
+            &[
+                ("packages/app", "is-number"),
+                ("packages/tool", "is-number"),
+                ("packages/app", "left-pad"),
+            ]
+        ),
+        Ok(vec![
+            Installed::Fetched,
+            Installed::Local,
+            Installed::Nothing
+        ])
+    );
+    assert_eq!(
+        yarn_installed(lock, &[("packages/gone", "is-number")]),
+        Err(String::from("it records no project at `packages/gone`"))
+    );
+}
 
 macro_rules! fixture {
     ($name:literal) => {

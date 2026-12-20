@@ -3,6 +3,7 @@
 
 use std::fmt::Write;
 
+use oakum::plan::JsLock;
 use oakum::state::{
     BlockedReason, ChangedPackage, CoverageLook, EcosystemName, PackageRef, ReleaseSource,
     ReleaseState,
@@ -311,11 +312,16 @@ fn push_lockfile(out: &mut String, state: &ReleaseState) {
         return;
     }
     if !state.lockfile_drifted().is_empty() {
-        let dir = lockfile.rsplit_once('/').map_or("", |(dir, _)| dir);
+        let (dir, name) = lockfile.rsplit_once('/').unwrap_or(("", lockfile));
+        let kind = if name == JsLock::YarnBerry.name() {
+            JsLock::YarnBerry
+        } else {
+            JsLock::Pnpm
+        };
         let _ = write!(
             out,
             "\n`{lockfile}` has drifted from the manifests, so `oakum check` fails; {}:\n\n",
-            super::lockfiles::install_fix(oakum::plan::JsLock::Pnpm, dir)
+            super::lockfiles::install_fix(kind, dir)
         );
         for entry in state.lockfile_drifted() {
             let _ = writeln!(out, "- {entry}");
@@ -973,6 +979,11 @@ mod renders {
                 ),
                 "`pnpm-lock.yaml` has drifted from the manifests, so `oakum check` fails; run `pnpm install` to update it",
                 "\n- `importers/packages/lib/dependencies/is-odd` records `^3.0.0`",
+            ),
+            (
+                found("yarn.lock", "", "`@x/app`'s `dependencies` records `@x/core`"),
+                "`yarn.lock` has drifted from the manifests, so `oakum check` fails; run `yarn install` to update it",
+                "\n- `@x/app`'s `dependencies` records `@x/core`",
             ),
             (
                 found("web/pnpm-lock.yaml", "", "`importers/./dependencies/a` records `1`"),
