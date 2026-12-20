@@ -31,7 +31,7 @@ mod installed;
 mod reach;
 
 pub use drift::{pnpm_lock_drift, PnpmLockDrift, PnpmLockDrifted, PnpmManifest};
-pub use installed::{pnpm_installed, pnpm_recorded, PnpmInstalled};
+pub use installed::{pnpm_installed, pnpm_recorded};
 pub use reach::{pnpm_locked_version, PnpmLockLinks, PnpmLockSides};
 
 /// Lockfile formats whose importer and catalog shapes were measured: pnpm 9

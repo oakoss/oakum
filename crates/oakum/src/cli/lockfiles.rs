@@ -6,7 +6,7 @@
 use std::path::Path;
 
 use oakum::manifest::{
-    pnpm_installed, pnpm_lock_drift, yarn_lock_drift, PnpmInstalled, PnpmLockDrift, PnpmManifest,
+    pnpm_installed, pnpm_lock_drift, yarn_lock_drift, Installed, PnpmLockDrift, PnpmManifest,
     YarnManifest,
 };
 use oakum::plan::{JsLock, LockFile, PackageManager, Workspace};
@@ -256,7 +256,7 @@ pub(super) fn pnpm_installs(
     repo: &Repository,
     workspace: &Workspace,
     wanted: &[(&str, &str)],
-) -> Result<Vec<PnpmInstalled>, String> {
+) -> Result<Vec<Installed>, String> {
     let lock = read_pnpm_lock(repo, workspace)
         .map_err(|err| err.detail())?
         .ok_or_else(|| format!("there is no `{PNPM_LOCK}`; run `pnpm install` to write one"))?;

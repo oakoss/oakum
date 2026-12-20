@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use oakum::config::DependencyUpdates;
-use oakum::manifest::PnpmInstalled;
+use oakum::manifest::Installed;
 use oakum::plan::{
     aggregate_with_updates, compose_managed, declared_range, explain_plan, AggregatedBump,
     BumpFile, CascadeAs, ComposeError, DependencyUpdate, Explain, Origin, PackageId, Plan,
@@ -279,7 +279,7 @@ fn unlinked(
     Ok(candidates
         .into_iter()
         .zip(installed)
-        .filter(|(_, installed)| *installed == PnpmInstalled::Fetched)
+        .filter(|(_, installed)| *installed == Installed::Fetched)
         .map(|((_, entry), _)| entry)
         .collect())
 }

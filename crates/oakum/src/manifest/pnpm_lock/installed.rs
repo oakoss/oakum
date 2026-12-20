@@ -2,19 +2,8 @@
 //! it: the answer to "linked or fetched", after every override, setting and
 //! hook pnpm applied, so none of them is re-derived here.
 
+use super::super::Installed;
 use super::{fields, read_model, Found, Importer, IMPORTER_SECTIONS};
-
-/// How the lockfile resolves one importer's dependency.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PnpmInstalled {
-    /// No section of the importer records it: pnpm installed nothing for it,
-    /// as for a peer it did not auto-install or an ignored optional one.
-    Nothing,
-    /// `link:` or `file:`, a workspace project or a local directory.
-    Local,
-    /// A version pnpm fetched, from a registry or another remote source.
-    Fetched,
-}
 
 /// How the lockfile `text` resolves each `(importer, key)`, `key` as the
 /// manifest declares it. pnpm records a declaration in one section, whichever
@@ -23,7 +12,7 @@ pub enum PnpmInstalled {
 /// # Errors
 ///
 /// The lockfile, or an entry asked about, is in a shape nobody measured.
-pub fn pnpm_installed(text: &str, wanted: &[(&str, &str)]) -> Result<Vec<PnpmInstalled>, String> {
+pub fn pnpm_installed(text: &str, wanted: &[(&str, &str)]) -> Result<Vec<Installed>, String> {
     let (_, _, model) = read_model(text)?;
     if model.importers.is_none() {
         return Err(String::from(
@@ -35,13 +24,13 @@ pub fn pnpm_installed(text: &str, wanted: &[(&str, &str)]) -> Result<Vec<PnpmIns
         .map(|&(importer, key)| {
             let importer = match model.importer(importer) {
                 Found::Value(importer) => importer,
-                Found::Absent => return Ok(PnpmInstalled::Nothing),
+                Found::Absent => return Ok(Installed::Nothing),
                 Found::Odd => return Err(format!("importer `{importer}` could not be read")),
             };
             Ok(match recorded(importer, key)? {
-                None => PnpmInstalled::Nothing,
-                Some((_, version)) if is_local(version) => PnpmInstalled::Local,
-                Some(_) => PnpmInstalled::Fetched,
+                None => Installed::Nothing,
+                Some((_, version)) if is_local(version) => Installed::Local,
+                Some(_) => Installed::Fetched,
             })
         })
         .collect()
@@ -139,14 +128,14 @@ importers:
         assert_eq!(
             pnpm_installed(LOCK, &wanted),
             Ok(vec![
-                PnpmInstalled::Fetched,
-                PnpmInstalled::Fetched,
-                PnpmInstalled::Fetched,
-                PnpmInstalled::Local,
-                PnpmInstalled::Local,
-                PnpmInstalled::Nothing,
-                PnpmInstalled::Nothing,
-                PnpmInstalled::Nothing,
+                Installed::Fetched,
+                Installed::Fetched,
+                Installed::Fetched,
+                Installed::Local,
+                Installed::Local,
+                Installed::Nothing,
+                Installed::Nothing,
+                Installed::Nothing,
             ])
         );
     }
@@ -161,9 +150,9 @@ importers:
         assert_eq!(
             pnpm_installed(&bare, &[("app", "n"), ("app", "on"), ("app", "y")]),
             Ok(vec![
-                PnpmInstalled::Fetched,
-                PnpmInstalled::Local,
-                PnpmInstalled::Fetched,
+                Installed::Fetched,
+                Installed::Local,
+                Installed::Fetched,
             ])
         );
     }
