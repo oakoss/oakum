@@ -43,7 +43,7 @@ reqwest = { version = "0.13.4", default-features = false, features = [
 ] }
 # Event spans for in-place catalog YAML rewrites (okm-en5.6). Schema stays
 # serde-saphyr; the walker only locates the scalar bytes.
-saphyr-parser = "0.3"
+saphyr-parser = "0.4"
 # Derives the output documents' JSON Schemas (ADR-0016). Behind `schema`, which
 # only the tests enable (the dev-dependency on this crate below), so the binary
 # gains nothing.
