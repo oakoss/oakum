@@ -72,6 +72,17 @@ fn peer_and_optional_ranges_are_copied_and_peers_never_required() {
 }
 
 #[test]
+fn a_dependency_in_several_blocks_is_written_as_npm_folds_it() {
+    let (before, after) = fixture!("folded");
+    let app = (
+        "packages/app",
+        r#"{"name":"@x/app","version":"1.0.0","dependencies":{"@x/core":"^1.0.0"},"optionalDependencies":{"@x/core":"~1.0.0"},"devDependencies":{"@x/core":"1.0.0"}}"#,
+        r#"{"name":"@x/app","version":"1.0.1","dependencies":{"@x/core":"^2.0.0"},"optionalDependencies":{"@x/core":"~2.0.0"},"devDependencies":{"@x/core":"2.0.0"}}"#,
+    );
+    rewrites(before, after, &[CORE, app]);
+}
+
+#[test]
 fn a_registry_dependency_stays_put() {
     let (before, after) = fixture!("registry");
     let app = (

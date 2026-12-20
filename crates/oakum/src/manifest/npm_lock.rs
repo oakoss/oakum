@@ -12,6 +12,7 @@
 //!
 //! Returns the new text; filesystem writes belong to `version`.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use jsonc_parser::cst::CstRootNode;
@@ -30,8 +31,9 @@ const BLOCKS: [&str; 4] = [
     "peerDependencies",
 ];
 
-/// The blocks a legacy `requires` folds in: measured, peers left out.
-const REQUIRED: [&str; 3] = ["dependencies", "devDependencies", "optionalDependencies"];
+/// The blocks a legacy `requires` folds in, a later one's range winning for
+/// the same key; peers are left out (measured on npm 10.9.2 and 11.19.1).
+const REQUIRED: [&str; 3] = ["dependencies", "optionalDependencies", "devDependencies"];
 
 /// A workspace project's `package.json` before and after `version`'s writes.
 pub struct NpmProjectChange<'a> {
@@ -163,37 +165,47 @@ fn edits(
             });
         }
     }
-    let legacy = legacy(lock, &next, key);
-    let mut unrewritten = false;
-    for block in BLOCKS {
-        let (Some(before), Some(after)) = (object(&original, block), object(&next, block)) else {
-            continue;
-        };
-        for (dependency, value) in after {
-            let Some((old, new)) = moved(before.get(dependency), Some(value)) else {
+    if lock.version >= 2 {
+        for block in BLOCKS {
+            let (Some(before), Some(after)) = (object(&original, block), object(&next, block))
+            else {
                 continue;
             };
-            if lock.version >= 2 {
-                edits.push(Edit {
-                    path: entry(&[block, dependency]),
-                    old: old.clone(),
-                    new: new.clone(),
-                });
+            for (dependency, value) in after {
+                // npm records an optional dependency only under
+                // `optionalDependencies` (measured on npm 10.9.2 and 11.19.1).
+                let optional = object(&next, "optionalDependencies")
+                    .is_some_and(|optional| optional.contains_key(dependency));
+                if block == "dependencies" && optional {
+                    continue;
+                }
+                if let Some((old, new)) = moved(before.get(dependency), Some(value)) {
+                    edits.push(Edit {
+                        path: entry(&[block, dependency]),
+                        old,
+                        new,
+                    });
+                }
             }
-            if !REQUIRED.contains(&block) {
-                continue;
-            }
-            match legacy {
-                Legacy::Absent => {}
-                Legacy::Linked(name) => edits.push(Edit {
-                    path: ["dependencies", name, "requires", dependency]
-                        .map(String::from)
-                        .to_vec(),
-                    old,
-                    new,
-                }),
-                Legacy::Nameless | Legacy::Missing(_) | Legacy::Foreign(_) => unrewritten = true,
-            }
+        }
+    }
+    let legacy = legacy(lock, &next, key);
+    let mut unrewritten = false;
+    let (before, after) = (required(&original), required(&next));
+    for (dependency, value) in &after {
+        let Some((old, new)) = moved(before.get(dependency).copied(), Some(*value)) else {
+            continue;
+        };
+        match legacy {
+            Legacy::Absent => {}
+            Legacy::Linked(name) => edits.push(Edit {
+                path: ["dependencies", name, "requires", dependency]
+                    .map(String::from)
+                    .to_vec(),
+                old,
+                new,
+            }),
+            Legacy::Nameless | Legacy::Missing(_) | Legacy::Foreign(_) => unrewritten = true,
         }
     }
     if let (true, Some(line)) = (unrewritten, legacy.why_left(key)) {
@@ -256,6 +268,17 @@ fn legacy<'a>(lock: &Lockfile, next: &'a Value, key: &str) -> Legacy<'a> {
     } else {
         Legacy::Foreign(name)
     }
+}
+
+/// The ranges a legacy `requires` records for `manifest`, folded as npm folds
+/// them.
+fn required(manifest: &Value) -> BTreeMap<&str, &Value> {
+    REQUIRED
+        .iter()
+        .filter_map(|block| object(manifest, block))
+        .flatten()
+        .map(|(dependency, value)| (dependency.as_str(), value))
+        .collect()
 }
 
 fn object<'a>(manifest: &'a Value, block: &str) -> Option<&'a Map<String, Value>> {
