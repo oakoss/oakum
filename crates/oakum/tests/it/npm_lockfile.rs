@@ -97,6 +97,25 @@ fn version_writes_the_shrinkwrap_npm_installs_from() {
     );
 }
 
+/// npm installs from a shrinkwrap it cannot read rather than from
+/// `package-lock.json`, so `version` stops instead of writing the one npm
+/// ignores.
+#[cfg(unix)]
+#[test]
+fn version_stops_at_a_shrinkwrap_it_cannot_read() {
+    let root = workspace("dangling-shrinkwrap", "package-lock.json");
+    std::os::unix::fs::symlink("nowhere.json", root.join("npm-shrinkwrap.json")).expect("link");
+    commit(&root, "chore: a shrinkwrap that leads nowhere");
+    let run = oakum(&root).arg("version").output().expect("oakum version");
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert_eq!(run.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("`npm-shrinkwrap.json`"), "{stderr}");
+    assert_eq!(
+        fs::read_to_string(root.join("package-lock.json")).expect("lock"),
+        BEFORE
+    );
+}
+
 #[test]
 fn version_names_a_lockfile_it_leaves_with_npm_install() {
     let root = workspace("left", "package-lock.json");

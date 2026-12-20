@@ -1237,6 +1237,35 @@ fn member_beside(
     root
 }
 
+/// The guess reads the JavaScript root whichever installer keeps it.
+#[cfg(unix)]
+#[test]
+fn a_member_guessed_by_directory_is_named_in_an_npm_workspace() {
+    let file = bump("b");
+    let npm = |root: &Path| {
+        fs::remove_file(root.join("pnpm-workspace.yaml")).expect("pnpm workspace");
+        fs::write(
+            root.join("package.json"),
+            "{\"name\":\"root\",\"private\":true,\"workspaces\":[\"packages/*\"]}\n",
+        )
+        .expect("root");
+        dangling_at("packages/b")(root);
+    };
+    let root = member_beside(
+        "bump-dangling-npm",
+        "",
+        npm,
+        "fix: x",
+        (".changeset/b.md", &file),
+    );
+    let (code, _, stderr) = oakum_exit(&root, &["check"]);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(
+        stderr.contains("if `b` lives there, point the link at its manifest"),
+        "{stderr}"
+    );
+}
+
 #[cfg(unix)]
 fn dangling_at(dir: &str) -> impl Fn(&Path) + '_ {
     move |root: &Path| {
