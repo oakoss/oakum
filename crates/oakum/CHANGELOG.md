@@ -1,5 +1,51 @@
 # Changelog
 
+## 0.22.0 (2026-12-20)
+
+### Added
+
+`oakum version` and `oakum ci version-pr` now rewrite an npm workspace's `package-lock.json`, or its `npm-shrinkwrap.json` when it has one, when a bump moves a workspace project's version or range: each project's recorded `version` and dependency ranges, the root's `version` at the top level, and in `lockfileVersion` 1 and 2 each member's `requires`, so the next `npm install` leaves the lockfile as it is. A value that had already drifted, a project the lockfile does not record, a `lockfileVersion` 1 or 2 entry under a member's name that is not the member (such as a registry package), or a lockfile oakum cannot read is left and named with `npm install` as the fix. `oakum check` still does not compare `package-lock.json`, since `npm ci` installs from a stale one.
+
+### Changed
+
+The workflow `oakum init` and `oakum migrate` print for a Cargo repository pins `taiki-e/install-action` to v2.91.5 (was v2.89.0).
+
+npm and Yarn workspaces are discovered from the `workspaces` field in package.json, without running pnpm. The package manager is chosen from `packageManager` (the nearest one, as corepack reads it), then `pnpm-workspace.yaml`, then the lockfiles, and is npm otherwise; a pnpm or Bun workspace is read as before.
+
+Corrections, each measured against npm 11, Yarn 4 and Yarn 1:
+
+- Run from inside a member, oakum now finds the workspace root, where it planned against that one package.
+- `!` exclusions are honoured for npm and Yarn Berry, a symlinked package is listed once, and a member's own `workspaces` is followed only for Yarn Berry.
+
+Now refused, exit 1:
+
+- a `packageManager` naming none of pnpm, npm, Yarn and Bun, or one that is not a string;
+- lockfiles of more than one package manager in one directory with no `packageManager` declared, even beside `pnpm-workspace.yaml`;
+- a `yarn.lock` that is neither a Berry nor a Classic lockfile, with no `packageManager` to tell them apart, and a `packageManager` naming Yarn with no major version (`yarn`, which corepack refuses, or `yarn@stable`) beside no `yarn.lock`; `yarn@0` and `yarn@1` read as Classic, later majors as Berry;
+- a `package.json` or a lockfile that is a directory, which npm, pnpm and Yarn fail on, including a root `package.json` beside a Cargo crate, where oakum read only the crate; Bun passes over a `bun.lock` that is a directory, and so does oakum, while one that is any other non-file is refused;
+- a `private` that is neither a boolean nor `null`, now with a message naming the fix (npm publish reads it by JavaScript truthiness and pnpm counts only `true`); a `null` `private` now reads as not private, as both do, in every workspace, pnpm's included;
+- a `workspace:` range in a field npm or Yarn Classic installs, which both fail to install;
+- a workspace member, or a `package.json` or lockfile read to choose the package manager, linked out of the repository, or a link loop among them (Yarn Berry looks past a member's looping `yarn.lock`; oakum names the link);
+- two workspace packages of one name, a member that is the workspace root itself, and a workspace with no package carrying a `version`;
+- a `workspaces` object without a `packages` list, which npm fails on and Yarn Berry reads as no members;
+- `workspaces` glob syntax oakum does not match, named in the error, and on Windows a drive (`D:`) inside a pattern.
+
+A member directory oakum cannot read is reported as unverified, exit 2.
+
+`oakum status` compares a Yarn 2+ `yarn.lock` with the manifests as `oakum check` does: a lockfile `check` refuses now fills `lockfile_drifted` and sets `lockfile`, and one it cannot read, such as one with CRLF line endings, reads `lockfile_look: failed` with `lockfile_failure`, where `status --json` reported `ran` with nothing drifted. The pull request comment and job summary name `yarn install` for a drifted `yarn.lock`. `lockfile_look: ran` with `lockfile` null means no lockfile was compared: an npm `package-lock.json` (which `npm ci` installs from stale) or a Yarn 1 `yarn.lock`.
+
+`status`'s unlinked look reads an npm `package-lock.json` and a Yarn 2+ `yarn.lock`, once the lockfile agrees with the manifests (otherwise it reads `failed` and names the installer's install), so a member dependency the installer fetched from the registry instead of linking is listed in `unlinked`, where `unlinked_look` was `failed` with "there is no `pnpm-lock.yaml`; run `pnpm install`". A Yarn 1 workspace still reads `failed`, now saying its lockfile records no workspace project.
+
+The workflow `oakum workflow`, `oakum init` and `oakum migrate` print for an npm or Yarn workspace installs and runs oakum with that package manager, where it printed pnpm's steps, whose `pnpm install --frozen-lockfile` fails without `pnpm-lock.yaml`. npm runs `npm ci --ignore-scripts` and `npm exec --offline -- oakum`; Yarn runs `corepack enable`, then `yarn install --immutable --mode=skip-build` (Yarn 2 and later) or `yarn install --frozen-lockfile --ignore-scripts` (Yarn 1), and `yarn oakum`. The manager is the one discovery chooses, so these commands no longer ask pnpm for a version in an npm or Yarn workspace, and a repository holding the lockfiles of more than one manager with no `packageManager` now exits 1 naming them, as discovery does. The step that tells a repository to add `@oakoss/oakum`, and the advice where nothing pins oakum, name that manager's exact add: `npm install -D -E`, `yarn add -D`, or Yarn 1's `yarn add -D -W`; where the manager cannot be chosen, the advice names no manager's command. A Yarn 2+ repository whose `packageManager` pins no exact Yarn is also told to run `corepack use yarn@<version>` first, since corepack may otherwise run Yarn 1 there. pnpm and Bun workspaces get the same workflow as before.
+
+`oakum version` and `oakum ci version-pr` now rewrite a Yarn 2+ workspace's `yarn.lock` when a bump moves a workspace range: each project's recorded dependency, and the descriptor in the key of the workspace entry it resolves to, merged and sorted as Yarn writes them. `yarn install --immutable` then passes, where it failed with YN0028. A descriptor a project outside the bump still declares or a registry entry holds, an entry that had already drifted, or a lockfile oakum cannot read is left and named with `yarn install` as the fix, as `pnpm-lock.yaml` entries are with `pnpm install`. The version pull request's list of those entries is now headed "Lockfile entries left for the package manager".
+
+`oakum check`'s lockfiles look now compares a Yarn 2+ `yarn.lock` with the workspace's manifests and exits 1 on a dependency it records with another range, or a workspace entry whose key names a descriptor no project or entry declares, so a lockfile a bump left behind is refused where `check` passed it before. A `yarn.lock` oakum cannot read, such as one with CRLF line endings or a Yarn 1 lockfile beside a Yarn 2+ `packageManager`, exits 2.
+
+### Fixed
+
+A working directory oakum cannot read, such as one under a directory whose permissions deny searching it or one removed from under oakum, is reported as unverified (exit 2) rather than a bare `Permission denied` or `No such file or directory` (exit 1). Where oakum can resolve the working directory but not a directory above it while looking for the repository, the message names that directory.
+
 ## 0.21.0 (2026-12-17)
 
 ### Added
@@ -851,4 +897,4 @@ Release workflow checks out the homebrew tap in a subdirectory so the composite 
 
 Self-host release CI uploads cargo-dist artifacts into the GitHub Release oakum already created, instead of calling create again.
 
-Generated by oakum 0.20.0.
+Generated by oakum 0.21.0.
