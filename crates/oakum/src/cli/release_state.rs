@@ -205,14 +205,15 @@ fn lockfile_look(
     workspace: &Workspace,
 ) -> Result<LockfileFindings, LockfileFailure> {
     let entries = |count: usize| if count == 1 { "y" } else { "ies" };
-    match super::lockfiles::pnpm_findings(repo, workspace) {
+    match super::lockfiles::js_findings(repo, workspace) {
         Ok(findings) => {
             let found = &findings.found;
-            let shown = found.lockfile.as_deref().unwrap_or("pnpm-lock.yaml");
+            let shown = found.lockfile.as_deref().unwrap_or_default();
             if !found.drifted.is_empty() {
                 say_err(&format!(
-                    "`{shown}` has drifted from {} manifest or catalog entr{}; {}",
+                    "`{shown}` has drifted from {} {} entr{}; {}",
                     found.drifted.len(),
+                    findings.entries,
                     entries(found.drifted.len()),
                     findings.fix
                 ));
@@ -245,7 +246,7 @@ fn lockfile_look(
 /// For `status` alone: on a pull request's comment or job summary a deliberate
 /// registry pin would be reported on every run. Excluded dependents are left
 /// out, since an exclusion is a decision. Discovery names the candidates; the
-/// lockfile says which pnpm fetched.
+/// lockfile says which were fetched.
 fn unlinked(
     repo: &repository::Repository,
     config: &LoadedConfig,
@@ -275,7 +276,7 @@ fn unlinked(
         .iter()
         .map(|(dir, entry)| (*dir, entry.declared_as()))
         .collect();
-    let installed = lockfiles::pnpm_installs(repo, workspace, &wanted)?;
+    let installed = lockfiles::js_installs(repo, workspace, &wanted)?;
     Ok(candidates
         .into_iter()
         .zip(installed)

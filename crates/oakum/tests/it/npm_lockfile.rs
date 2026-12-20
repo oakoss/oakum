@@ -116,6 +116,82 @@ fn version_stops_at_a_shrinkwrap_it_cannot_read() {
     );
 }
 
+/// A sibling named `is-number` at 99.0.0 that `@x/app`'s `^7.0.0` passes over
+/// for the registry, in the lockfile npm 11.19.1 wrote for it.
+#[test]
+fn status_names_a_member_dependency_npm_fetched() {
+    let root = git_repo("npm-lock", "unlinked");
+    pin_oakum(&root);
+    fs::create_dir_all(root.join(".changeset")).expect("changeset dir");
+    fs::write(root.join(".changeset/_config.toml"), "").expect("config");
+    fs::write(
+        root.join("package.json"),
+        r#"{"name":"root","private":true,"workspaces":["packages/*"]}"#,
+    )
+    .expect("root");
+    for (dir, manifest) in [
+        ("is-number", r#"{"name":"is-number","version":"99.0.0"}"#),
+        (
+            "app",
+            r#"{"name":"@x/app","version":"1.0.0","dependencies":{"is-number":"^7.0.0"}}"#,
+        ),
+        (
+            "tool",
+            r#"{"name":"@x/tool","version":"1.0.0","devDependencies":{"is-number":"^99.0.0"}}"#,
+        ),
+    ] {
+        fs::create_dir_all(root.join("packages").join(dir)).expect("member dir");
+        fs::write(
+            root.join("packages").join(dir).join("package.json"),
+            manifest,
+        )
+        .expect("member manifest");
+    }
+    fs::write(
+        root.join("package-lock.json"),
+        include_str!("../../src/manifest/fixtures/npm-lock/linkage.json"),
+    )
+    .expect("lockfile");
+    commit(&root, "seed");
+    let run = oakum(&root)
+        .args(["status", "--json"])
+        .output()
+        .expect("oakum status");
+    let report: serde_json::Value = serde_json::from_slice(&run.stdout).expect("status json");
+    assert_eq!(report["unlinked_look"], "ran", "{report}");
+    let unlinked = report["unlinked"].as_array().expect("unlinked");
+    assert_eq!(unlinked.len(), 1, "{report}");
+    assert_eq!(
+        (&unlinked[0]["name"], &unlinked[0]["declared_as"]),
+        (
+            &serde_json::json!("@x/app"),
+            &serde_json::json!("is-number")
+        )
+    );
+
+    fs::write(
+        root.join("packages/app/package.json"),
+        r#"{"name":"@x/app","version":"1.0.0","dependencies":{"is-number":"^8.0.0"}}"#,
+    )
+    .expect("app manifest");
+    commit(&root, "chore: a range the lockfile does not record");
+    let run = oakum(&root)
+        .args(["status", "--json"])
+        .output()
+        .expect("oakum status");
+    let report: serde_json::Value = serde_json::from_slice(&run.stdout).expect("status json");
+    assert_eq!(
+        (&report["unlinked_look"], &report["unlinked_failure"]),
+        (
+            &serde_json::json!("failed"),
+            &serde_json::json!(
+                "`package-lock.json` does not agree with the manifests; run `npm install` to update it"
+            )
+        ),
+        "{report}"
+    );
+}
+
 #[test]
 fn version_names_a_lockfile_it_leaves_with_npm_install() {
     let root = workspace("left", "package-lock.json");

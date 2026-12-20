@@ -21,6 +21,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 
+use super::Installed;
+
 /// The lockfile formats measured: 6 from Yarn 3.8.7, 8 from Yarn 4.5.0.
 const MEASURED: [u32; 2] = [6, 8];
 
@@ -560,6 +562,52 @@ pub fn yarn_lock_drift(
         }
     }
     Ok(drift)
+}
+
+/// How the lockfile resolves each `(dir, key)`, `dir` as a project's
+/// `workspace:` descriptor names it and `key` as its manifest declares it:
+/// the entry keyed by its recorded descriptor resolves to a workspace or local
+/// path, or to a fetched version (measured on Yarn 4.5.0).
+///
+/// # Errors
+///
+/// A lockfile [`yarn_lock_drift`] refuses, or one recording no such project
+/// or no entry for a descriptor it records.
+pub fn yarn_installed(text: &str, wanted: &[(&str, &str)]) -> Result<Vec<Installed>, String> {
+    let (lock, _) = read(text)?;
+    wanted
+        .iter()
+        .map(|&(dir, key)| {
+            let project = lock
+                .entries
+                .iter()
+                .find(|entry| entry.is_project(dir))
+                .ok_or_else(|| format!("it records no project at `{dir}`"))?;
+            let Some((_, _, value)) = project
+                .block("dependencies")
+                .into_iter()
+                .find(|(_, name, _)| name == key)
+            else {
+                return Ok(Installed::Nothing);
+            };
+            let forms = both_forms(key, &value);
+            let entry = lock
+                .entries
+                .iter()
+                .find(|entry| entry.descriptors.iter().any(|d| forms.contains(d)))
+                .ok_or_else(|| format!("it records no entry for `{key}@{value}`"))?;
+            let local = entry.resolution().is_some_and(|resolution| {
+                ["@workspace:", "@link:", "@portal:", "@file:"]
+                    .iter()
+                    .any(|protocol| resolution.contains(protocol))
+            });
+            Ok(if local {
+                Installed::Local
+            } else {
+                Installed::Fetched
+            })
+        })
+        .collect()
 }
 
 #[cfg(test)]

@@ -45,7 +45,9 @@ pub use json::{set_json_string, JsonEditError};
 pub use key_path::{
     parse_key_path, parse_write_key_path, replace_json_at_key, KeyPathError, KeySegment,
 };
-pub use npm_lock::{retarget_npm_lock, NpmProjectChange, NpmRetarget};
+pub use npm_lock::{
+    npm_installed, npm_lock_agrees, retarget_npm_lock, NpmProjectChange, NpmRetarget,
+};
 pub(crate) use npm_spec::split_name_version;
 pub use pnpm_lock::{
     pnpm_installed, pnpm_lock_drift, pnpm_locked_version, pnpm_recorded, retarget_pnpm_lock,
@@ -64,6 +66,6 @@ pub use workspace_root::{
     RootReason,
 };
 pub use yarn_lock::{
-    retarget_yarn_lock, yarn_lock_drift, YarnLockDrift, YarnManifest, YarnProjectChange,
-    YarnRetarget,
+    retarget_yarn_lock, yarn_installed, yarn_lock_drift, YarnLockDrift, YarnManifest,
+    YarnProjectChange, YarnRetarget,
 };

@@ -72,7 +72,7 @@ pub enum RetiredLook {
     NotAsked,
 }
 
-/// Whether `status` looked for dependencies pnpm installs from the registry
+/// Whether `status` looked for dependencies installed from the registry
 /// under a member's name, so an empty `unlinked` reads as found nothing,
 /// could not read the lockfile, or never asked.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -101,9 +101,8 @@ pub struct LockfileFailure {
     pub why: String,
 }
 
-/// Whether `status` compared `pnpm-lock.yaml` with the manifests, so empty
-/// `lockfile_unread` and `lockfile_drifted` read as compared and found
-/// nothing, could not compare, or never asked.
+/// Whether `status` compared the JavaScript lockfile with the manifests, could
+/// not, or never asked; `Ran` with no `lockfile` found none it compares.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "kebab-case")]
@@ -278,14 +277,14 @@ pub struct ReleaseState {
     /// released, so no range says what moved since.
     updates_unread: Vec<PackageRef>,
     lockfile_look: LockfileLook,
-    /// `pnpm-lock.yaml` entries `status` could not compare with the manifests,
-    /// as `check`'s lockfiles look names them. Empty unless `lockfile_look` is
+    /// Lockfile entries `status` could not compare with the manifests, as
+    /// `check`'s lockfiles look names them. Empty unless `lockfile_look` is
     /// `Ran`.
     lockfile_unread: Vec<String>,
-    /// `pnpm-lock.yaml` entries `check` refuses as drifted from their manifest
-    /// or catalog. Empty unless `lockfile_look` is `Ran`.
+    /// Lockfile entries `check` refuses as drifted from their manifest or
+    /// catalog. Empty unless `lockfile_look` is `Ran`.
     lockfile_drifted: Vec<String>,
-    /// The lockfile found, so a render can say where `pnpm install` runs.
+    /// The lockfile found, so a render can say where its install runs.
     /// Unset when there is none, or `lockfile_look` is `NotAsked`.
     lockfile: Option<String>,
     /// Set only when `lockfile_look` is `Failed`.
@@ -298,7 +297,7 @@ pub struct ReleaseState {
     /// empty exactly when planning refuses nothing. `version`'s own
     /// preconditions (a config, an install pin) are not planning's.
     blocked: Vec<Blocked>,
-    /// Dependencies named like a member that pnpm installs from the registry.
+    /// Dependencies named like a member but installed from the registry.
     /// Reported, never gated: a deliberate registry pin reads the same as a
     /// stale one meant as `workspace:`. Empty unless `unlinked_look` is `Ran`.
     unlinked: Vec<Unlinked>,
