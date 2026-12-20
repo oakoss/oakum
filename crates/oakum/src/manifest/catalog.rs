@@ -556,6 +556,35 @@ mod tests {
         assert_eq!(out, "catalog:\n  core: >\n    ^0.2.0\n");
     }
 
+    #[test]
+    fn yaml_block_scalar_whose_range_starts_with_an_indicator_is_rewritten() {
+        for (src, want) in [
+            (
+                "catalog:\n  core: >\n    >=0.1.0\n",
+                "catalog:\n  core: >\n    >=0.2.0\n",
+            ),
+            (
+                "catalog:\n  core: |- # pin\n    >=0.1.0\n",
+                "catalog:\n  core: |- # pin\n    >=0.2.0\n",
+            ),
+            (
+                "catalog:\n  core: &v |\n    >=0.1.0\n",
+                "catalog:\n  core: &v |\n    >=0.2.0\n",
+            ),
+            (
+                "catalog:\r  core: >\r    >=0.1.0\r",
+                "catalog:\r  core: >\r    >=0.2.0\r",
+            ),
+            (
+                "catalog:\r\n  core: |\r\n    >=0.1.0\r\n",
+                "catalog:\r\n  core: |\r\n    >=0.2.0\r\n",
+            ),
+        ] {
+            let out = rewrite_catalog_yaml(src, None, "core", ">=0.2.0").expect(src);
+            assert_eq!(out, want);
+        }
+    }
+
     const BLANK_PINS: [&str; 13] = [
         "catalog:\n  core: !!str ''\n",
         "catalog:\n  core: |\n",
