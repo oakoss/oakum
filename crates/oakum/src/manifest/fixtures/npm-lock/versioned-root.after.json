@@ -1,0 +1,49 @@
+{
+  "name": "root",
+  "version": "1.0.1",
+  "lockfileVersion": 3,
+  "requires": true,
+  "packages": {
+    "": {
+      "name": "root",
+      "version": "1.0.1",
+      "workspaces": [
+        "packages/*"
+      ],
+      "dependencies": {
+        "@x/core": "^2.0.0"
+      }
+    },
+    "node_modules/@x/app": {
+      "resolved": "packages/app",
+      "link": true
+    },
+    "node_modules/@x/core": {
+      "resolved": "packages/core",
+      "link": true
+    },
+    "node_modules/@x/tool": {
+      "resolved": "packages/tool",
+      "link": true
+    },
+    "packages/app": {
+      "name": "@x/app",
+      "version": "1.0.1",
+      "dependencies": {
+        "@x/core": "^2.0.0"
+      }
+    },
+    "packages/core": {
+      "name": "@x/core",
+      "version": "2.0.0"
+    },
+    "packages/tool": {
+      "name": "@x/tool",
+      "version": "1.0.0",
+      "devDependencies": {
+        "@x/app": "*",
+        "@x/core": "2.0.0"
+      }
+    }
+  }
+}

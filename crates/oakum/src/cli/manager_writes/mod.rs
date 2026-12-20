@@ -8,10 +8,10 @@ use std::path::{Path, PathBuf};
 
 use cap_std::fs::Dir;
 use oakum::manifest::{
-    collect_inherited_pins, needs_cargo_members, retarget_cargo_lock, retarget_pnpm_lock,
-    retarget_yarn_lock, rewrite_collected_pins, rewrite_dependencies, CargoLockBump,
-    InheritedError, InheritedSources, PnpmCatalogChange, PnpmCatalogRef, PnpmImporterChange,
-    YarnProjectChange,
+    collect_inherited_pins, needs_cargo_members, retarget_cargo_lock, retarget_npm_lock,
+    retarget_pnpm_lock, retarget_yarn_lock, rewrite_collected_pins, rewrite_dependencies,
+    CargoLockBump, InheritedError, InheritedSources, NpmProjectChange, PnpmCatalogChange,
+    PnpmCatalogRef, PnpmImporterChange, YarnProjectChange,
 };
 use oakum::plan::{
     DeclaredRange, JsLock, LockFile, Package, PackageId, PackageManager, Plan, Workspace,
@@ -540,8 +540,63 @@ impl ManagerWrites<'_> {
         match self.workspace.js_lock() {
             Some((JsLock::Pnpm, _)) => self.plan_pnpm_lock(write_set),
             Some((JsLock::YarnBerry, lock)) => self.plan_yarn_lock(write_set, &lock),
-            Some((JsLock::Npm | JsLock::YarnClassic, _)) | None => Ok(None),
+            Some((JsLock::Npm, lock)) => self.plan_npm_lock(write_set, &lock),
+            Some((JsLock::YarnClassic, _)) | None => Ok(None),
         }
+    }
+
+    /// Each changed project's manifest write, keyed as `lock` files it.
+    fn project_writes<'w>(
+        &self,
+        write_set: &'w WriteSet,
+        lock: &LockFile<'_>,
+    ) -> Vec<(String, &'w PlannedWrite)> {
+        self.workspace
+            .packages()
+            .filter(|package| package.manager() == lock.manager())
+            .filter_map(|package| {
+                let write = write_set.planned(&PathBuf::from(package.manifest_path()))?;
+                Some((lock.importer(package.manifest_dir()), write))
+            })
+            .collect()
+    }
+
+    /// An npm workspace's lockfile, after every manifest write:
+    /// `npm-shrinkwrap.json` where there is one, since npm then ignores
+    /// `package-lock.json` (measured on npm 11.19.1).
+    fn plan_npm_lock(
+        &self,
+        write_set: &WriteSet,
+        lock: &LockFile<'_>,
+    ) -> Result<Option<LockWrite>, Box<dyn std::error::Error>> {
+        if self.bumps_of(lock.manager()).next().is_none() {
+            return Ok(None);
+        }
+        let shrinkwrap = Path::new(lock.dir()).join("npm-shrinkwrap.json");
+        let (path, original) = if let Some(text) = read_planned(self.dir, &shrinkwrap)? {
+            (shrinkwrap, text)
+        } else {
+            let path = PathBuf::from(lock.path());
+            let Some(text) = read_planned(self.dir, &path)? else {
+                return Ok(None);
+            };
+            (path, text)
+        };
+        let manifests = self.project_writes(write_set, lock);
+        let changes: Vec<NpmProjectChange<'_>> = manifests
+            .iter()
+            .map(|(dir, write)| NpmProjectChange {
+                dir,
+                original: write.original(),
+                next: write.next(),
+            })
+            .collect();
+        let retarget = retarget_npm_lock(&original, &changes);
+        let left = left_lines(&path, JsLock::Npm, &retarget.left);
+        Ok(Some((
+            PlannedWrite::new(path, original, retarget.text),
+            left,
+        )))
     }
 
     /// A Yarn 2+ workspace's `yarn.lock`, after every manifest write: it
@@ -559,15 +614,7 @@ impl ManagerWrites<'_> {
         let Some(original) = read_planned(self.dir, &path)? else {
             return Ok(None);
         };
-        let manifests: Vec<(String, &PlannedWrite)> = self
-            .workspace
-            .packages()
-            .filter(|package| package.manager() == lock.manager())
-            .filter_map(|package| {
-                let write = write_set.planned(&PathBuf::from(package.manifest_path()))?;
-                Some((lock.importer(package.manifest_dir()), write))
-            })
-            .collect();
+        let manifests = self.project_writes(write_set, lock);
         let changes: Vec<YarnProjectChange<'_>> = manifests
             .iter()
             .map(|(dir, write)| YarnProjectChange {
