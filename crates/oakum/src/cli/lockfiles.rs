@@ -9,7 +9,7 @@ use oakum::manifest::{
     pnpm_installed, pnpm_lock_drift, yarn_lock_drift, PnpmInstalled, PnpmLockDrift, PnpmManifest,
     YarnManifest,
 };
-use oakum::plan::{PackageManager, Workspace};
+use oakum::plan::{JsLock, LockFile, PackageManager, Workspace};
 use oakum::state::LockfileFindings;
 
 use super::fs::{read_followed_text, repo_path_display};
@@ -19,39 +19,30 @@ use super::CliError;
 
 const PNPM_LOCK: &str = PackageManager::Pnpm.lock_name();
 
-/// The pnpm lockfile, then a Yarn 2+ one; each says nothing without its
-/// workspace or its lockfile.
+/// The workspace's JavaScript lockfile, compared by its installer's rules;
+/// says nothing without one, or for an installer it does not compare.
 pub(super) fn evaluate_lockfiles(repo: &Repository, workspace: &Workspace) -> LookReport {
-    let [pnpm, yarn] = [
-        pnpm_lock_report(repo, workspace),
-        yarn_lock_report(repo, workspace),
-    ]
-    .map(|report| {
-        report.unwrap_or_else(|refusal| LookReport::refusing(vec![Refusal::bare(refusal)]))
-    });
-    let mut report = pnpm;
-    report.lines.extend(yarn.lines);
-    report.refusals.extend(yarn.refusals);
-    report
+    let report = match workspace.js_lock() {
+        Some((JsLock::Pnpm, _)) => pnpm_lock_report(repo, workspace),
+        Some((JsLock::YarnBerry, lock)) => yarn_lock_report(repo, workspace, &lock),
+        Some((JsLock::Npm | JsLock::YarnClassic, _)) | None => Ok(LookReport::default()),
+    };
+    report.unwrap_or_else(|refusal| LookReport::refusing(vec![Refusal::bare(refusal)]))
 }
 
-fn yarn_lock_report(repo: &Repository, workspace: &Workspace) -> Result<LookReport, CliError> {
-    let Some((lock_dir, path)) = workspace.yarn_lock() else {
-        return Ok(LookReport::default());
-    };
-    let path = Path::new(&path).to_path_buf();
+fn yarn_lock_report(
+    repo: &Repository,
+    workspace: &Workspace,
+    lock: &LockFile<'_>,
+) -> Result<LookReport, CliError> {
+    let path = Path::new(&lock.path()).to_path_buf();
     let Some(text) = read_followed_text(repo.dir(), repo.path(), &path)? else {
         return Ok(LookReport::default());
     };
     let shown = repo_path_display(&path);
-    let mut dirs: Vec<&str> = vec![lock_dir];
-    for project in workspace.pnpm_projects() {
-        if !dirs.contains(&project.as_str()) {
-            dirs.push(project);
-        }
-    }
+    let lock_dir = lock.dir();
     let mut texts = Vec::new();
-    for dir in dirs {
+    for dir in compared_projects(workspace, lock_dir) {
         let manifest = Path::new(dir).join("package.json");
         let text = read_followed_text(repo.dir(), repo.path(), &manifest)?.ok_or_else(|| {
             CliError::unverified(format!(
@@ -59,7 +50,7 @@ fn yarn_lock_report(repo: &Repository, workspace: &Workspace) -> Result<LookRepo
                 repo_path_display(&manifest)
             ))
         })?;
-        texts.push((PackageManager::Pnpm.importer_key(lock_dir, dir), text));
+        texts.push((lock.importer(dir), text));
     }
     let manifests: Vec<YarnManifest<'_>> = texts
         .iter()
@@ -69,16 +60,12 @@ fn yarn_lock_report(repo: &Repository, workspace: &Workspace) -> Result<LookRepo
         .map_err(|why| CliError::unverified(format!("unverified: `{shown}`: {why}")))?;
     let mut refusals = Vec::new();
     if !drift.drifted.is_empty() {
-        let fix = if lock_dir.is_empty() {
-            String::from("run `yarn install` to update it")
-        } else {
-            format!("run `yarn install` in `{lock_dir}` to update it")
-        };
         refusals.push(Refusal {
             error: CliError::new(format!(
-                "`{shown}` has drifted from {} manifest entr{}; {fix}",
+                "`{shown}` has drifted from {} manifest entr{}; {}",
                 drift.drifted.len(),
-                plural(drift.drifted.len())
+                plural(drift.drifted.len()),
+                install_fix(JsLock::YarnBerry, lock_dir)
             )),
             lines: drift.drifted,
         });
@@ -128,13 +115,7 @@ fn drift(
     workspace: &Workspace,
     lock: &PnpmLock<'_>,
 ) -> Result<PnpmLockDrift, CliError> {
-    let mut projects: Vec<&str> = vec![lock.dir];
-    for project in workspace.pnpm_projects() {
-        if !projects.contains(&project.as_str()) {
-            projects.push(project);
-        }
-    }
-    let manifests: Vec<PnpmManifest> = projects
+    let manifests: Vec<PnpmManifest> = compared_projects(workspace, lock.dir)
         .into_iter()
         .map(|dir| PnpmManifest {
             importer: PackageManager::Pnpm.importer_key(lock.dir, dir),
@@ -168,11 +149,23 @@ fn not_read(workspace: &Workspace, lock_dir: &str) -> Vec<String> {
         .collect()
 }
 
-pub(super) fn install_fix(lock_dir: &str) -> String {
+/// The lock's directory first, then each project the installer lists.
+fn compared_projects<'a>(workspace: &'a Workspace, lock_dir: &'a str) -> Vec<&'a str> {
+    let mut dirs: Vec<&str> = vec![lock_dir];
+    for project in workspace.pnpm_projects() {
+        if !dirs.contains(&project.as_str()) {
+            dirs.push(project);
+        }
+    }
+    dirs
+}
+
+pub(super) fn install_fix(lock: JsLock, lock_dir: &str) -> String {
+    let install = lock.install();
     if lock_dir.is_empty() {
-        String::from("run `pnpm install` to update it")
+        format!("run `{install}` to update it")
     } else {
-        format!("run `pnpm install` in `{lock_dir}` to update it")
+        format!("run `{install}` in `{lock_dir}` to update it")
     }
 }
 
@@ -189,7 +182,7 @@ fn pnpm_lock_report(repo: &Repository, workspace: &Workspace) -> Result<LookRepo
                 "`{shown}` has drifted from {} manifest or catalog entr{}; {}",
                 drift.drifted.len(),
                 plural(drift.drifted.len()),
-                install_fix(lock.dir)
+                install_fix(JsLock::Pnpm, lock.dir)
             )),
             lines: drift.drifted.iter().map(ToString::to_string).collect(),
         });
@@ -235,7 +228,7 @@ pub(super) fn pnpm_findings(
 ) -> Result<PnpmFindings, (Option<String>, CliError)> {
     let Some(lock) = read_pnpm_lock(repo, workspace).map_err(|err| (None, err))? else {
         return Ok(PnpmFindings {
-            fix: install_fix(""),
+            fix: install_fix(JsLock::Pnpm, ""),
             found: LockfileFindings::default(),
         });
     };
@@ -243,7 +236,7 @@ pub(super) fn pnpm_findings(
     let mut unread = drift.unread;
     unread.extend(not_read(workspace, lock.dir));
     Ok(PnpmFindings {
-        fix: install_fix(lock.dir),
+        fix: install_fix(JsLock::Pnpm, lock.dir),
         found: LockfileFindings {
             lockfile: Some(lock.shown),
             unread,
@@ -273,7 +266,7 @@ pub(super) fn pnpm_installs(
     if !drift.drifted.is_empty() || !drift.unread.is_empty() {
         return Err(format!(
             "`{shown}` does not agree with the manifests; {}",
-            install_fix(lock.dir)
+            install_fix(JsLock::Pnpm, lock.dir)
         ));
     }
     let wanted: Vec<(String, &str)> = wanted

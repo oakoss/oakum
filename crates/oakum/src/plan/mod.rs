@@ -48,8 +48,8 @@ pub use update_level::{
 };
 pub use workspace::{
     BuildResolution, CargoKind, CargoRoot, Declaration, DeclaredRange, Dependency, DependencyKind,
-    Ecosystem, ExternalDependency, NpmKind, Package, PackageId, PackageManager, PassThrough,
-    PathCrate, PnpmRoot, RangeProtocol, Reading, ResolvesDependenciesAt, Tracking,
+    Ecosystem, ExternalDependency, JsLock, LockFile, NpmKind, Package, PackageId, PackageManager,
+    PassThrough, PathCrate, PnpmRoot, RangeProtocol, Reading, ResolvesDependenciesAt, Tracking,
     UnlinkedDependency, UnreadManifests, VersionPaths, Workspace, WorkspaceError, WorkspaceFile,
     WorkspaceFileKind,
 };

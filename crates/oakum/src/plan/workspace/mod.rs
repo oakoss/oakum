@@ -24,7 +24,7 @@ mod range;
 
 pub use error::WorkspaceError;
 pub use manager::{
-    CargoRoot, LockFile, PackageManager, PnpmRoot, Reading, VersionPaths, WorkspaceFile,
+    CargoRoot, JsLock, LockFile, PackageManager, PnpmRoot, Reading, VersionPaths, WorkspaceFile,
     WorkspaceFileKind,
 };
 pub use pass_through::{PassThrough, UnreadManifests};
@@ -800,21 +800,45 @@ impl Workspace {
         VersionPaths { manifest, root }
     }
 
-    /// `manager`'s lockfile, when discovery found where it keeps one.
+    /// `manager`'s lockfile, when discovery found where it keeps one: for
+    /// [`PackageManager::Pnpm`], only in a workspace pnpm installs.
     #[must_use]
     pub fn lock(&self, manager: PackageManager) -> Option<LockFile<'_>> {
         match manager {
             PackageManager::Cargo => self.cargo.as_ref().map(|root| LockFile {
                 manager,
+                name: manager.lock_name(),
                 dir: &root.dir,
                 read: root.linked.as_ref().map(|(_, lock)| lock.as_str()),
             }),
-            PackageManager::Pnpm => self.pnpm.lock_dir.as_deref().map(|dir| LockFile {
-                manager,
+            PackageManager::Pnpm => self
+                .js_lock()
+                .filter(|(kind, _)| *kind == JsLock::Pnpm)
+                .map(|(_, lock)| lock),
+        }
+    }
+
+    /// The JavaScript workspace's lockfile, whichever installer keeps it.
+    #[must_use]
+    pub fn js_lock(&self) -> Option<(JsLock, LockFile<'_>)> {
+        let kind = self.pnpm.lock;
+        let dir = self.pnpm.lock_dir.as_deref()?;
+        Some((
+            kind,
+            LockFile {
+                manager: PackageManager::Pnpm,
+                name: kind.name(),
                 dir,
                 read: None,
-            }),
-        }
+            },
+        ))
+    }
+
+    /// Where the JavaScript workspace's root and lockfile sit, whichever
+    /// installer it has; empty string is the repository root.
+    #[must_use]
+    pub fn js_root_dir(&self) -> Option<&str> {
+        self.pnpm.lock_dir.as_deref()
     }
 
     /// # Errors
@@ -846,21 +870,9 @@ impl Workspace {
     }
 
     #[must_use]
-    pub fn with_yarn_lock(mut self) -> Self {
-        self.pnpm.yarn_lock = true;
+    pub const fn with_js_lock(mut self, lock: JsLock) -> Self {
+        self.pnpm.lock = lock;
         self
-    }
-
-    /// The `yarn.lock` a Yarn 2+ workspace keeps beside its root, with that
-    /// directory, repository-relative; `None` for any other workspace.
-    #[must_use]
-    pub fn yarn_lock(&self) -> Option<(&str, String)> {
-        let dir = self
-            .pnpm
-            .lock_dir
-            .as_deref()
-            .filter(|_| self.pnpm.yarn_lock)?;
-        Some((dir, in_dir(dir, "yarn.lock")))
     }
 
     #[must_use]

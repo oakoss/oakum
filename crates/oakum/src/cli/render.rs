@@ -315,7 +315,7 @@ fn push_lockfile(out: &mut String, state: &ReleaseState) {
         let _ = write!(
             out,
             "\n`{lockfile}` has drifted from the manifests, so `oakum check` fails; {}:\n\n",
-            super::lockfiles::install_fix(dir)
+            super::lockfiles::install_fix(oakum::plan::JsLock::Pnpm, dir)
         );
         for entry in state.lockfile_drifted() {
             let _ = writeln!(out, "- {entry}");
