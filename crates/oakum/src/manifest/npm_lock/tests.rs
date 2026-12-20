@@ -240,6 +240,26 @@ fn a_lockfile_it_cannot_read_is_left_whole() {
 }
 
 #[test]
+fn a_value_it_cannot_rewrite_says_why() {
+    let (before, _) = fixture!("basic");
+    let duplicated = before.replacen(
+        "\"version\": \"1.0.0\"\n    }",
+        "\"version\": \"1.0.0\",\n      \"version\": \"1.0.0\"\n    }",
+        1,
+    );
+    assert_ne!(duplicated, before);
+    let retarget = retarget_npm_lock(&duplicated, &changes(&[CORE]));
+    let [line] = retarget.left.as_slice() else {
+        panic!("{:?}", retarget.left);
+    };
+    assert!(
+        line.starts_with(r#"`packages["packages/core"].version`, which oakum could not rewrite: "#),
+        "{line}"
+    );
+    assert_eq!(retarget.text, duplicated);
+}
+
+#[test]
 fn a_manifest_that_is_not_json_is_named() {
     let (before, _) = fixture!("basic");
     let broken = (

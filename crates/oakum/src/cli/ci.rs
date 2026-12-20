@@ -1353,8 +1353,9 @@ fn pr_body_tail(prepared: &VersionWritePlan) -> String {
     if !prepared.lockfile_left.is_empty() {
         body.push_str(
             "\n### Lockfile entries left for the package manager\n\n\
-             A frozen install fails on this branch until the install each entry names \
-             updates it. Each `oakum ci version-pr` run replaces this branch, so fix an \
+             Until the install each entry names updates it, a pnpm or Yarn frozen install \
+             fails on this branch, and npm's next install rewrites the lockfile. Each \
+             `oakum ci version-pr` run replaces this branch, so fix an \
              entry that had already drifted on the default branch, and push any other \
              fix here after the last run.\n\n",
         );

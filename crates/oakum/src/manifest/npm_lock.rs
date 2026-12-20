@@ -79,8 +79,11 @@ pub fn retarget_npm_lock(text: &str, changes: &[NpmProjectChange<'_>]) -> NpmRet
             match lookup(&lock.value, &path) {
                 Some(Value::String(recorded)) if *recorded == edit.new => {}
                 Some(Value::String(recorded)) if *recorded == edit.old => {
-                    if replace_in(&root, &path, &edit.new).is_err() {
-                        left.push(shown(&path));
+                    if let Err(why) = replace_in(&root, &path, &edit.new) {
+                        left.push(format!(
+                            "{}, which oakum could not rewrite: {why}",
+                            shown(&path)
+                        ));
                     }
                 }
                 Some(Value::String(recorded)) => left.push(format!(
