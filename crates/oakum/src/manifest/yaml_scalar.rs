@@ -163,8 +163,11 @@ impl PathFinder<'_> {
         tagged: bool,
         style: ScalarStyle,
     ) -> usize {
+        fn line_break(c: char) -> bool {
+            matches!(c, '\n' | '\r')
+        }
         fn separation(c: char) -> bool {
-            matches!(c, ' ' | '\t' | '\n' | '\r')
+            matches!(c, ' ' | '\t') || line_break(c)
         }
         let block = matches!(style, ScalarStyle::Literal | ScalarStyle::Folded);
         if anchor_id == 0 && !tagged && !block {
@@ -179,7 +182,7 @@ impl PathFinder<'_> {
             if chars.peek() != Some(&'#') {
                 break;
             }
-            while chars.next_if(|c| *c != '\n').is_some() {
+            while chars.next_if(|c| !line_break(*c)).is_some() {
                 *at += 1;
             }
         };
@@ -190,7 +193,7 @@ impl PathFinder<'_> {
             skip_separation(&mut chars, &mut at);
         }
         if block && matches!(chars.peek(), Some('|' | '>')) {
-            while chars.next_if(|c| !matches!(c, '\n' | '\r')).is_some() {
+            while chars.next_if(|c| !line_break(*c)).is_some() {
                 at += 1;
             }
             while chars.next_if(|c| separation(*c)).is_some() {

@@ -579,6 +579,10 @@ mod tests {
                 "catalog:\r\n  core: |\r\n    >=0.1.0\r\n",
                 "catalog:\r\n  core: |\r\n    >=0.2.0\r\n",
             ),
+            (
+                "catalog:\r  core: &v # c\r    |\r    >=0.1.0\r",
+                "catalog:\r  core: &v # c\r    |\r    >=0.2.0\r",
+            ),
         ] {
             let out = rewrite_catalog_yaml(src, None, "core", ">=0.2.0").expect(src);
             assert_eq!(out, want);
