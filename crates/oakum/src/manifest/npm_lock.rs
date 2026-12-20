@@ -166,17 +166,21 @@ fn edits(
         }
     }
     if lock.version >= 2 {
+        // npm records an optional dependency only under `optionalDependencies`
+        // (measured on npm 10.9.2 and 11.19.1); a `dependencies` copy it does
+        // record is still rewritten or named.
+        let optional = object(&next, "optionalDependencies");
+        let unrecorded = |dependency: &str| {
+            optional.is_some_and(|optional| optional.contains_key(dependency))
+                && lookup(&lock.value, &["packages", key, "dependencies", dependency]).is_none()
+        };
         for block in BLOCKS {
             let (Some(before), Some(after)) = (object(&original, block), object(&next, block))
             else {
                 continue;
             };
             for (dependency, value) in after {
-                // npm records an optional dependency only under
-                // `optionalDependencies` (measured on npm 10.9.2 and 11.19.1).
-                let optional = object(&next, "optionalDependencies")
-                    .is_some_and(|optional| optional.contains_key(dependency));
-                if block == "dependencies" && optional {
+                if block == "dependencies" && unrecorded(dependency) {
                     continue;
                 }
                 if let Some((old, new)) = moved(before.get(dependency), Some(value)) {
