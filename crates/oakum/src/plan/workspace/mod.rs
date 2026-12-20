@@ -846,6 +846,24 @@ impl Workspace {
     }
 
     #[must_use]
+    pub fn with_yarn_lock(mut self) -> Self {
+        self.pnpm.yarn_lock = true;
+        self
+    }
+
+    /// The `yarn.lock` a Yarn 2+ workspace keeps beside its root, with that
+    /// directory, repository-relative; `None` for any other workspace.
+    #[must_use]
+    pub fn yarn_lock(&self) -> Option<(&str, String)> {
+        let dir = self
+            .pnpm
+            .lock_dir
+            .as_deref()
+            .filter(|_| self.pnpm.yarn_lock)?;
+        Some((dir, in_dir(dir, "yarn.lock")))
+    }
+
+    #[must_use]
     pub fn with_pnpm_projects(mut self, dirs: Vec<String>) -> Self {
         self.pnpm.projects = dirs;
         self

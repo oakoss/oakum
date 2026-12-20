@@ -572,7 +572,7 @@ const STAGING: Look = Look {
 const LOCKFILES: Look = Look {
     name: "lockfiles",
     run: Run::Plain(|context| {
-        lockfiles::evaluate_pnpm_lock(context.invocation.repo, &context.invocation.workspace)
+        lockfiles::evaluate_lockfiles(context.invocation.repo, &context.invocation.workspace)
     }),
 };
 

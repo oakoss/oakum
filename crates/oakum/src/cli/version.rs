@@ -71,7 +71,7 @@ impl VersionWritePlan {
     /// Printed once the writes land: a refused run wrote nothing to describe.
     pub(super) fn say_landed_notes(&self) {
         for line in &self.lockfile_left {
-            super::say_err(&format!("{line}; run `pnpm install` to update it"));
+            super::say_err(line);
         }
         for note in &self.anchor_notes {
             super::say_err(note);

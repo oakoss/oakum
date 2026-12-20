@@ -397,13 +397,17 @@ pub fn discover_npm<E: From<DiscoverError>>(
         }
         .into());
     }
-    Ok(workspace_from_projects(
+    let workspace = workspace_from_projects(
         &entries,
         workspace_dir.as_deref(),
         lock_dir,
         &CatalogTable::empty(),
         &repository_root,
-    )?)
+    )?;
+    Ok(match dialect {
+        Dialect::YarnBerry => workspace.with_yarn_lock(),
+        Dialect::Npm | Dialect::YarnClassic => workspace,
+    })
 }
 
 /// Refuses a `workspace:` range in a field the manager installs. Measured:
@@ -568,6 +572,10 @@ mod tests {
                 let mut projects = found.pnpm_projects().to_vec();
                 projects.sort();
                 assert_eq!(projects, listed, "{dialect:?} from {}", start.display());
+                let expected = match dialect {
+                    Dialect::YarnBerry => expected.clone().with_yarn_lock(),
+                    Dialect::Npm | Dialect::YarnClassic => expected.clone(),
+                };
                 assert_eq!(
                     found.with_pnpm_projects(expected.pnpm_projects().to_vec()),
                     expected,

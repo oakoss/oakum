@@ -51,6 +51,8 @@ pub struct PnpmRoot {
     pub(super) pass_through: Vec<super::PassThrough>,
     /// Project manifests oakum does not parse, repository-relative.
     pub(super) unread: Vec<String>,
+    /// Yarn 2+ installs the workspace, so its `yarn.lock` records the projects.
+    pub(super) yarn_lock: bool,
 }
 
 /// The adapter axis (ADR-0012): what writes a package's manifest and
