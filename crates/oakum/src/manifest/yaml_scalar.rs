@@ -150,12 +150,12 @@ struct Found {
 }
 
 impl PathFinder<'_> {
-    /// Where a scalar's own text begins. saphyr-parser 0.3 starts a scalar's
+    /// Where a scalar's own text begins. saphyr-parser 0.4 starts a scalar's
     /// span at its `&anchor` or `!tag` property, where a bare scalar's starts
-    /// at its value, and a bare block scalar's at its first content line. So
-    /// the properties, the separation after them (YAML's space, tab, line
-    /// break and comments) and, for a block scalar, its indicator line are
-    /// stepped over. Spans count characters.
+    /// at its value, and a block scalar's at its `|` or `>` indicator. So the
+    /// properties, the separation after them (YAML's space, tab, line break
+    /// and comments) and, for a block scalar, its indicator line are stepped
+    /// over. Spans count characters.
     fn value_start(
         &self,
         start: usize,
@@ -163,10 +163,14 @@ impl PathFinder<'_> {
         tagged: bool,
         style: ScalarStyle,
     ) -> usize {
-        fn separation(c: char) -> bool {
-            matches!(c, ' ' | '\t' | '\n' | '\r')
+        fn line_break(c: char) -> bool {
+            matches!(c, '\n' | '\r')
         }
-        if anchor_id == 0 && !tagged {
+        fn separation(c: char) -> bool {
+            matches!(c, ' ' | '\t') || line_break(c)
+        }
+        let block = matches!(style, ScalarStyle::Literal | ScalarStyle::Folded);
+        if anchor_id == 0 && !tagged && !block {
             return start;
         }
         let mut at = start;
@@ -178,7 +182,7 @@ impl PathFinder<'_> {
             if chars.peek() != Some(&'#') {
                 break;
             }
-            while chars.next_if(|c| *c != '\n').is_some() {
+            while chars.next_if(|c| !line_break(*c)).is_some() {
                 *at += 1;
             }
         };
@@ -188,10 +192,8 @@ impl PathFinder<'_> {
             }
             skip_separation(&mut chars, &mut at);
         }
-        if matches!(style, ScalarStyle::Literal | ScalarStyle::Folded)
-            && matches!(chars.peek(), Some('|' | '>'))
-        {
-            while chars.next_if(|c| *c != '\n').is_some() {
+        if block && matches!(chars.peek(), Some('|' | '>')) {
+            while chars.next_if(|c| !line_break(*c)).is_some() {
                 at += 1;
             }
             while chars.next_if(|c| separation(*c)).is_some() {
