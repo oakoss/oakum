@@ -51,8 +51,52 @@ pub struct PnpmRoot {
     pub(super) pass_through: Vec<super::PassThrough>,
     /// Project manifests oakum does not parse, repository-relative.
     pub(super) unread: Vec<String>,
-    /// Yarn 2+ installs the workspace, so its `yarn.lock` records the projects.
-    pub(super) yarn_lock: bool,
+    pub(super) lock: JsLock,
+}
+
+/// The lockfile a JavaScript workspace's installer keeps in `lock_dir`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum JsLock {
+    /// pnpm's, and Bun's, which discovery reads through pnpm.
+    #[default]
+    Pnpm,
+    Npm,
+    /// Records no workspace project, so a bump leaves nothing in it stale.
+    YarnClassic,
+    YarnBerry,
+}
+
+impl JsLock {
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Pnpm => "pnpm-lock.yaml",
+            Self::Npm => "package-lock.json",
+            Self::YarnClassic | Self::YarnBerry => "yarn.lock",
+        }
+    }
+
+    /// The files `version` rewrites, the first that exists winning: npm
+    /// installs from `npm-shrinkwrap.json` over `package-lock.json` (measured
+    /// on npm 11.19.1).
+    #[must_use]
+    pub const fn written(self) -> &'static [&'static str] {
+        match self {
+            Self::Pnpm => &["pnpm-lock.yaml"],
+            Self::Npm => &["npm-shrinkwrap.json", "package-lock.json"],
+            Self::YarnClassic => &[],
+            Self::YarnBerry => &["yarn.lock"],
+        }
+    }
+
+    #[must_use]
+    pub const fn install(self) -> &'static str {
+        match self {
+            Self::Pnpm => "pnpm install",
+            Self::Npm => "npm install",
+            Self::YarnClassic | Self::YarnBerry => "yarn install",
+        }
+    }
 }
 
 /// The adapter axis (ADR-0012): what writes a package's manifest and
@@ -148,6 +192,7 @@ pub struct VersionPaths {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LockFile<'a> {
     pub(super) manager: PackageManager,
+    pub(super) name: &'static str,
     pub(super) dir: &'a str,
     pub(super) read: Option<&'a str>,
 }
@@ -166,7 +211,7 @@ impl<'a> LockFile<'a> {
 
     #[must_use]
     pub fn path(&self) -> String {
-        super::in_dir(self.dir, self.manager.lock_name())
+        super::in_dir(self.dir, self.name)
     }
 
     #[must_use]

@@ -2,6 +2,7 @@
 //! the workspace root split at `/`, as each package manager matches them.
 
 use crate::discover::DiscoverError;
+use crate::plan::JsLock;
 
 /// Whose rules a `workspaces` list follows where npm and Yarn differ.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,6 +70,14 @@ pub(super) struct Rules {
 }
 
 impl Dialect {
+    pub(super) const fn lock(self) -> JsLock {
+        match self {
+            Self::Npm => JsLock::Npm,
+            Self::YarnBerry => JsLock::YarnBerry,
+            Self::YarnClassic => JsLock::YarnClassic,
+        }
+    }
+
     pub(super) const fn rules(self) -> Rules {
         match self {
             Self::Npm => Rules {

@@ -9,6 +9,7 @@ mod dependency_tables;
 mod inherited;
 mod json;
 mod key_path;
+mod npm_lock;
 mod npm_spec;
 mod pnpm_lock;
 mod pnpm_root;
@@ -42,6 +43,7 @@ pub use json::{set_json_string, JsonEditError};
 pub use key_path::{
     parse_key_path, parse_write_key_path, replace_json_at_key, KeyPathError, KeySegment,
 };
+pub use npm_lock::{retarget_npm_lock, NpmProjectChange, NpmRetarget};
 pub(crate) use npm_spec::split_name_version;
 pub use pnpm_lock::{
     pnpm_installed, pnpm_lock_drift, pnpm_locked_version, pnpm_recorded, retarget_pnpm_lock,

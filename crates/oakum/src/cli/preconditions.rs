@@ -878,11 +878,19 @@ fn evaluate_staging(invocation: &Invocation) -> LookReport {
 }
 
 fn workspace_writes(workspace: &Workspace) -> Vec<PathBuf> {
-    workspace
+    let mut written: Vec<PathBuf> = workspace
         .workspace_files(Reading::InPlace)
         .into_iter()
         .map(|file| PathBuf::from(file.path))
-        .collect()
+        .collect();
+    if let Some((kind, lock)) = workspace.js_lock() {
+        written.extend(
+            kind.written()
+                .iter()
+                .map(|name| Path::new(lock.dir()).join(name)),
+        );
+    }
+    written
 }
 
 fn staging_refusal(invocation: &Invocation) -> Result<LookReport, CliError> {

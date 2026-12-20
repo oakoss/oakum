@@ -404,10 +404,7 @@ pub fn discover_npm<E: From<DiscoverError>>(
         &CatalogTable::empty(),
         &repository_root,
     )?;
-    Ok(match dialect {
-        Dialect::YarnBerry => workspace.with_yarn_lock(),
-        Dialect::Npm | Dialect::YarnClassic => workspace,
-    })
+    Ok(workspace.with_js_lock(dialect.lock()))
 }
 
 /// Refuses a `workspace:` range in a field the manager installs. Measured:
@@ -486,7 +483,7 @@ mod tests {
 
     use super::{discover_npm, workspace_from_projects, CatalogTable, ListEntry};
     use crate::discover::{Dialect, DiscoverError};
-    use crate::plan::{Ecosystem, PackageId, PackageManager, PassThrough, Workspace};
+    use crate::plan::{Ecosystem, JsLock, PackageId, PassThrough, Workspace};
     use crate::test_fixture::Fixture;
 
     const ALL: [Dialect; 3] = [Dialect::Npm, Dialect::YarnBerry, Dialect::YarnClassic];
@@ -572,10 +569,11 @@ mod tests {
                 let mut projects = found.pnpm_projects().to_vec();
                 projects.sort();
                 assert_eq!(projects, listed, "{dialect:?} from {}", start.display());
-                let expected = match dialect {
-                    Dialect::YarnBerry => expected.clone().with_yarn_lock(),
-                    Dialect::Npm | Dialect::YarnClassic => expected.clone(),
-                };
+                let expected = expected.clone().with_js_lock(match dialect {
+                    Dialect::Npm => JsLock::Npm,
+                    Dialect::YarnBerry => JsLock::YarnBerry,
+                    Dialect::YarnClassic => JsLock::YarnClassic,
+                });
                 assert_eq!(
                     found.with_pnpm_projects(expected.pnpm_projects().to_vec()),
                     expected,
@@ -854,11 +852,7 @@ mod tests {
         );
         for dialect in ALL {
             let found = discover(&root.join("scripts/x"), &root, dialect).expect("discovers");
-            assert_eq!(
-                found.lock(PackageManager::Pnpm).map(|lock| lock.dir()),
-                Some("scripts/x"),
-                "{dialect:?}"
-            );
+            assert_eq!(found.js_root_dir(), Some("scripts/x"), "{dialect:?}");
         }
         write(&root.join("scripts/y"), r#"{ "name": "y" }"#);
         let err = discover(&root.join("scripts/y"), &root, Dialect::Npm).expect_err("no version");
@@ -910,10 +904,7 @@ mod tests {
         );
         let found =
             discover(&root.join("packages/inner"), &root, Dialect::YarnClassic).expect("inner");
-        assert_eq!(
-            found.lock(PackageManager::Pnpm).map(|lock| lock.dir()),
-            Some("packages/inner")
-        );
+        assert_eq!(found.js_root_dir(), Some("packages/inner"));
         write(
             &root.join("packages/inner"),
             r#"{ "name": "@x/inner", "version": "1.0.0", "workspaces": ["sub/*"] }"#,
@@ -973,10 +964,7 @@ mod tests {
                 let found = discover(&root.join(start), &root, dialect);
                 match want {
                     Some(lock) => assert_eq!(
-                        found
-                            .expect("discovers")
-                            .lock(PackageManager::Pnpm)
-                            .map(|lock| lock.dir().to_owned()),
+                        found.expect("discovers").js_root_dir().map(str::to_owned),
                         Some(lock.to_owned()),
                         "{start} {dialect:?}"
                     ),
@@ -1014,12 +1002,7 @@ mod tests {
         fs::write(root.join("sub/yarn.lock"), "").expect("lockfile");
         let found = discover(&root.join("sub/packages/a"), &root, Dialect::YarnBerry)
             .expect("project at sub");
-        assert_eq!(
-            found
-                .lock(PackageManager::Pnpm)
-                .map(|lock| lock.dir().to_owned()),
-            Some(String::from("sub"))
-        );
+        assert_eq!(found.js_root_dir(), Some("sub"));
     }
 
     /// Measured on Yarn 4.5.0: a member's `yarn.lock` that links to nothing

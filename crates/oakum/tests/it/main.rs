@@ -24,6 +24,7 @@ mod layout;
 mod link_matrix;
 mod migrate_cli;
 mod no_std_probe;
+mod npm_lockfile;
 mod one_binary;
 mod pin_gate;
 mod plan_fixtures;

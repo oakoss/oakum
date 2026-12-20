@@ -271,7 +271,7 @@ pub(super) fn unversioned(workspace: &Workspace, name: &str) -> Option<String> {
 /// manifest that links to nothing or one oakum does not read. Only the
 /// directory's name ties it to `name`, so the hint reads as a guess.
 fn guessed_member(git: &Git, workspace: &Workspace, name: &str) -> Option<String> {
-    let root = workspace.lock(PackageManager::Pnpm)?.dir();
+    let root = workspace.js_root_dir()?;
     git.tree_dir()?;
     let leaf = name.rsplit('/').next()?;
     let parents: BTreeSet<&str> = workspace

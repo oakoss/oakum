@@ -1,0 +1,23 @@
+{
+  "name": "root",
+  "lockfileVersion": 1,
+  "requires": true,
+  "dependencies": {
+    "@x/app": {
+      "version": "file:packages/app",
+      "requires": {
+        "@x/core": "^2.0.0"
+      }
+    },
+    "@x/core": {
+      "version": "file:packages/core"
+    },
+    "@x/tool": {
+      "version": "file:packages/tool",
+      "requires": {
+        "@x/app": "*",
+        "@x/core": "2.0.0"
+      }
+    }
+  }
+}

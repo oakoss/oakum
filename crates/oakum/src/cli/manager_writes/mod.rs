@@ -8,12 +8,14 @@ use std::path::{Path, PathBuf};
 
 use cap_std::fs::Dir;
 use oakum::manifest::{
-    collect_inherited_pins, needs_cargo_members, retarget_cargo_lock, retarget_pnpm_lock,
-    retarget_yarn_lock, rewrite_collected_pins, rewrite_dependencies, CargoLockBump,
-    InheritedError, InheritedSources, PnpmCatalogChange, PnpmCatalogRef, PnpmImporterChange,
-    YarnProjectChange,
+    collect_inherited_pins, needs_cargo_members, retarget_cargo_lock, retarget_npm_lock,
+    retarget_pnpm_lock, retarget_yarn_lock, rewrite_collected_pins, rewrite_dependencies,
+    CargoLockBump, InheritedError, InheritedSources, NpmProjectChange, PnpmCatalogChange,
+    PnpmCatalogRef, PnpmImporterChange, YarnProjectChange,
 };
-use oakum::plan::{DeclaredRange, Package, PackageId, PackageManager, Plan, Workspace};
+use oakum::plan::{
+    DeclaredRange, JsLock, LockFile, Package, PackageId, PackageManager, Plan, Workspace,
+};
 use oakum::state::BlockedReason;
 use semver::Version;
 
@@ -142,7 +144,7 @@ impl<'a> ManagerWrites<'a> {
         for manager in PackageManager::ALL {
             let planned = match manager {
                 PackageManager::Cargo => self.plan_cargo_lock(),
-                PackageManager::Pnpm => self.plan_pnpm_lock(write_set),
+                PackageManager::Pnpm => self.plan_js_lock(write_set),
             };
             let Some((write, entries_left)) = refusals
                 .keep((BlockedReason::Lockfile, None), planned)?
@@ -150,16 +152,6 @@ impl<'a> ManagerWrites<'a> {
             else {
                 continue;
             };
-            write_set.extend([write]);
-            left.extend(entries_left);
-        }
-        if let Some((write, entries_left)) = refusals
-            .keep(
-                (BlockedReason::Lockfile, None),
-                self.plan_yarn_lock(write_set),
-            )?
-            .flatten()
-        {
             write_set.extend([write]);
             left.extend(entries_left);
         }
@@ -531,16 +523,7 @@ impl<'a> ManagerWrites<'a> {
         });
 
         let retarget = retarget_pnpm_lock(&original, &importers, catalog);
-        let left = retarget
-            .left
-            .iter()
-            .map(|left| {
-                format!(
-                    "{}: left {left}; run `pnpm install` to update it",
-                    repo_path_display(&path)
-                )
-            })
-            .collect();
+        let left = left_lines(&path, JsLock::Pnpm, &retarget.left);
         Ok(Some((
             PlannedWrite::new(path, original, retarget.text),
             left,
@@ -549,33 +532,92 @@ impl<'a> ManagerWrites<'a> {
 }
 
 impl ManagerWrites<'_> {
+    fn plan_js_lock(
+        &self,
+        write_set: &WriteSet,
+    ) -> Result<Option<LockWrite>, Box<dyn std::error::Error>> {
+        match self.workspace.js_lock() {
+            Some((JsLock::Pnpm, _)) => self.plan_pnpm_lock(write_set),
+            Some((JsLock::YarnBerry, lock)) => self.plan_yarn_lock(write_set, &lock),
+            Some((JsLock::Npm, lock)) => self.plan_npm_lock(write_set, &lock),
+            Some((JsLock::YarnClassic, _)) | None => Ok(None),
+        }
+    }
+
+    /// Each changed project's manifest write, keyed as `lock` files it.
+    fn project_writes<'w>(
+        &self,
+        write_set: &'w WriteSet,
+        lock: &LockFile<'_>,
+    ) -> Vec<(String, &'w PlannedWrite)> {
+        self.workspace
+            .packages()
+            .filter(|package| package.manager() == lock.manager())
+            .filter_map(|package| {
+                let write = write_set.planned(&PathBuf::from(package.manifest_path()))?;
+                Some((lock.importer(package.manifest_dir()), write))
+            })
+            .collect()
+    }
+
+    fn read_written(
+        &self,
+        kind: JsLock,
+        lock: &LockFile<'_>,
+    ) -> Result<Option<Opened>, Box<dyn std::error::Error>> {
+        for name in kind.written() {
+            let path = Path::new(lock.dir()).join(name);
+            if let Some(text) = read_planned(self.dir, &path)? {
+                return Ok(Some((path, text)));
+            }
+        }
+        Ok(None)
+    }
+
+    /// An npm workspace's lockfile, after every manifest write.
+    fn plan_npm_lock(
+        &self,
+        write_set: &WriteSet,
+        lock: &LockFile<'_>,
+    ) -> Result<Option<LockWrite>, Box<dyn std::error::Error>> {
+        if self.bumps_of(lock.manager()).next().is_none() {
+            return Ok(None);
+        }
+        let Some((path, original)) = self.read_written(JsLock::Npm, lock)? else {
+            return Ok(None);
+        };
+        let manifests = self.project_writes(write_set, lock);
+        let changes: Vec<NpmProjectChange<'_>> = manifests
+            .iter()
+            .map(|(dir, write)| NpmProjectChange {
+                dir,
+                original: write.original(),
+                next: write.next(),
+            })
+            .collect();
+        let retarget = retarget_npm_lock(&original, &changes);
+        let left = left_lines(&path, JsLock::Npm, &retarget.left);
+        Ok(Some((
+            PlannedWrite::new(path, original, retarget.text),
+            left,
+        )))
+    }
+
     /// A Yarn 2+ workspace's `yarn.lock`, after every manifest write: it
     /// follows the ranges those writes changed. An entry it cannot rewrite is
     /// named, not refused, and `yarn install` finishes the job.
     fn plan_yarn_lock(
         &self,
         write_set: &WriteSet,
+        lock: &LockFile<'_>,
     ) -> Result<Option<LockWrite>, Box<dyn std::error::Error>> {
-        let Some((lock_dir, path)) = self.workspace.yarn_lock() else {
-            return Ok(None);
-        };
-        if self.bumps_of(PackageManager::Pnpm).next().is_none() {
+        if self.bumps_of(lock.manager()).next().is_none() {
             return Ok(None);
         }
-        let path = PathBuf::from(path);
-        let Some(original) = read_planned(self.dir, &path)? else {
+        let Some((path, original)) = self.read_written(JsLock::YarnBerry, lock)? else {
             return Ok(None);
         };
-        let manifests: Vec<(String, &PlannedWrite)> = self
-            .workspace
-            .packages()
-            .filter(|package| package.manager() == PackageManager::Pnpm)
-            .filter_map(|package| {
-                let write = write_set.planned(&PathBuf::from(package.manifest_path()))?;
-                let dir = PackageManager::Pnpm.importer_key(lock_dir, package.manifest_dir());
-                Some((dir, write))
-            })
-            .collect();
+        let manifests = self.project_writes(write_set, lock);
         let changes: Vec<YarnProjectChange<'_>> = manifests
             .iter()
             .map(|(dir, write)| YarnProjectChange {
@@ -585,21 +627,24 @@ impl ManagerWrites<'_> {
             })
             .collect();
         let retarget = retarget_yarn_lock(&original, &changes);
-        let left = retarget
-            .left
-            .iter()
-            .map(|left| {
-                format!(
-                    "{}: left {left}; run `yarn install` to update it",
-                    repo_path_display(&path)
-                )
-            })
-            .collect();
+        let left = left_lines(&path, JsLock::YarnBerry, &retarget.left);
         Ok(Some((
             PlannedWrite::new(path, original, retarget.text),
             left,
         )))
     }
+}
+
+fn left_lines(path: &Path, lock: JsLock, left: &[impl std::fmt::Display]) -> Vec<String> {
+    left.iter()
+        .map(|left| {
+            format!(
+                "{}: left {left}; run `{}` to update it",
+                repo_path_display(path),
+                lock.install()
+            )
+        })
+        .collect()
 }
 
 fn text_of(opened: Option<&Opened>) -> Option<&str> {
