@@ -76,7 +76,19 @@ impl JsLock {
         }
     }
 
-    /// The command that writes it.
+    /// The files `version` rewrites, the first that exists winning: npm
+    /// installs from `npm-shrinkwrap.json` over `package-lock.json` (measured
+    /// on npm 11.19.1).
+    #[must_use]
+    pub const fn written(self) -> &'static [&'static str] {
+        match self {
+            Self::Pnpm => &["pnpm-lock.yaml"],
+            Self::Npm => &["npm-shrinkwrap.json", "package-lock.json"],
+            Self::YarnClassic => &[],
+            Self::YarnBerry => &["yarn.lock"],
+        }
+    }
+
     #[must_use]
     pub const fn install(self) -> &'static str {
         match self {

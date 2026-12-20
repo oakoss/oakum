@@ -818,7 +818,6 @@ impl Workspace {
         }
     }
 
-    /// The JavaScript workspace's lockfile, whichever installer keeps it.
     #[must_use]
     pub fn js_lock(&self) -> Option<(JsLock, LockFile<'_>)> {
         let kind = self.pnpm.lock;

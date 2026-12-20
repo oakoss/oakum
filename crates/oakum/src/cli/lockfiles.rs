@@ -149,7 +149,6 @@ fn not_read(workspace: &Workspace, lock_dir: &str) -> Vec<String> {
         .collect()
 }
 
-/// The lock's directory first, then each project the installer lists.
 fn compared_projects<'a>(workspace: &'a Workspace, lock_dir: &'a str) -> Vec<&'a str> {
     let mut dirs: Vec<&str> = vec![lock_dir];
     for project in workspace.pnpm_projects() {

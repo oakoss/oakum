@@ -1,10 +1,10 @@
 //! Rewrite the npm lockfile (`package-lock.json` or `npm-shrinkwrap.json`)
 //! entries a workspace bump leaves stale.
 //!
-//! npm records each workspace project under `packages["<dir>"]` as a copy of
-//! its `package.json`'s `version` and dependency blocks, the root's `version`
-//! at the top level too, and in `lockfileVersion` 1 and 2 each member's
-//! folded ranges under `dependencies["<name>"].requires`. After a bump,
+//! npm records each workspace project's `version` and dependency blocks under
+//! `packages["<dir>"]` (`lockfileVersion` 2 and 3), the root's `version` at
+//! the top level, and in 1 and 2 each member's folded ranges under
+//! `dependencies["<name>"].requires`. After a bump,
 //! `npm install` rewrites exactly those values and nothing else (measured on
 //! npm 11.19.1 and 10.9.2), so each is rewritten in place, keeping the file's
 //! layout. `npm ci` accepts the stale lockfile, so an entry oakum cannot
@@ -47,8 +47,6 @@ pub struct NpmRetarget {
     pub left: Vec<String>,
 }
 
-/// One value `npm install` would rewrite: where it sits and what it moves
-/// between.
 struct Edit {
     path: Vec<String>,
     old: String,
@@ -162,7 +160,8 @@ fn edits(
             });
         }
     }
-    let name = next.get("name").and_then(Value::as_str);
+    let legacy = legacy(lock, &next, key);
+    let mut unrewritten = false;
     for block in BLOCKS {
         let (Some(before), Some(after)) = (object(&original, block), object(&next, block)) else {
             continue;
@@ -178,30 +177,88 @@ fn edits(
                     new: new.clone(),
                 });
             }
-            // The root has no legacy entry; its ranges live only in `packages`.
-            if let (true, true, Some(name)) = (
-                lock.version <= 2,
-                REQUIRED.contains(&block) && !key.is_empty(),
-                name,
-            ) {
-                edits.push(Edit {
+            if !REQUIRED.contains(&block) {
+                continue;
+            }
+            match legacy {
+                Legacy::Absent => {}
+                Legacy::Linked(name) => edits.push(Edit {
                     path: ["dependencies", name, "requires", dependency]
                         .map(String::from)
                         .to_vec(),
                     old,
                     new,
-                });
+                }),
+                Legacy::Nameless | Legacy::Missing(_) | Legacy::Foreign(_) => unrewritten = true,
             }
         }
     }
+    if let (true, Some(line)) = (unrewritten, legacy.why_left(key)) {
+        left.push(line);
+    }
     Some(edits)
+}
+
+/// A member's entry in a `lockfileVersion` 1 or 2 legacy `dependencies` tree.
+#[derive(Clone, Copy)]
+enum Legacy<'a> {
+    /// `lockfileVersion` 3, or the root, which has none.
+    Absent,
+    /// No `name` to find it by.
+    Nameless,
+    Missing(&'a str),
+    /// Under the member's name but not linking its directory: a registry
+    /// package, whose `requires` is npm's to resolve.
+    Foreign(&'a str),
+    Linked(&'a str),
+}
+
+impl Legacy<'_> {
+    /// Why a moved range in it is left, `None` when it is rewritten or there
+    /// is nothing to rewrite.
+    fn why_left(self, key: &str) -> Option<String> {
+        match self {
+            Self::Absent | Self::Linked(_) => None,
+            Self::Nameless => Some(format!(
+                "the project at `{key}`, whose `package.json` has no `name`"
+            )),
+            Self::Missing(name) => Some(format!(
+                "{}, which it does not record",
+                shown(&["dependencies", name])
+            )),
+            Self::Foreign(name) => Some(format!(
+                "{}, which does not link `{key}`",
+                shown(&["dependencies", name])
+            )),
+        }
+    }
+}
+
+fn legacy<'a>(lock: &Lockfile, next: &'a Value, key: &str) -> Legacy<'a> {
+    if lock.version > 2 || key.is_empty() {
+        return Legacy::Absent;
+    }
+    let Some(name) = next.get("name").and_then(Value::as_str) else {
+        return Legacy::Nameless;
+    };
+    let Some(entry) = lookup(&lock.value, &["dependencies", name]) else {
+        return Legacy::Missing(name);
+    };
+    let linked = entry
+        .get("version")
+        .and_then(Value::as_str)
+        .is_some_and(|version| version.strip_prefix("file:") == Some(key));
+    if linked {
+        Legacy::Linked(name)
+    } else {
+        Legacy::Foreign(name)
+    }
 }
 
 fn object<'a>(manifest: &'a Value, block: &str) -> Option<&'a Map<String, Value>> {
     manifest.get(block).and_then(Value::as_object)
 }
 
-/// Both strings, and different.
 fn moved(before: Option<&Value>, after: Option<&Value>) -> Option<(String, String)> {
     let (before, after) = (before?.as_str()?, after?.as_str()?);
     (before != after).then(|| (before.to_owned(), after.to_owned()))

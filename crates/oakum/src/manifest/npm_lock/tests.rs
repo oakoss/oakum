@@ -11,6 +11,9 @@ macro_rules! fixture {
     };
 }
 
+/// A project's directory, then its `package.json` before and after.
+type Project<'a> = (&'a str, &'a str, &'a str);
+
 const CORE: (&str, &str, &str) = (
     "packages/core",
     r#"{"name":"@x/core","version":"1.0.0"}"#,
@@ -127,6 +130,77 @@ fn an_entry_that_had_drifted_is_named_and_left() {
     );
     assert!(retarget.text.contains("\"@x/core\": \"^0.9.0\""));
     assert!(retarget.text.contains("\"version\": \"2.0.0\""));
+}
+
+#[test]
+fn only_the_legacy_entry_linking_the_member_is_rewritten() {
+    const NOT_LINKED: &str = r#"`dependencies["@x/app"]`, which does not link `packages/app`"#;
+    let (before, _) = fixture!("v1");
+    let linked = "\"version\": \"file:packages/app\"";
+    let nameless = (
+        "packages/app",
+        r#"{"version":"1.0.0","dependencies":{"@x/core":"^1.0.0"}}"#,
+        r#"{"version":"1.0.1","dependencies":{"@x/core":"^2.0.0"}}"#,
+    );
+    let cases: [(&str, String, Project<'_>, Option<&str>); 6] = [
+        ("linked", before.to_owned(), APP, None),
+        (
+            "a registry package",
+            before.replacen(linked, "\"version\": \"0.5.0\"", 1),
+            APP,
+            Some(NOT_LINKED),
+        ),
+        (
+            "another directory",
+            before.replacen(linked, "\"version\": \"file:../packages/app\"", 1),
+            APP,
+            Some(NOT_LINKED),
+        ),
+        (
+            "a sibling directory",
+            before.replacen(linked, "\"version\": \"file:packages/app2\"", 1),
+            APP,
+            Some(NOT_LINKED),
+        ),
+        (
+            "missing",
+            before.replacen("\"@x/app\": {", "\"@x/other\": {", 1),
+            APP,
+            Some(r#"`dependencies["@x/app"]`, which it does not record"#),
+        ),
+        (
+            "nameless",
+            before.to_owned(),
+            nameless,
+            Some("the project at `packages/app`, whose `package.json` has no `name`"),
+        ),
+    ];
+    for (case, lock, change, left) in cases {
+        let retarget = retarget_npm_lock(&lock, &changes(&[change]));
+        assert_eq!(
+            retarget.left,
+            left.into_iter().collect::<Vec<_>>(),
+            "{case}"
+        );
+        assert_eq!(retarget.text == lock, left.is_some(), "{case}");
+    }
+
+    let root = (
+        ".",
+        r#"{"name":"root","workspaces":["packages/*"],"dependencies":{"@x/core":"^1.0.0"}}"#,
+        r#"{"name":"root","workspaces":["packages/*"],"dependencies":{"@x/core":"^2.0.0"}}"#,
+    );
+    for (before, _) in [fixture!("v1"), fixture!("v2")] {
+        let retarget = retarget_npm_lock(before, &changes(&[root]));
+        assert!(
+            !retarget
+                .left
+                .iter()
+                .any(|line| line.starts_with("`dependencies")),
+            "{:?}",
+            retarget.left
+        );
+    }
 }
 
 #[test]

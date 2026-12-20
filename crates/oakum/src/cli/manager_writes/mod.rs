@@ -532,7 +532,6 @@ impl<'a> ManagerWrites<'a> {
 }
 
 impl ManagerWrites<'_> {
-    /// The JavaScript workspace's lockfile, by the installer that keeps it.
     fn plan_js_lock(
         &self,
         write_set: &WriteSet,
@@ -561,9 +560,21 @@ impl ManagerWrites<'_> {
             .collect()
     }
 
-    /// An npm workspace's lockfile, after every manifest write:
-    /// `npm-shrinkwrap.json` where there is one, since npm then ignores
-    /// `package-lock.json` (measured on npm 11.19.1).
+    fn read_written(
+        &self,
+        kind: JsLock,
+        lock: &LockFile<'_>,
+    ) -> Result<Option<Opened>, Box<dyn std::error::Error>> {
+        for name in kind.written() {
+            let path = Path::new(lock.dir()).join(name);
+            if let Some(text) = read_planned(self.dir, &path)? {
+                return Ok(Some((path, text)));
+            }
+        }
+        Ok(None)
+    }
+
+    /// An npm workspace's lockfile, after every manifest write.
     fn plan_npm_lock(
         &self,
         write_set: &WriteSet,
@@ -572,15 +583,8 @@ impl ManagerWrites<'_> {
         if self.bumps_of(lock.manager()).next().is_none() {
             return Ok(None);
         }
-        let shrinkwrap = Path::new(lock.dir()).join("npm-shrinkwrap.json");
-        let (path, original) = if let Some(text) = read_planned(self.dir, &shrinkwrap)? {
-            (shrinkwrap, text)
-        } else {
-            let path = PathBuf::from(lock.path());
-            let Some(text) = read_planned(self.dir, &path)? else {
-                return Ok(None);
-            };
-            (path, text)
+        let Some((path, original)) = self.read_written(JsLock::Npm, lock)? else {
+            return Ok(None);
         };
         let manifests = self.project_writes(write_set, lock);
         let changes: Vec<NpmProjectChange<'_>> = manifests
@@ -610,8 +614,7 @@ impl ManagerWrites<'_> {
         if self.bumps_of(lock.manager()).next().is_none() {
             return Ok(None);
         }
-        let path = PathBuf::from(lock.path());
-        let Some(original) = read_planned(self.dir, &path)? else {
+        let Some((path, original)) = self.read_written(JsLock::YarnBerry, lock)? else {
             return Ok(None);
         };
         let manifests = self.project_writes(write_set, lock);

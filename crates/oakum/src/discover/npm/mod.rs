@@ -483,7 +483,7 @@ mod tests {
 
     use super::{discover_npm, workspace_from_projects, CatalogTable, ListEntry};
     use crate::discover::{Dialect, DiscoverError};
-    use crate::plan::{Ecosystem, PackageId, PassThrough, Workspace};
+    use crate::plan::{Ecosystem, JsLock, PackageId, PassThrough, Workspace};
     use crate::test_fixture::Fixture;
 
     const ALL: [Dialect; 3] = [Dialect::Npm, Dialect::YarnBerry, Dialect::YarnClassic];
@@ -569,7 +569,11 @@ mod tests {
                 let mut projects = found.pnpm_projects().to_vec();
                 projects.sort();
                 assert_eq!(projects, listed, "{dialect:?} from {}", start.display());
-                let expected = expected.clone().with_js_lock(dialect.lock());
+                let expected = expected.clone().with_js_lock(match dialect {
+                    Dialect::Npm => JsLock::Npm,
+                    Dialect::YarnBerry => JsLock::YarnBerry,
+                    Dialect::YarnClassic => JsLock::YarnClassic,
+                });
                 assert_eq!(
                     found.with_pnpm_projects(expected.pnpm_projects().to_vec()),
                     expected,

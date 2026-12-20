@@ -311,7 +311,7 @@ A workspace with `shared-workspace-lockfile=false` keeps a lockfile per package;
 
 A `yarn.lock` entry oakum cannot rewrite is left the same way and named, with `yarn install` as the fix: a dependency that had already drifted from the manifest, a descriptor a project outside the bump still declares or a registry entry holds (only `yarn install`, with registry access, resolves it), or the whole lockfile when its `__metadata.version` is not 6 or 8, it has CRLF line endings, or it is a Yarn 1 lockfile beside a Yarn 2+ `packageManager`.
 
-An npm lockfile entry oakum cannot rewrite is left and named too, with `npm install` as the fix: a value that had already drifted from the manifest, a project the lockfile does not record, or the whole lockfile when it is not JSON or its `lockfileVersion` is not 1, 2 or 3.
+An npm lockfile entry oakum cannot rewrite is left and named too, with `npm install` as the fix: a value that had already drifted from the manifest, a project the lockfile does not record, a `lockfileVersion` 1 or 2 entry under a member's name that does not link the member's directory, a `lockfileVersion` 1 or 2 member whose `package.json` has no `name`, or the whole lockfile when it is not JSON or its `lockfileVersion` is not 1, 2 or 3.
 
 ## Exit codes
 
