@@ -72,6 +72,49 @@ fn peer_and_optional_ranges_are_copied_and_peers_never_required() {
 }
 
 #[test]
+fn a_dependency_in_several_blocks_is_written_as_npm_folds_it() {
+    let three = (
+        "packages/app",
+        r#"{"name":"@x/app","version":"1.0.0","dependencies":{"@x/core":"^1.0.0"},"optionalDependencies":{"@x/core":"~1.0.0"},"devDependencies":{"@x/core":"1.0.0"}}"#,
+        r#"{"name":"@x/app","version":"1.0.1","dependencies":{"@x/core":"^2.0.0"},"optionalDependencies":{"@x/core":"~2.0.0"},"devDependencies":{"@x/core":"2.0.0"}}"#,
+    );
+    let optional = (
+        "packages/app",
+        r#"{"name":"@x/app","version":"1.0.0","dependencies":{"@x/core":"^1.0.0"},"optionalDependencies":{"@x/core":"~1.0.0"}}"#,
+        r#"{"name":"@x/app","version":"1.0.1","dependencies":{"@x/core":"^2.0.0"},"optionalDependencies":{"@x/core":"~2.0.0"}}"#,
+    );
+    for ((before, after), app) in [
+        (fixture!("folded"), three),
+        (fixture!("folded-v3"), three),
+        (fixture!("folded-optional"), optional),
+    ] {
+        rewrites(before, after, &[CORE, app]);
+    }
+}
+
+/// npm does not write a `dependencies` copy of an optional key, but one a
+/// lockfile does record is rewritten like any other.
+#[test]
+fn a_recorded_dependencies_copy_of_an_optional_key_is_rewritten() {
+    let (before, after) = fixture!("folded-v3");
+    let recorded = |text: &str, range: &str| {
+        text.replacen(
+            "\"devDependencies\": {",
+            &format!("\"dependencies\": {{\n        \"@x/core\": \"{range}\"\n      }},\n      \"devDependencies\": {{"),
+            1,
+        )
+    };
+    let (before, after) = (recorded(before, "^1.0.0"), recorded(after, "^2.0.0"));
+    assert_ne!(before, fixture!("folded-v3").0);
+    let three = (
+        "packages/app",
+        r#"{"name":"@x/app","version":"1.0.0","dependencies":{"@x/core":"^1.0.0"},"optionalDependencies":{"@x/core":"~1.0.0"},"devDependencies":{"@x/core":"1.0.0"}}"#,
+        r#"{"name":"@x/app","version":"1.0.1","dependencies":{"@x/core":"^2.0.0"},"optionalDependencies":{"@x/core":"~2.0.0"},"devDependencies":{"@x/core":"2.0.0"}}"#,
+    );
+    rewrites(&before, &after, &[CORE, three]);
+}
+
+#[test]
 fn a_registry_dependency_stays_put() {
     let (before, after) = fixture!("registry");
     let app = (

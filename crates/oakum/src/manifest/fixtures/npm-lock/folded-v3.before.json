@@ -1,0 +1,35 @@
+{
+  "name": "root",
+  "lockfileVersion": 3,
+  "requires": true,
+  "packages": {
+    "": {
+      "name": "root",
+      "workspaces": [
+        "packages/*"
+      ]
+    },
+    "node_modules/@x/app": {
+      "resolved": "packages/app",
+      "link": true
+    },
+    "node_modules/@x/core": {
+      "resolved": "packages/core",
+      "link": true
+    },
+    "packages/app": {
+      "name": "@x/app",
+      "version": "1.0.0",
+      "devDependencies": {
+        "@x/core": "1.0.0"
+      },
+      "optionalDependencies": {
+        "@x/core": "~1.0.0"
+      }
+    },
+    "packages/core": {
+      "name": "@x/core",
+      "version": "1.0.0"
+    }
+  }
+}
