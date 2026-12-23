@@ -75,7 +75,7 @@ oakum reads a pnpm project's `package.json` only. When a workspace has a project
 
 ## Which release is Latest
 
-A release `oakum release` creates takes GitHub's Latest only when no release holds it or the holder is an earlier version of the same package, and never as a prerelease. A new release that is not Latest because another package holds it is not a failure, and no config key changes it: `gh release edit <tag> --latest` moves Latest to that package, whose later stable releases then keep it. Latest is what `releases/latest/download/…` URLs follow, so move it only when the user asks.
+A release `oakum release` creates takes GitHub's Latest only when no release holds it or the holder is an earlier version of the same package, and never as a prerelease. For a stable release, `release` says on stderr when another package or an unrecognized tag holds Latest, or when it could not read the holder; the release is still created, so none of these is a failure, and no config key changes the rule. `gh release edit <tag> --latest` moves Latest to the release `<tag>` names, and later stable releases of its package then keep it. Latest is what `releases/latest/download/…` URLs follow, so move it only when the user asks.
 
 ## Set up and upgrade
 

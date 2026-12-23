@@ -55,13 +55,14 @@ mod tests {
 
     /// A command or flag the skill names that the binary lacks would send an
     /// agent to a usage error; a flag outside an `oakum <command>` span cannot
-    /// be checked against its command. A `gh` command's flags are not oakum's.
+    /// be checked against its command. The `gh` span is skipped by its exact text,
+    /// so any other `gh` flag is still refused.
     #[test]
     fn every_command_and_flag_the_skill_names_exists() {
         let cli = Cli::command();
         let mut named = 0;
         for span in code_spans() {
-            if span.starts_with("gh ") {
+            if span == "gh release edit <tag> --latest" {
                 continue;
             }
             let Some(invocation) = span.strip_prefix("oakum ") else {

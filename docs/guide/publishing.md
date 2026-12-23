@@ -82,6 +82,6 @@ The `host` job uploads every asset into the release `oakum release` created and 
 
 ## Which release is Latest
 
-GitHub marks one release per repository Latest, and `releases/latest/download/…` URLs follow it. A release oakum creates takes Latest only when no release holds it or the holder is an earlier version of the same package, and never as a prerelease. When another package's release holds it, or a tag oakum cannot attribute to a package, `release` leaves it there and says so on stderr; when it could not read which release is Latest, it creates the release without taking Latest and says that instead.
+GitHub marks one release per repository Latest, and `releases/latest/download/…` URLs follow it. A release oakum creates takes Latest only when no release holds it or the holder is an earlier version of the same package, and never as a prerelease. For a stable release, when another package's release holds it, or a tag oakum cannot attribute to a package, `release` leaves it there and says so on stderr; when it could not read which release is Latest, it creates the release without taking Latest and says that instead. It prints nothing about Latest for a prerelease, or when the same package already holds Latest at the same or a newer version.
 
 No config key changes this. In a repository with several packages, run `gh release edit <tag> --latest` once on a release of the package whose downloads people follow, and later stable releases of that package keep it.
