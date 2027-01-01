@@ -250,7 +250,7 @@ pub(super) fn js_manager(repo: &Repository) -> Result<Option<Js>, CliError> {
 /// A composite action, so an older release keeps running. Renovate bumps the
 /// commit and the tag together (`.github/renovate.json`). Baked in so the Cargo
 /// workflow costs no GitHub request beyond the JavaScript actions'.
-const INSTALL_ACTION_PIN: &str = "8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5";
+const INSTALL_ACTION_PIN: &str = "81b89d44df846439960c6ad4e5581e1a72ab5ba7 # v2.91.16";
 
 struct PnpmSetup {
     pin: String,
